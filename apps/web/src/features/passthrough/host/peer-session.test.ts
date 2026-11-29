@@ -15,6 +15,7 @@ import type {
 import {
   HOST_TIMEOUTS,
   HostPeerSession,
+  type PeerEnv,
   type PeerSource,
 } from "./peer-session";
 import { SegmentStore } from "./segment-store";
@@ -37,7 +38,7 @@ async function source(name = "h264-aac.mp4"): Promise<PeerSource> {
 
 function harness(
   path: "direct" | "relay" | "unknown" = "direct",
-  rate?: number,
+  rate?: number | NonNullable<PeerEnv["budget"]>,
 ) {
   const hostCtl = new FakeRtcDataChannel("pt-ctl");
   const viewerCtl = new FakeRtcDataChannel("pt-ctl");
@@ -96,7 +97,12 @@ function harness(
     clearTimeout: (id) => clearTimeout(id as ReturnType<typeof setTimeout>),
     hostClock: () => 0,
     state: () => state,
-    budget: rate === undefined ? undefined : () => rate,
+    budget:
+      typeof rate === "function"
+        ? rate
+        : rate === undefined
+          ? undefined
+          : () => rate,
     onTier: (_id, tier, reason) =>
       tiers.push(reason ? `${tier}:${reason}` : tier),
   });
@@ -239,6 +245,53 @@ describe("HostPeerSession (appendix B §4, F §2, H)", () => {
       waitingFor: ["viewer"],
     });
     expect(h.state.config).toBe(1);
+  });
+
+  it("switches to the affordable transcode source without falling back to RTP", async () => {
+    const original = await source();
+    const transcode: PeerSource = { ...original, tier: "transcode", config: 2 };
+    const h = harness("direct", (session) =>
+      session.currentSource === transcode ? 8_000_000 : transcode,
+    );
+    h.session.setSource(original);
+    h.send(hello);
+    h.send({ type: "probeResult", config: 1, video: true, audio: true });
+    expect(h.received.at(-1)).toMatchObject({ type: "probe", config: 2 });
+    h.send({ type: "probeResult", config: 2, video: true, audio: true });
+    await until(h.received, "segtable");
+    h.send({ type: "ready", config: 2, epoch: 1 });
+    expect(h.tiers).toEqual(["transcode"]);
+    expect(h.paused).toEqual([true]);
+  });
+
+  it("packages and announces uncached transcode video at a late join position", async () => {
+    const original = await source("h264-gop2-30s-aac.mp4");
+    const h = harness();
+    h.state.mediaTime = 12;
+    const store = original.store;
+    h.session.setSource({
+      ...original,
+      config: 2,
+      tier: "transcode",
+      store: {
+        tracks: () => store.tracks(),
+        size: (track, index) => (track === 0 ? 0 : store.size(track, index)),
+        init: (track) => store.init(track),
+        segment: (track, index) => store.segment(track, index),
+      },
+    });
+    h.send(hello);
+    h.send({ type: "probeResult", config: 2, video: true, audio: true });
+    await until(h.received, "segtable");
+    h.send({ type: "ready", config: 2, epoch: 1 });
+    await until(h.received, "seg");
+    const segment = h.received.find((m) => m.type === "seg");
+    expect(segment!.index).toBeGreaterThan(2);
+    expect(segment!.tracks[0]).toMatchObject({
+      track: 0,
+      size: expect.any(Number),
+    });
+    expect(segment!.tracks[0]!.size).toBeGreaterThan(0);
   });
 
   it("lets a transcode viewer participate in room waits after alignment", async () => {

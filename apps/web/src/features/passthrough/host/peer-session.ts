@@ -26,9 +26,9 @@ import {
 import { entryAfter, entryAtOrBefore } from "../segment/segtable";
 import { estimateEntry } from "../sync/entry-select";
 import { ROOM_WAIT } from "../sync/room-wait";
-import { DataSender, type SenderClock } from "./sender";
-import type { PeerStore } from "./segment-store";
-import type { SourceModel } from "./source-model";
+import { DataSender } from "./sender";
+import type { PeerEnv, PeerSource } from "./peer-session-types";
+export type { PeerEnv, PeerSource } from "./peer-session-types";
 
 export const HOST_TIMEOUTS = {
   hello: 5_000,
@@ -38,46 +38,6 @@ export const HOST_TIMEOUTS = {
   silence: 5_000,
   position: 10_000,
 } as const;
-
-export interface PeerSource {
-  config: number;
-  model: SourceModel;
-  store: PeerStore;
-  /** 第二層（只轉碼畫面）時為 `transcode`，影像 MIME 改用轉碼輸出的（ADR 0007 D6）。 */
-  tier?: "passthrough" | "transcode";
-  videoMime?: string;
-}
-
-export interface PeerEnv {
-  clock: SenderClock;
-  setTimeout(fn: () => void, ms: number): unknown;
-  clearTimeout(id: unknown): void;
-  /** 房主時鐘（毫秒，`performance.timeOrigin + performance.now()`）。 */
-  hostClock(): number;
-  /** 目前的 `state`（給新 epoch 選入口與定位用）。 */
-  state(): StateMessage | null;
-  onTier(
-    memberId: string,
-    tier: "passthrough" | "transcode" | "live",
-    reason?: string,
-  ): void;
-  /** 收看端解不了目前的來源時，換下一個（例如原片 → 第二層）；沒有就 null（第三層）。 */
-  nextSource?(session: HostPeerSession, current: PeerSource): PeerSource | null;
-  /**
-   * 房間預算（附錄 C §5）：這位收看者此刻的配速（bit/s）；`null` = 放不下原片，改第三層。
-   * 省略時用預設配速（單元測試）。
-   */
-  budget?(session: HostPeerSession, catchingUp: boolean): number | null;
-  /** 這位收看者的層級、能力或對齊狀態改變了，請重新分配（附錄 C §5「加入、離開……時重算」）。 */
-  onChange?(): void;
-  /** 合格的 `status`（全房等待，附錄 I）。 */
-  onStatus?(
-    session: HostPeerSession,
-    status: Extract<ViewerMessage, { type: "status" }>,
-  ): void;
-  /** 這位收看者開了新 epoch（收到 ready 或送出 reposition，附錄 F §2）。 */
-  onNewEpoch?(session: HostPeerSession, epoch: number): void;
-}
 
 type Phase =
   "hello" | "probe" | "path" | "ready" | "serving" | "live" | "closed";
@@ -320,7 +280,7 @@ export class HostPeerSession {
     if (path === "relay") return this.fallback("relay");
     if (path === "direct") {
       this.capable = true;
-      if (this.rate(true) === null) return this.fallback("budget");
+      if (this.rate(true) === null) return;
       return void this.sendConfig();
     }
     this.arm(HOST_TIMEOUTS.path, "path");
@@ -403,7 +363,13 @@ export class HostPeerSession {
   }
 
   private rate(catchingUp: boolean): number | null {
-    if (this.env.budget) return this.env.budget(this, catchingUp);
+    if (this.env.budget) {
+      const choice = this.env.budget(this, catchingUp);
+      if (typeof choice === "number") return choice;
+      if (choice === null) this.fallback("budget");
+      else this.setSource(choice);
+      return null;
+    }
     const b = this.source?.model.bitrate ?? 8_000_000;
     return Math.max(8_000_000, (catchingUp ? 6 : 1.5) * b);
   }
@@ -412,7 +378,7 @@ export class HostPeerSession {
   applyBudget() {
     if (this.phase !== "serving" && this.phase !== "ready") return;
     const rate = this.rate(this.catchingUp);
-    if (rate === null) return this.fallback("budget");
+    if (rate === null) return;
     if (this.sender) this.sender.rateBps = rate;
   }
 
@@ -437,7 +403,7 @@ export class HostPeerSession {
     const kpIndex = entryAtOrBefore(rows, t) ?? 0;
     const knIndex = entryAfter(rows, t);
     const budgeted = this.rate(true);
-    if (budgeted === null) return this.fallback("budget");
+    if (budgeted === null) return;
     const r = budgeted;
     const end = source.model.timeline.interval.end;
     const estimate = estimateEntry({
@@ -518,18 +484,19 @@ export class HostPeerSession {
     void Promise.all(
       store
         .tracks()
-        .filter((t) => store.size(t, index) > 0)
-        .map(async (t) => ({
-          track: t,
-          size: store.size(t, index),
-          pieces: (await store.segment(t, index)).pieces,
-        })),
+        .filter((t) => t === 0 || store.size(t, index) > 0)
+        .map(async (track) => {
+          const { bytes, pieces } = await store.segment(track, index);
+          return { track, size: bytes.byteLength, pieces };
+        }),
     ).then(
       (tracks) => {
         if (this.source === source)
           this.send({ type: "seg", config: source.config, index, tracks });
       },
-      () => this.announced.delete(index),
+      () => {
+        if (this.source === source) this.announced.delete(index);
+      },
     );
   }
 

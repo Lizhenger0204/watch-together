@@ -213,7 +213,10 @@ export class PassthroughHost {
   }
 
   /** 附錄 C §5：依加入順序分配；回傳這位收看者的配速，放不下原片時 null。 */
-  private budget(session: HostPeerSession, catchingUp: boolean): number | null {
+  private budget(
+    session: HostPeerSession,
+    catchingUp: boolean,
+  ): number | PeerSource | null {
     const model = this.source?.model;
     if (!model) return null;
     const sessions = [...this.sessions.values()];
@@ -236,12 +239,8 @@ export class PassthroughHost {
     });
     const seat = result.seats[sessions.indexOf(session)];
     const mine = session.currentSource?.tier === "transcode" ? 2 : 1;
-    if (seat?.tier === 2 && mine === 1 && this.transcode.source) {
-      // 原片放不下、轉碼放得下：降到第二層（D8），換來源重新握手。
-      const t = this.transcode.source;
-      queueMicrotask(() => session.setSource(t));
-      return null;
-    }
+    if (seat?.tier === 2 && mine === 1 && session.h264)
+      return this.transcode.source;
     return seat?.tier === mine ? seat.rateBps : null;
   }
 

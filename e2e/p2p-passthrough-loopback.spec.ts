@@ -11,6 +11,7 @@ declare global {
       drift(): number;
       viewerTier(): string;
       viewerHeight(): number;
+      viewerTime(): number;
       seekHost(t: number): void;
       hostTime(): number;
     };
@@ -109,6 +110,7 @@ async function setup(
         drift: () => Math.abs(viewerVideo.currentTime - hostVideo.currentTime),
         viewerTier: () => viewer.getTier(),
         viewerHeight: () => viewerVideo.videoHeight,
+        viewerTime: () => viewerVideo.currentTime,
         seekHost: (t) => {
           hostVideo.currentTime = t;
         },
@@ -172,7 +174,7 @@ test("loopback 第二層：4K 片源、房間畫質 1080P → 收看端轉碼播
   page.on("console", (m) => {
     if (m.text().startsWith("[pt]")) console.log(m.text());
   });
-  await setup(page, fixture("h264-2160p-aac.mp4"), {
+  await setup(page, fixture("passthrough/h264-2160p-8s-aac.mp4"), {
     targetHeight: 1080,
     maxBitrate: 8_000_000,
   });
@@ -187,9 +189,15 @@ test("loopback 第二層：4K 片源、房間畫質 1080P → 收看端轉碼播
     })
     .toBe(1080);
   await expect
-    .poll(() => page.evaluate(() => window.pt.drift()), {
-      timeout: 20_000,
-      intervals: [250],
-    })
-    .toBeLessThan(0.1);
+    .poll(
+      () =>
+        page.evaluate(
+          () => window.pt.viewerTime() > 5.5 && window.pt.drift() < 0.1,
+        ),
+      {
+        timeout: 20_000,
+        intervals: [250],
+      },
+    )
+    .toBe(true);
 });

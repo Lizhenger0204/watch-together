@@ -5,24 +5,9 @@
 import type { PeerSource } from "../host/peer-session";
 import type { SegmentStore } from "../host/segment-store";
 import type { SourceModel } from "../host/source-model";
+import { belowSource, type RoomTarget } from "../host/source-quality";
 import { ptLog } from "../protocol/debug";
 import { TRANSCODE, TranscodeStore } from "./transcode-store";
-
-export interface RoomTarget {
-  /** null = 原片解析度。 */
-  targetHeight: number | null;
-  maxBitrate: number;
-}
-
-/** 房間畫質低於片源（D8：畫質低於片源 → 第二層）。 */
-export function belowSource(model: SourceModel, target: RoomTarget): boolean {
-  const entry = model.video.entry;
-  const height = entry.kind === "video" ? entry.height : 0;
-  return (
-    (target.targetHeight !== null && target.targetHeight < height) ||
-    target.maxBitrate < model.bitrate * 0.9
-  );
-}
 
 export class TranscodeManager {
   private store: TranscodeStore | null = null;

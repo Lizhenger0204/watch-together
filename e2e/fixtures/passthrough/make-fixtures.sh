@@ -47,3 +47,6 @@ $FF -f lavfi -i testsrc2=size=320x180:rate=30:duration=30 $(tone 30) \
   -c:v libx264 -profile:v high -bf 2 -g 60 -keyint_min 60 -sc_threshold 0 -crf 34 -pix_fmt yuv420p \
   -c:a aac -b:a 48k -movflags +faststart ../h264-gop2-30s-aac.mp4
 ls -l . ../h264-gop2-30s-aac.mp4
+
+# 8. T-144：低複雜度 4K 片源，驗證播放越過前三秒試轉的片段。
+$FF -f lavfi -i 'color=c=0x244060:size=3840x2160:rate=12' -f lavfi -i 'sine=frequency=440:sample_rate=48000' +  -t 8 -vf 'drawbox=x=200:y=200:w=360:h=160:color=white:t=fill' -pix_fmt yuv420p +  -c:v libx264 -preset ultrafast -threads 4 -g 24 -keyint_min 24 -sc_threshold 0 -bf 0 +  -c:a aac -b:a 64k -movflags +faststart h264-2160p-8s-aac.mp4
