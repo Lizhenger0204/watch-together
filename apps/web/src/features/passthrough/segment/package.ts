@@ -3,6 +3,7 @@
  * 序號 `mfhd.sequence_number = index + 1`；`tfdt` 加上整數秒的封裝位移 O。
  */
 import { mediaSegment, type MuxSample } from "../fmp4/segment";
+import { sha256Hex } from "../protocol/piece-hash";
 import type { TimedSample } from "../timeline/types";
 import type { TrackSlice } from "./segtable";
 
@@ -41,17 +42,13 @@ export async function pieceHashes(
 ): Promise<string[]> {
   const out: string[] = [];
   for (let offset = 0; offset < segment.byteLength; offset += pieceBytes) {
-    const digest = await crypto.subtle.digest(
-      "SHA-256",
-      segment.subarray(
-        offset,
-        Math.min(segment.byteLength, offset + pieceBytes),
-      ),
-    );
     out.push(
-      [...new Uint8Array(digest)]
-        .map((b) => b.toString(16).padStart(2, "0"))
-        .join(""),
+      await sha256Hex(
+        segment.subarray(
+          offset,
+          Math.min(segment.byteLength, offset + pieceBytes),
+        ),
+      ),
     );
   }
   return out;

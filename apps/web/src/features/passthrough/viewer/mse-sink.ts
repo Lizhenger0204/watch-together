@@ -76,7 +76,7 @@ export class MseSink {
   private ended = false;
   private generation = 0;
   private destroyed = false;
-  private trimming = false;
+  private trimming: Promise<void> | null = null;
   onStreaming: ((on: boolean) => void) | null = null;
 
   constructor(private readonly config: SinkConfig) {
@@ -187,6 +187,24 @@ export class MseSink {
     return this.append(track, bytes);
   }
 
+  appendPiece(
+    track: Track,
+    index: number | null,
+    bytes: Uint8Array<ArrayBuffer>,
+    trimBefore: () => number,
+    current: () => boolean,
+  ) {
+    return appendWithQuotaRetry(
+      () => {
+        if (!current()) throw new Error("stale-append");
+        return index === null
+          ? this.setInit(track, bytes)
+          : this.append(track, bytes);
+      },
+      () => this.trim(trimBefore(), true),
+    );
+  }
+
   append(track: Track, bytes: Uint8Array<ArrayBuffer>): Promise<void> {
     const lane = this.lanes.get(track);
     if (!lane) return Promise.reject(new Error("no-lane"));
@@ -274,21 +292,26 @@ export class MseSink {
   }
 
   /** 清已播緩衝：`before` 之前的範圍。 */
-  async trim(before: number) {
-    // 不重入、只在真的有舊資料時清；重設（新 epoch）會作廢排隊中的清除，
-    // 否則舊的清除會在新 epoch 附加之後才執行，把剛附加的入口段刪掉。
-    if (this.trimming || !(before > 0)) return;
+  async trim(before: number, waitForPrevious = false) {
+    if (!(before > 0)) return;
     const gen = this.generation;
-    this.trimming = true;
-    try {
+    if (this.trimming && !waitForPrevious) return;
+    while (this.trimming) await this.trimming;
+    if (gen !== this.generation) return;
+    // 配額重試必須等清除完成。例行清除已有一筆進行中就略過。
+    const trimming = (async () => {
       for (const lane of this.lanes.values()) {
         if (gen !== this.generation) return;
         const ranges = lane.buffer.buffered;
         if (ranges.length === 0 || ranges.start(0) >= before) continue;
         await this.removeRange(lane, 0, before, gen);
       }
+    })();
+    this.trimming = trimming;
+    try {
+      await trimming;
     } finally {
-      this.trimming = false;
+      this.trimming = null;
     }
   }
 
@@ -338,6 +361,12 @@ export class MseSink {
       return;
     this.mediaSource.endOfStream();
     this.ended = true;
+  }
+
+  get appendIdle(): boolean {
+    return [...this.lanes.values()].every(
+      (lane) => !lane.buffer.updating && !lane.busy && lane.queue.length === 0,
+    );
   }
 
   get appendIdle(): boolean {

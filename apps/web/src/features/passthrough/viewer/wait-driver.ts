@@ -16,7 +16,10 @@ export class WaitDriver {
   ) {}
 
   /** 把同步驅動的畫面與 seeked 接進來。 */
-  attach(sync: SyncDriver, video: () => HTMLVideoElement | null) {
+  attach(
+    sync: Pick<SyncDriver, "onFrame" | "onSeeked">,
+    video: () => HTMLVideoElement | null,
+  ) {
     sync.onFrame = (mediaTime, presentationTime) => {
       const s = this.state();
       if (s?.waitId != null)
@@ -53,11 +56,11 @@ export class WaitDriver {
   /** 每輪評估；更新 `readyWaitId`，需要時對 E 自發跳轉一次。 */
   evaluate(input: {
     config: number;
-    receiver: EpochReceiver | null;
-    sink: MseSink;
+    receiver: Pick<EpochReceiver, "epoch" | "reachedEnd"> | null;
+    sink: Pick<MseSink, "covers" | "appendIdle">;
     end: number;
     clockValid: boolean;
-    sync: SyncDriver | null;
+    sync: Pick<SyncDriver, "seekTo"> | null;
   }) {
     const s = this.state();
     if (!s || s.waitId === null || !input.receiver) {
@@ -70,9 +73,11 @@ export class WaitDriver {
       now,
     );
     const E = s.mediaTime;
+    const until = E + WAIT_READY.buffer;
     const buffered =
-      (input.receiver.reachedEnd && E >= input.end - 0.5) ||
-      input.sink.covers(E, Math.min(E + WAIT_READY.buffer, input.end));
+      until >= input.end
+        ? input.receiver.reachedEnd && input.sink.appendIdle
+        : input.sink.covers(E, until);
     const { ready, seekToExpected } = this.readiness.evaluate(
       now,
       input.clockValid,

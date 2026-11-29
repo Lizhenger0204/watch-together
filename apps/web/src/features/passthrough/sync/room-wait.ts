@@ -105,13 +105,17 @@ export class RoomWaitController {
     m.seekId = report.seekId;
     m.epoch = report.epoch;
     const listed = this.list.get(memberId);
+    // `newEpoch` 之後才到的舊回報不能改變名單或就緒狀態。
+    if (listed && listed.epoch !== report.epoch) return actions;
+    if (!ctx.participant) {
+      m.over = 0;
+      return actions.concat(this.remove(memberId));
+    }
     if (listed) {
-      // `newEpoch` 之後才到的舊 epoch 回報不算。
-      if (listed.epoch !== report.epoch) return actions;
       listed.ready = this.active && report.readyWaitId === this.waitId;
       return this.resumeIfReady(actions);
     }
-    if (!ctx.participant || report.lagMs === null) return actions;
+    if (report.lagMs === null) return actions;
     m.over = report.lagMs > ROOM_WAIT.lagMs ? m.over + 1 : 0;
     if (m.over < ROOM_WAIT.consecutive) return actions;
     if (now < m.cooldownUntil) {

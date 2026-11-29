@@ -16,6 +16,7 @@ import {
   PASSTHROUGH_VERSION,
 } from "../protocol/constants";
 import { PieceAssembler } from "../protocol/frame";
+import { sha256Hex } from "../protocol/piece-hash";
 import {
   hostMessageSchema,
   parseMessage,
@@ -28,7 +29,6 @@ import {
 import type { TrackId } from "../request/plan";
 import type { SegRow } from "../segment/segtable";
 import {
-  appendWithQuotaRetry,
   isTypeSupported,
   mediaSourceKind,
   MseSink,
@@ -49,13 +49,6 @@ const LOOP_MS = 100;
 const STATUS_MS = 250;
 const now = () => performance.now();
 const clock = () => performance.timeOrigin + performance.now();
-
-async function sha256Hex(data: Uint8Array<ArrayBuffer>) {
-  const digest = await crypto.subtle.digest("SHA-256", data);
-  return [...new Uint8Array(digest)]
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
-}
 
 export class ViewerLinkSession {
   private control: RtcDataChannel | null = null;
@@ -374,15 +367,13 @@ export class ViewerLinkSession {
         sendCancel: (reqId) => this.send({ type: "cancel", reqId }),
         verify: async (data, hash) => (await sha256Hex(data)) === hash,
         append: async (track, index, bytes) => {
-          const append = () => {
-            if (!current()) throw new Error("stale-append");
-            return index === null
-              ? sink.setInit(track, bytes)
-              : sink.append(track, bytes);
-          };
           try {
-            await appendWithQuotaRetry(append, () =>
-              sink.trim((this.env.video()?.currentTime ?? 0) - 1),
+            await sink.appendPiece(
+              track,
+              index,
+              bytes,
+              () => (this.env.video()?.currentTime ?? 0) - 1,
+              current,
             );
           } catch (error) {
             if (error instanceof QuotaError && current()) this.onQuota();
