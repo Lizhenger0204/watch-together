@@ -73,9 +73,11 @@ export class TranscodeManager {
     this.store?.close();
     this.store = null;
     this.source = null;
-    this.onChange?.();
     const { model, original, target } = this;
-    if (!model || !original || !target) return;
+    if (!model || !original || !target) {
+      this.onChange?.();
+      return;
+    }
     const height =
       model.video.entry.kind === "video" ? model.video.entry.height : 0;
     let store: TranscodeStore;
@@ -93,6 +95,7 @@ export class TranscodeManager {
         "transcode unavailable",
         error instanceof Error ? error.message : String(error),
       );
+      this.onChange?.();
       return;
     }
     this.store = store;
@@ -109,6 +112,7 @@ export class TranscodeManager {
       this.onChange?.();
     };
     this.pending = true;
+    this.onChange?.();
     const done = () => {
       this.pending = false;
       this.onChange?.();

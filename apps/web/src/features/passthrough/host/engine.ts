@@ -295,7 +295,9 @@ export class PassthroughHost {
     });
     this.sessions.set(link, session);
     this.setTier(link.memberId, "pending");
-    session.setSource(this.preferred());
+    const preferred = this.preferred();
+    if (preferred || (!this.view.analyzing && !this.transcode.pending))
+      session.setSource(preferred);
     link.closed.addEventListener(
       "abort",
       () => {

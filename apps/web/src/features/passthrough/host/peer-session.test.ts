@@ -312,6 +312,25 @@ describe("HostPeerSession (appendix B §4, F §2, H)", () => {
     });
   });
 
+  it("announces RTP fallback when source analysis or the transcode trial yields no source", () => {
+    const pending = harness();
+    pending.send(hello);
+    expect(pending.session.tier).toBe("pending");
+    pending.session.setSource(null);
+    expect(pending.received.at(-1)).toMatchObject({
+      type: "config",
+      tier: "live",
+    });
+
+    const joiningLater = harness();
+    joiningLater.session.setSource(null);
+    joiningLater.send(hello);
+    expect(joiningLater.received.at(-1)).toMatchObject({
+      type: "config",
+      tier: "live",
+    });
+  });
+
   it("falls back to tier 3 when the viewer cannot decode, restoring RTP", async () => {
     const h = harness();
     h.session.setSource(await source());

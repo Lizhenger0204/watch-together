@@ -128,7 +128,7 @@ export class HostPeerSession {
   /** 收看端回報能解 H.264（`hello.caps.h264`），第二層的前提。 */
   h264 = false;
 
-  get currentSource(): PeerSource | null {
+  get currentSource(): PeerSource | null | undefined {
     return this.source;
   }
 
