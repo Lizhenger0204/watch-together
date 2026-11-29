@@ -28,7 +28,7 @@ import type { TrackId } from "../request/plan";
 import type { SegRow } from "../segment/segtable";
 import { isTypeSupported, MseSink, QuotaError } from "./mse-sink";
 import { EpochReceiver, type SegInfo } from "./receiver";
-import { buildStatus, helloMessage, sha256Hex } from "./status";
+import { buildStatus, helloMessage } from "./status";
 import { canResumeStreaming } from "./streaming-position";
 import { entryReady, logSync, outsideEpoch } from "./epoch-rules";
 import { WaitDriver } from "./wait-driver";
@@ -207,6 +207,7 @@ export class ViewerLinkSession {
     if (!m.video) return this.goLive("config");
     this.teardownMedia();
     this.config = m;
+    this.state = null;
     this.rows = [];
     this.rowsComplete = false;
     this.segs.clear();

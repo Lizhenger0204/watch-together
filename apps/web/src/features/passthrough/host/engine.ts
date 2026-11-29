@@ -286,8 +286,7 @@ export class PassthroughHost {
               hostPlaying: state?.playing ?? false,
               ended: state?.ended ?? false,
               seekId: state?.seekId ?? 0,
-              participant:
-                s.tier === "passthrough" && s.everAligned && !s.awaitingClick,
+              participant: s.waitParticipant,
             },
           ),
         );

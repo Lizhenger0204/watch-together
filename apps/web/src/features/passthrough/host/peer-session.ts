@@ -98,7 +98,6 @@ export class HostPeerSession {
   private pending = new Map<string, HostMessage>();
   private maxReqId = -1;
   private aligned = false;
-  private positionedAt = 0;
   private quotas = 0;
   private readonly unsubscribePath: () => void;
 
@@ -155,7 +154,12 @@ export class HostPeerSession {
   }
 
   sendState(state: StateMessage) {
-    if (this.phase === "serving" || this.phase === "ready") this.send(state);
+    const config = this.source?.config;
+    if (
+      config !== undefined &&
+      (this.phase === "serving" || this.phase === "ready")
+    )
+      this.send({ ...state, config });
   }
 
   close() {
@@ -287,7 +291,6 @@ export class HostPeerSession {
         if (++this.quotas >= 3) return this.fallback("quota");
         return;
       case "fail":
-        // 第二層在 T-144 前不可用：mse／append／quota 的「降一層」也是第三層（附錄 B §4 第 6 步）。
         return this.fallback(`fail-${m.reason}`);
       case "dataReady":
       case "streaming":
@@ -388,9 +391,13 @@ export class HostPeerSession {
   /** 預算分配的輸入：能解原片且路徑直連（第一層候選）、還在追趕（尚未對齊）。 */
   capable = false;
   /** 這次直播已對齊過一次（附錄 I §2 的參與者條件）。 */
-  everAligned = false;
+  private everAligned = false;
   /** 最近一則 status 是「點擊開始觀看」。 */
-  awaitingClick = false;
+  private awaitingClick = false;
+
+  get waitParticipant(): boolean {
+    return this.phase === "serving" && this.everAligned && !this.awaitingClick;
+  }
   get catchingUp() {
     return !this.aligned;
   }
@@ -468,7 +475,6 @@ export class HostPeerSession {
     };
     this.send(this.position);
     this.announceFrom(entry, until);
-    this.positionedAt = this.env.clock.now();
     this.arm(HOST_TIMEOUTS.position, "position");
     if (this.phase === "ready") {
       this.phase = "serving";
@@ -585,6 +591,5 @@ export class HostPeerSession {
     });
     this.env.onTier(this.link.memberId, "live", reason);
     this.env.onChange?.();
-    void this.positionedAt;
   }
 }

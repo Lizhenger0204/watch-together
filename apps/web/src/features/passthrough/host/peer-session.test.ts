@@ -219,6 +219,61 @@ describe("HostPeerSession (appendix B §4, F §2, H)", () => {
     expect(h.tiers).toEqual(["passthrough"]);
   });
 
+  it("sends transcode viewers playback state for their own configuration", async () => {
+    const h = harness();
+    h.session.setSource({ ...(await source()), tier: "transcode", config: 2 });
+    h.send(hello);
+    h.send({ type: "probeResult", config: 2, video: true, audio: true });
+    await until(h.received, "config");
+    h.session.sendState({
+      ...h.state,
+      mediaTime: 7,
+      waitId: 5,
+      waitingFor: ["viewer"],
+    });
+    expect(h.received.at(-1)).toMatchObject({
+      type: "state",
+      config: 2,
+      mediaTime: 7,
+      waitId: 5,
+      waitingFor: ["viewer"],
+    });
+    expect(h.state.config).toBe(1);
+  });
+
+  it("lets a transcode viewer participate in room waits after alignment", async () => {
+    const h = harness();
+    h.session.setSource({ ...(await source()), tier: "transcode", config: 2 });
+    h.send(hello);
+    h.send({ type: "probeResult", config: 2, video: true, audio: true });
+    await until(h.received, "segtable");
+    h.send({ type: "ready", config: 2, epoch: 1 });
+    expect(h.session.tier).toBe("transcode");
+    expect(h.session.waitParticipant).toBe(false);
+    const status: Extract<ViewerMessage, { type: "status" }> = {
+      type: "status",
+      config: 2,
+      epoch: 1,
+      presentedTime: 1,
+      aligned: true,
+      reservedBytes: 0,
+      receivedBytes: 0,
+      appendedBytes: 0,
+      aheadBytes: 0,
+      aheadSeconds: 0,
+      buffered: { video: [], audio: [] },
+      state: "playing",
+      driftMs: 0,
+      seekId: 0,
+      lagMs: 0,
+      readyWaitId: null,
+    };
+    h.send(status);
+    expect(h.session.waitParticipant).toBe(true);
+    h.send({ ...status, state: "awaitingClick" });
+    expect(h.session.waitParticipant).toBe(false);
+  });
+
   it("serves a request with 20-byte framed pieces on pt-data", async () => {
     const h = harness();
     h.session.setSource(await source());
