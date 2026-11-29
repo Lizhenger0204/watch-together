@@ -34,7 +34,8 @@ import {
   QuotaError,
 } from "./mse-sink";
 import { EpochReceiver, type SegInfo } from "./receiver";
-import { SyncDriver } from "./sync-driver";
+import { buildStatus } from "./status";
+import { SyncDriver, type SyncResult } from "./sync-driver";
 
 export type ViewerTier = "pending" | "passthrough" | "live";
 
@@ -83,6 +84,7 @@ export class ViewerLinkSession {
   private quotaRetried = false;
   /** ManagedMediaSource `endstreaming` 後停止要資料（附錄 F §2）。 */
   private streamingOff = false;
+  private lastEpochAt = 0;
   private closed = false;
 
   constructor(
@@ -288,6 +290,7 @@ export class ViewerLinkSession {
     this.receiver?.cancelAll();
     this.receiver = null;
     this.epoch++;
+    this.lastEpochAt = now();
     const epoch = this.epoch;
     this.readyTries = 0;
     this.sendReady(config.config, epoch);
@@ -385,6 +388,29 @@ export class ViewerLinkSession {
     void this.newEpoch();
   }
 
+  /**
+   * 附錄 F §2：狀態機要的位置落在本 epoch 已附加與已請求的範圍之外（往回跳到已清掉的位置，
+   * 或往前跳得比下一個待附加段遠 3 秒以上）時開新 epoch，由房主重選入口。每秒最多一次。
+   */
+  private outsideEpoch(receiver: EpochReceiver, result: SyncResult): boolean {
+    const range = result.waitRange;
+    if (!range || !this.sink || now() - this.lastEpochAt < 1000) return false;
+    if (this.sink.covers(range.from, range.from + 0.05)) return false;
+    const rows = this.rows;
+    let index = rows.findIndex(
+      ([start, end]) => start <= range.from && end > range.from,
+    );
+    if (index < 0)
+      index = range.from < (rows[0]?.[0] ?? 0) ? 0 : rows.length - 1;
+    const next = Math.min(
+      ...this.sink.tracks.map((t) => receiver.nextToAppend[t]),
+    );
+    const behind = index < next || index < receiver.entry;
+    const ahead =
+      index > next && (rows[index]?.[0] ?? 0) - (rows[next]?.[0] ?? 0) > 3;
+    return behind || ahead;
+  }
+
   /** ManagedMediaSource（附錄 F §2）：endstreaming 時停送新請求；startstreaming 時 E 不在緩衝內就開新 epoch。 */
   private onStreaming(on: boolean) {
     if (!this.config) return;
@@ -451,6 +477,10 @@ export class ViewerLinkSession {
       lastFrame: config.lastFrame ?? end - (config.frame ?? 1 / 30),
       epochKey: `${config.config}:${this.epoch}`,
     });
+    if (receiver && !this.streamingOff && this.outsideEpoch(receiver, result)) {
+      void this.newEpoch();
+      return;
+    }
     if (receiver && !this.streamingOff) {
       if (receiver.reachedEnd) void sink.endOfStream();
       receiver.checkTimeouts();
@@ -482,47 +512,18 @@ export class ViewerLinkSession {
     }
   }
 
-  private sendStatus(result: ReturnType<SyncDriver["tick"]>) {
-    const receiver = this.receiver;
-    const sink = this.sink;
-    if (!this.config || !receiver || !sink) return;
-    const video = this.env.video();
-    const state = !this.env.armed()
-      ? "awaitingClick"
-      : result.report === "stuck"
-        ? "stuck"
-        : result.report === "buffering"
-          ? "buffering"
-          : result.playing
-            ? "playing"
-            : "paused";
-    this.send({
-      type: "status",
-      config: this.config.config,
-      epoch: receiver.epoch,
-      presentedTime: result.display,
-      aligned: result.aligned,
-      reservedBytes: receiver.reservedBytes,
-      receivedBytes: receiver.receivedBytes,
-      appendedBytes: receiver.appendedBytes,
-      aheadBytes: 0,
-      aheadSeconds:
-        result.expected === null ? 0 : sink.aheadSeconds(result.expected),
-      buffered: {
-        video: sink.buffered(0).slice(0, 4),
-        audio: sink.buffered(1).slice(0, 4),
-      },
-      state,
-      driftMs: result.driftMs,
-      seekId: this.state?.seekId ?? 0,
-      lagMs: result.lagMs,
-      readyWaitId: null,
-      nextIndex: {
-        video: receiver.nextToAppend[0],
-        ...(sink.tracks.length > 1 ? { audio: receiver.nextToAppend[1] } : {}),
-      },
-    });
-    void video;
+  private sendStatus(result: SyncResult) {
+    if (!this.config || !this.receiver || !this.sink) return;
+    this.send(
+      buildStatus({
+        config: this.config.config,
+        receiver: this.receiver,
+        sink: this.sink,
+        result,
+        armed: this.env.armed(),
+        seekId: this.state?.seekId ?? 0,
+      }),
+    );
   }
 
   private fail(reason: string) {

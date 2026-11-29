@@ -217,12 +217,15 @@ export class PlaybackMachine {
     // 4. hostPaused
     if (!input.hostPlaying) {
       pause();
-      if (
-        Math.abs(drift) > SYNC.hostPausedTolerance &&
-        input.hasBuffer(input.expected, 0)
-      )
+      const off = Math.abs(drift) > SYNC.hostPausedTolerance;
+      if (off && input.hasBuffer(input.expected, 0))
         this.startSeek(input, input.expected, commands);
-      return { state: "hostPaused", commands, report, waitRange: null };
+      // E 沒有資料（例如房主暫停中往回跳）：回報等待範圍，讓請求規劃補資料或開新 epoch。
+      const waitRange =
+        off && !input.hasBuffer(input.expected, 0)
+          ? { from: input.expected, to: input.expected + SYNC.needBuffer }
+          : null;
+      return { state: "hostPaused", commands, report, waitRange };
     }
     // 5. waitData
     if (!input.hasBuffer(input.expected, SYNC.needBuffer)) {
