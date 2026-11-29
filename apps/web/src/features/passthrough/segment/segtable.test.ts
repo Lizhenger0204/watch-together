@@ -165,6 +165,33 @@ describe("2-second presentation limit with B-frames", () => {
     for (const [a, b] of plan.plan.rows)
       expect(b - a).toBeLessThanOrEqual(2 + 1e-9);
   });
+
+  it("cuts reordered VFR frames even when the final frame lasts exactly 2 seconds", () => {
+    const samples = frames(80, 50, 10, 80);
+    for (let i = 1; i < samples.length; i++)
+      samples[i]!.pts += i % 2 === 1 ? 50 : -50;
+    samples.push({
+      dts: 4000,
+      pts: 4050,
+      duration: 2000,
+      size: 10,
+      key: false,
+    });
+
+    const plan = planSegments({ samples, timescale: 1000, entries: [0] }, null);
+    if (!plan.ok) throw new Error(plan.reason);
+    const { rows, video } = plan.plan;
+    expect(rows.at(-1)).toEqual([4.05, 6.05, SegFlag.last]);
+    let next = 0;
+    for (const [i, slice] of video.entries()) {
+      const [start, end] = rows[i]!;
+      expect(end - start).toBeLessThanOrEqual(2 + 1e-9);
+      expect(slice.first).toBe(next);
+      expect(slice.count).toBeGreaterThan(0);
+      next += slice.count;
+    }
+    expect(next).toBe(samples.length);
+  });
 });
 
 describe("packageSlice on a real file", () => {

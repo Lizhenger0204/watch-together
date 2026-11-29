@@ -2,7 +2,8 @@
  * 片段表（ADR 0007 附錄 F §3）。每個時段 `index` 有影像與音訊各一份片段（無聲片只有影像），
  * 各自封裝、各自附加。
  *
- * - 影像依解碼順序切段：遇到入口就開新段；加入下一個 sample 會超過 2 秒或 4 MiB（封裝後）時也切。
+ * - 影像依解碼順序切段：遇到入口就開新段；加入下一個 sample 會讓解碼時長或呈現時段
+ *   超過 2 秒，或封裝後超過 4 MiB 時也切。
  *   續接段可以在任何 sample 邊界切開（不必以關鍵影格開頭）。第一個入口之前的 sample 丟掉。
  * - 時段邊界 `b_i` = 第 i 段起所有影像 sample 的最小 PTS（單調不減）；入口段的 `b_i` 就是入口 PTS。
  * - 音訊依 PTS 放進 `[b_i, b_{i+1})` 的時段（第一段之前的 priming 歸第 0 段）。
@@ -55,50 +56,35 @@ type VideoInput = {
 };
 type AudioInput = { samples: readonly TimedSample[]; timescale: number } | null;
 
-/**
- * 影像片段 ≤ 2 秒指的是片段表的呈現時段 `[b_i, b_{i+1})`（附錄 F §3）。依解碼時長切段時，
- * B 幀重排可能讓時段略超過 2 秒，所以超過時把切段門檻縮小一格再切，直到每一列都 ≤ 2 秒。
- */
 export function planSegments(
   video: VideoInput,
   audio: AudioInput,
   maxBytes = MAX_SEGMENT_BYTES,
 ): SegmentPlanResult {
-  const full = MAX_VIDEO_SEGMENT_SECONDS * video.timescale;
-  let maxFrame = 1;
-  let videoEnd = -Infinity;
-  for (const s of video.samples) {
-    if (s.duration > maxFrame) maxFrame = s.duration;
-    videoEnd = Math.max(videoEnd, (s.pts + s.duration) / video.timescale);
-  }
-  for (let limit = full; limit > 0; limit -= maxFrame) {
-    const result = planWithLimit(video, audio, maxBytes, limit);
-    if (!result.ok) return result;
-    let longest = 0;
-    // 最後一列可能被較長的音軌延長；2 秒上限只看影像。
-    for (const [a, b] of result.plan.rows)
-      longest = Math.max(longest, Math.min(b, videoEnd) - a);
-    if (longest <= MAX_VIDEO_SEGMENT_SECONDS + 1e-9) return result;
-  }
-  return { ok: false, reason: "segment-too-long" };
-}
-
-function planWithLimit(
-  video: VideoInput,
-  audio: AudioInput,
-  maxBytes: number,
-  cutTicks: number,
-): SegmentPlanResult {
-  const entrySet = new Set(video.entries);
   const start = video.entries[0];
   if (start === undefined) return { ok: false, reason: "no-entry" };
+  const entrySet = new Set(video.entries);
   const limitTicks = MAX_VIDEO_SEGMENT_SECONDS * video.timescale;
+  const sampleCount = video.samples.length;
+
+  // 每個候選切點的時段邊界是從該點起的最小 PTS，B 幀重排時也保持單調。
+  // 最後一個切點用影像終點；較長的音軌只延長輸出列，不影響影像上限。
+  const presentationTicks = new Float64Array(sampleCount + 1);
+  let minPts = Infinity;
+  let videoEnd = -Infinity;
+  for (let i = sampleCount - 1; i >= start; i--) {
+    const s = video.samples[i]!;
+    minPts = Math.min(minPts, s.pts);
+    videoEnd = Math.max(videoEnd, s.pts + s.duration);
+    presentationTicks[i] = minPts;
+  }
+  presentationTicks[sampleCount] = videoEnd;
+
   const slices: TrackSlice[] = [];
-  const flags: number[] = [];
   let first = start;
   let duration = 0;
   let payload = 0;
-  for (let i = start; i < video.samples.length; i++) {
+  for (let i = start; i < sampleCount; i++) {
     const s = video.samples[i]!;
     if (mediaSegmentBytes(1, s.size) > maxBytes)
       return { ok: false, reason: "sample-too-large" };
@@ -106,41 +92,33 @@ function planWithLimit(
     if (s.duration > limitTicks)
       return { ok: false, reason: "sample-too-long" };
     const count = i - first;
-    const cut =
+    const endTicks = presentationTicks[i + 1]!;
+    if (
       count > 0 &&
       (entrySet.has(i) ||
-        duration + s.duration > cutTicks ||
-        mediaSegmentBytes(count + 1, payload + s.size) > maxBytes);
-    if (cut) {
+        duration + s.duration > limitTicks ||
+        endTicks - presentationTicks[first]! > limitTicks ||
+        mediaSegmentBytes(count + 1, payload + s.size) > maxBytes)
+    ) {
       slices.push({ first, count, bytes: mediaSegmentBytes(count, payload) });
-      flags.push(entrySet.has(first) ? SegFlag.entry : 0);
       first = i;
       duration = 0;
       payload = 0;
     }
+    if (endTicks - presentationTicks[first]! > limitTicks)
+      return { ok: false, reason: "segment-too-long" };
     duration += s.duration;
     payload += s.size;
   }
   slices.push({
     first,
-    count: video.samples.length - first,
-    bytes: mediaSegmentBytes(video.samples.length - first, payload),
+    count: sampleCount - first,
+    bytes: mediaSegmentBytes(sampleCount - first, payload),
   });
-  flags.push(entrySet.has(first) ? SegFlag.entry : 0);
 
-  // 時段邊界：後綴最小 PTS（tick → 秒）。
-  const bounds = new Array<number>(slices.length);
-  let min = Infinity;
-  let videoEnd = -Infinity;
-  for (let k = slices.length - 1; k >= 0; k--) {
-    const { first: f, count } = slices[k]!;
-    for (let i = f; i < f + count; i++) {
-      const s = video.samples[i]!;
-      min = Math.min(min, s.pts);
-      videoEnd = Math.max(videoEnd, s.pts + s.duration);
-    }
-    bounds[k] = min / video.timescale;
-  }
+  const bounds = slices.map(
+    ({ first }) => presentationTicks[first]! / video.timescale,
+  );
   let end = videoEnd / video.timescale;
 
   let audioSlices: TrackSlice[] | null = null;
@@ -163,10 +141,11 @@ function planWithLimit(
     if (last) end = Math.max(end, (last.pts + last.duration) / audio.timescale);
   }
 
-  const rows: SegRow[] = slices.map((_, k) => [
+  const rows: SegRow[] = slices.map(({ first }, k) => [
     bounds[k]!,
     k + 1 < slices.length ? bounds[k + 1]! : end,
-    flags[k]! | (k === slices.length - 1 ? SegFlag.last : 0),
+    (entrySet.has(first) ? SegFlag.entry : 0) |
+      (k === slices.length - 1 ? SegFlag.last : 0),
   ]);
   return { ok: true, plan: { rows, video: slices, audio: audioSlices } };
 }
