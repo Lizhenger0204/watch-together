@@ -65,7 +65,7 @@
 3. 房主決定層級後送 `config`（欄位以下方訊息表為準；`live` 時沒有 MIME，收看端改用 `srcObject`）。收看端建立 MediaSource 與該 config 的 SourceBuffer。
 4. 房主送 `position`（欄位以下方訊息表為準；`entry` = 入口的輸出時間，附錄 C §3；`chunk` 見 §2）。收看端清掉該 config 的緩衝：若 MediaSource 已因 `endOfStream()` 進入 `ended`，先對各 SourceBuffer `remove()`（MediaSource 會回到 `open`），等 `updateend` 後再 `abort()` 重設剖析器（`abort()` 也會重設 append window），**重新套用兩軌的 append window**：影像 `[0, ∞)`、音訊 `[audioStart, audioEnd)`，然後回 `ready { config, epoch, dataId }`。新 config 為 5 秒內，同一 config 的新 epoch 為 3 秒內。
 5. 房主收到相符的 `ready` 才開始送這組資料，**每次都先送一份帶當次 `(config, epoch)` 的 init segment**，再送入口片段。重複附加相同的 init 對 MSE 無害；這樣跳轉或換頻道時，送到一半的舊 init 被丟棄也不會漏掉。
-6. 收看端建立 MediaSource、SourceBuffer 或附加失敗時送 `fail { config, reason }`；房主把這位收看者降一層。
+6. 收看端失敗時送 `fail { config, reason }`，房主依 `reason` 處理：`mse`（建立 MediaSource／SourceBuffer 失敗）、`append`（附加或解碼失敗）、`quota`（同一 config 第 3 次 quota，附錄 F §2）→ **降一層**（第一層 → 可用的第二層 → 第三層；第二層的 config 不同，可能可行）；`position`（定位握手 3 次沒回應，附錄 F §2）與其他原因 → **直接第三層**。
 
 任一步逾期 → 改第三層（握手失敗不經第二層；一般的「降一層」順序是第一層 → 可用的第二層 → 第三層，附錄 C §3）。換 `pt-data` 也走第 4 步（新的 `dataId`），收看端收到 `position` 後才接受新頻道的資料。
 
@@ -135,7 +135,8 @@
 | 情況 | 處理 |
 | --- | --- |
 | `pt-ctl` 10 秒內沒打開、SCTP 被拒 | 該收看者第三層（媒體軌照舊） |
-| 握手任一步逾期、`fail` | 改第三層（附錄 F §2） |
+| 握手任一步逾期、`fail { reason: 'position' }` 或未知原因 | 改第三層（附錄 F §2） |
+| `fail { reason: 'mse' \| 'append' \| 'quota' }` | 降一層（§4 第 6 步） |
 | 版本不符、協定錯誤（§2、§4、附錄 C §4 的累計值檢查） | 關閉 `pt-ctl` 與 `pt-data`，第三層；同一連線不再嘗試 |
 | 送出 `position` 後 10 秒仍未對齊（不計房主暫停與 `awaitingClick`，附錄 F §2） | 降一層（附錄 C §3） |
 | 收看者被踢、離開、連線結束 | 房主關閉連線與頻道，丟棄該收看者的**連線狀態**；以 `memberId` 計的次數（附錄 I §7、D8 的降層紀錄）保留到本次直播結束 |
