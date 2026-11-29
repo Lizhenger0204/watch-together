@@ -507,6 +507,27 @@ class TransportError extends Error { code; message; memberId?; cause? }
 - **傳輸 `onState` 為 `error`**（整體無法繼續）：取消開播意圖並送 `stream:status { live: false }`，讓收看者停止舊連線；顯示可讀錯誤。
 - **個別收看者的 `PEER_FAILED` 不顯示給房主**：由傳輸自己 `removePeer` 清理。個別失敗不影響 `room:members` 的 `online`。
 
+### 原片直送掛勾（T-141，ADR 0007 D10）
+
+兩個工廠各多一個選填的 `passthrough` 選項（型別在 `features/transport/peer-link.ts`）。**省略時行為與先前完全相同**：不開 DataChannel、不呼叫掛勾。轉發模式忽略它。
+
+```ts
+createHostTransport({ ..., passthrough?: { onPeerLink(link: HostPeerLink): void } })
+createViewerTransport({ ..., passthrough?: { onPeerLink(link: ViewerPeerLink): void } })
+```
+
+| 成員 | 說明 |
+| --- | --- |
+| `HostPeerLink.memberId`、`control` | 每條 `RTCPeerConnection` 一個 link；`control` 是**第一次 offer 前**建立的 `pt-ctl`（可靠有序），所以 SDP 帶 `m=application` |
+| `HostPeerLink.openData()` | 在同一連線上開新的 `pt-data`（可靠有序、`binaryType = 'arraybuffer'`），換頻道不必重新協商 |
+| `HostPeerLink.setMediaPaused(paused)`、`mediaPaused` | 媒體暫停旗標（ADR 0007 附錄 C §5）：`true` 時兩個 sender `replaceTrack(null)`；之後換片、播完重播、`setQuality`、ICE restart、Safari 模式重新協商都維持 null；`false` 時恢復當下的 track 與編碼參數。不重新協商。失敗時 reject 並走 `onError`（`TRACK_ERROR`） |
+| `ViewerPeerLink.hostId`、`onDataChannel(handler)` | 收看端每條連線一個 link；`onDataChannel` 先重播已收到的頻道，再通知新到的（頻道 `binaryType` 已設為 `arraybuffer`） |
+| `sctpMaxMessageSize`、`getStats()` | 兩端都有：SCTP 單則上限（尚未協商為 null）、原片閘門讀 selected candidate pair（附錄 H） |
+| `closed: AbortSignal` | 連線關閉或被新連線取代時 abort。ICE restart、Safari 模式重新協商沿用同一個 link |
+
+- 新連線的 `mediaPaused` 一律從 `false` 開始（第三層有畫面），由原片直送層在握手成功後才設 `true`；`pt-ctl` 斷線或逾時時原片直送層設回 `false`（附錄 F §2）。
+- `RtcPeerConnection` 介面因此多了 `createDataChannel`、`ondatachannel`、`sctpMaxMessageSize`；fake 在 `common/data-channel-fake.ts`（`FakeRtcDataChannel`、`linkFakeChannels`）與 `rtc-fake.ts`（`dataChannels`、`fireDataChannel`）。
+
 ### 匯出位置（p2p/ 與 relay/ 的交付）
 
 | 檔案 | 匯出 | 負責 |
@@ -522,3 +543,7 @@ class TransportError extends Error { code; message; memberId?; cause? }
 - 單次 HTTP offer（§4）透過同一介面讀取唯讀的 `RtcPeerConnection.localDescription`（`RtcSessionDescription | null`），並以 `waitForIceGatheringComplete(timeoutMs: number): Promise<void>` 有界等待。瀏覽器 adapter 與 fake 都提供這兩個入口。
 - 單元測試用 `common/rtc-fake.ts` 的 `createFakePeerConnectionFactory()` 注入
   （testing.md），不依賴真實瀏覽器。
+
+## 10. 原片直送（ADR 0007，第一、二層）
+
+規格見 [passthrough.md](passthrough.md)（由 T-141～T-147 依序從 ADR 0007 附錄搬入；尚未搬入的部分以附錄為準）。本檔 §1～§9 描述的是第三層（即時編碼）。

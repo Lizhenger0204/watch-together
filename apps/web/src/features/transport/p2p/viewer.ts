@@ -6,9 +6,11 @@ import {
   isIceConnected,
   loadIceServers,
   TransportError,
+  type RtcDataChannel,
   type RtcPeerConnection,
   type TransportStats,
 } from "../common";
+import type { ViewerPeerLink } from "../peer-link";
 import { Negotiation, peerError, subscribeUntilStopped } from "./negotiation";
 
 interface Reception {
@@ -21,6 +23,47 @@ interface Reception {
    * 新 answer 送出前 ICE 仍連通就維持 playing；真正斷線時照常回報 connecting。
    */
   continuing: boolean;
+  /** 原片直送掛勾（每條 PC 一個；同一條 PC 重新協商時沿用）。 */
+  link?: LinkState;
+}
+
+interface LinkState {
+  lifetime: AbortController;
+  channels: RtcDataChannel[];
+  handlers: Set<(channel: RtcDataChannel) => void>;
+}
+
+function openLink(
+  pc: RtcPeerConnection,
+  hostId: string,
+  onPeerLink: (link: ViewerPeerLink) => void,
+): LinkState {
+  const state: LinkState = {
+    lifetime: new AbortController(),
+    channels: [],
+    handlers: new Set(),
+  };
+  pc.ondatachannel = ({ channel }) => {
+    if (state.lifetime.signal.aborted) return;
+    channel.binaryType = "arraybuffer";
+    state.channels.push(channel);
+    for (const handler of state.handlers) handler(channel);
+  };
+  onPeerLink({
+    hostId,
+    onDataChannel(handler) {
+      if (state.lifetime.signal.aborted) return () => {};
+      state.handlers.add(handler);
+      for (const channel of state.channels) handler(channel);
+      return () => state.handlers.delete(handler);
+    },
+    get sctpMaxMessageSize() {
+      return pc.sctpMaxMessageSize;
+    },
+    getStats: () => pc.getStats(),
+    closed: state.lifetime.signal,
+  });
+  return state;
 }
 
 export const createP2PViewerTransport: CreateViewerTransport = (options) => {
@@ -50,7 +93,10 @@ export const createP2PViewerTransport: CreateViewerTransport = (options) => {
     if (!current) return;
     current.round.cancel();
     const pc = current.pc;
+    current.link?.lifetime.abort();
+    current.link?.handlers.clear();
     if (pc) {
+      pc.ondatachannel = null;
       pc.ontrack = null;
       pc.onicecandidate = null;
       pc.oniceconnectionstatechange = null;
@@ -95,6 +141,12 @@ export const createP2PViewerTransport: CreateViewerTransport = (options) => {
           iceServers,
         });
         reception.pc = pc;
+        if (options.passthrough)
+          reception.link = openLink(
+            pc,
+            round.memberId,
+            options.passthrough.onPeerLink,
+          );
       }
       const connection = pc;
       round.attach(pc, "receive", (stats) => events.emit("stats", stats));
@@ -153,6 +205,7 @@ export const createP2PViewerTransport: CreateViewerTransport = (options) => {
       pc,
       answered: false,
       continuing: Boolean(pc && isIceConnected(pc)),
+      link: reuse ? previous.link : undefined,
     };
     current = reception;
     if (!reception.continuing) setState("connecting");

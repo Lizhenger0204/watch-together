@@ -84,8 +84,11 @@ export function makeHost(
   overrides?: Partial<HostTransportOptions>,
 ) {
   const endpointData = endpoint();
+  // 收看端的 passthrough 掛勾型別與房主不同，房主不沿用。
+  const { passthrough: _viewerHook, ...common } = endpointData.options;
+  void _viewerHook;
   const host = createP2PHostTransport({
-    ...endpointData.options,
+    ...common,
     stream,
     quality: TARGETS.standard,
     ...overrides,

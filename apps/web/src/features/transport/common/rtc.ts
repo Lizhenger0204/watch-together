@@ -13,6 +13,7 @@
  *
  * 這樣 p2p/、relay/ 拿到的值都能直接送進 `SignalData`（shared 要求 string）。
  */
+import type { RtcDataChannel, RtcDataChannelEvent } from "./data-channel";
 import { TransportError } from "./errors";
 import { waitForIceGathering } from "./ice-gathering";
 
@@ -86,12 +87,17 @@ export interface RtcPeerConnection {
   addIceCandidate(candidate: RtcIceCandidate | null): Promise<void>;
   getStats(): Promise<RTCStatsReport>;
   close(): void;
+  /** 原片直送（ADR 0007）：房主在第一次 offer 前開 `pt-ctl`，之後可再開 `pt-data`。 */
+  createDataChannel(label: string, init?: RTCDataChannelInit): RtcDataChannel;
+  /** SCTP 協商後的單則上限；尚未協商或不支援時為 null。 */
+  readonly sctpMaxMessageSize: number | null;
 
   onicecandidate: ((event: RtcIceCandidateEvent) => void) | null;
   onconnectionstatechange: (() => void) | null;
   oniceconnectionstatechange: (() => void) | null;
   onsignalingstatechange: (() => void) | null;
   ontrack: ((event: RtcTrackEvent) => void) | null;
+  ondatachannel: ((event: RtcDataChannelEvent) => void) | null;
 }
 
 /** 建立 RTCPeerConnection 的工廠；測試注入 fake。 */
@@ -190,6 +196,7 @@ class BrowserRtcPeerConnection implements RtcPeerConnection {
   oniceconnectionstatechange: (() => void) | null = null;
   onsignalingstatechange: (() => void) | null = null;
   ontrack: ((event: RtcTrackEvent) => void) | null = null;
+  ondatachannel: ((event: RtcDataChannelEvent) => void) | null = null;
 
   private readonly native: RTCPeerConnection;
   private readonly closed = new AbortController();
@@ -222,6 +229,16 @@ class BrowserRtcPeerConnection implements RtcPeerConnection {
         transceiver,
       });
     };
+    this.native.ondatachannel = (event) =>
+      this.ondatachannel?.({ channel: event.channel });
+  }
+
+  createDataChannel(label: string, init?: RTCDataChannelInit): RtcDataChannel {
+    return this.native.createDataChannel(label, init);
+  }
+
+  get sctpMaxMessageSize(): number | null {
+    return this.native.sctp?.maxMessageSize ?? null;
   }
 
   get connectionState(): RTCPeerConnectionState {
