@@ -469,6 +469,8 @@ export class HostPeerSession {
   }
 
   private announceFrom(entry: number, until: number) {
+    // 冷跳轉時收看端還沒送出新位置的 req：先讓第二層的預轉改從新入口往後排。
+    this.source!.store.focus?.(entry);
     const rows = this.source!.model.plan.rows;
     for (const k of announceRange(rows, entry, until)) this.announceIndex(k);
   }

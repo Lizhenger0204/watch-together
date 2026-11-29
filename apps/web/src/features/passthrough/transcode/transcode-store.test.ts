@@ -183,4 +183,22 @@ describe("TranscodeStore queue（T-144 複審必修 1、5）", () => {
     expect(s.size(0, 0)).toBe(0); // 舊 config 的段不再沿用
     expect(await s.init(0)).not.toBe(init);
   });
+
+  it("moves queued prefetches behind a new seek entry (cold seek)", async () => {
+    const g = gated();
+    const { s, encoded } = await store([100], { gate: g.gate });
+    void s.segment(0, 1); // 收看端正在看第 1 段
+    await vi.waitFor(() => expect(g.waiting).toBe(1));
+    for (let i = 2; i <= 11; i++) void s.segment(0, i, { prefetch: true });
+    // 跳轉：新 epoch 的入口 14 先公布（也是預轉），收看端還沒送 req。
+    s.focus(14);
+    const entry = s.segment(0, 14, { prefetch: true });
+    for (let n = 0; n < 2; n++) {
+      await vi.waitFor(() => expect(g.waiting).toBe(1));
+      g.release();
+    }
+    await entry;
+    expect(encoded.slice(0, 2)).toEqual([1, 14]);
+    while (g.waiting > 0) g.release();
+  });
 });

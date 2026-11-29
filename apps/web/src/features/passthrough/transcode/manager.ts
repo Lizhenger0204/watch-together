@@ -150,7 +150,11 @@ export class TranscodeManager {
     };
     store.onRegenerate = () => {
       if (token !== this.token || !this.source) return;
-      this.source = { ...this.source, config: this.nextConfig() };
+      this.source = {
+        ...this.source,
+        config: this.nextConfig(),
+        videoMime: store.mime ?? this.source.videoMime,
+      };
       this.onChange?.();
     };
     this.pending = true;

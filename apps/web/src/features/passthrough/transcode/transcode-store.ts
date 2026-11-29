@@ -68,8 +68,8 @@ export class TranscodeStore {
   /** 等著轉與轉碼中的段（同一段只有一份）。 */
   private jobs = new Map<number, Job>();
   private running = false;
-  /** 最近一次實際被要（不是預轉）的段：決定預轉順序與快取保留範圍。 */
-  private focus = 0;
+  /** 最近一次實際被要（不是預轉）或定位入口的段：決定預轉順序與快取保留範圍。 */
+  private focusIndex = 0;
   private initSegmentCache: PackagedSegment | null = null;
   private initPending: Promise<PackagedSegment> | null = null;
   private closed = false;
@@ -159,7 +159,7 @@ export class TranscodeStore {
   ): Promise<PackagedSegment> {
     if (track === 1) return this.original.segment(1, index);
     const prefetch = opts?.prefetch === true;
-    if (!prefetch) this.focus = index;
+    if (!prefetch) this.focusIndex = index;
     const hit = this.cache.get(index);
     if (hit) {
       // 交出去的位元組可能被公布；之後被清出快取又被要時要開新 config。
@@ -196,6 +196,11 @@ export class TranscodeStore {
     return promise;
   }
 
+  /** 新的定位入口：之後的預轉從這裡往後排，舊位置的預轉排到後面。 */
+  focus(index: number) {
+    this.focusIndex = index;
+  }
+
   /**
    * 已公布的段被清出快取：收看端照舊公布的大小與雜湊要時，房主開新 config（附錄 F §2），
    * 這次請求回 `nack`。回傳 true = 已處理。
@@ -217,9 +222,9 @@ export class TranscodeStore {
     let best: Job | undefined;
     const rank = (job: Job) =>
       (job.prefetch ? 1e9 : 0) +
-      (job.index >= this.focus
-        ? job.index - this.focus
-        : 1e6 + this.focus - job.index);
+      (job.index >= this.focusIndex
+        ? job.index - this.focusIndex
+        : 1e6 + this.focusIndex - job.index);
     for (const job of this.jobs.values())
       if (!job.running && (!best || rank(job) < rank(best))) best = job;
     return best;
@@ -271,7 +276,7 @@ export class TranscodeStore {
   private evict(keep: number) {
     if (this.cachedBytes <= TRANSCODE.cacheBytes) return;
     const rows = this.model.plan.rows;
-    const at = rows[this.focus]?.[0] ?? 0;
+    const at = rows[this.focusIndex]?.[0] ?? 0;
     const distance = (index: number) => {
       const start = rows[index]![0];
       const outside =

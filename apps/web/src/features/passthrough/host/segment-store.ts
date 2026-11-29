@@ -20,6 +20,8 @@ export interface PeerStore {
   ): Promise<PackagedSegment>;
   /** 已公布的段拿不回原本的位元組時處理（第二層開新 config），回傳 true = 已處理。 */
   lost?(track: 0 | 1, index: number): boolean;
+  /** 收看端的新位置（定位、跳轉）：之後的預轉從這裡往後排（第二層）。 */
+  focus?(index: number): void;
 }
 
 export interface PackagedSegment {
