@@ -1,6 +1,6 @@
-# ADR 0007 附錄 D：種子式散布規則草稿（T-140）
+# ADR 0007 附錄 D：種子式散布規則（T-140）
 
-> **草稿（T-140）**：ADR 0007 採用前沒有效力。只在 **P2P 模式**、房主開啟「收看者互相轉送」時生效。資料流程（請求、分框、訊息）見[附錄 F](0007-appendix-f-swarm-protocol.md)，收看者之間的信令見[附錄 G](0007-appendix-g-swarm-signaling.md)；套件評估與原型見[附錄 E](0007-appendix-e-swarm-libs.md)。單位同附錄 C。
+> **ADR 0007 已採用（2026-11-29）**。種子式散布是房主開關，**預設關閉**（使用者決定）。只在 **P2P 模式**、房主開啟「收看者互相轉送」時生效。資料流程（請求、分框、訊息）見[附錄 F](0007-appendix-f-swarm-protocol.md)，收看者之間的信令見[附錄 G](0007-appendix-g-swarm-signaling.md)；套件評估與原型見[附錄 E](0007-appendix-e-swarm-libs.md)。單位同附錄 C。
 
 ## §1 前提
 
@@ -78,7 +78,7 @@
 
 ## §7 收看者的上傳
 
-- **開關「幫忙轉送」**，隨時可關。**預設不上傳**（只下載）：手機與平板（UA-CH `mobile`、iOS／iPadOS、Android）、`navigator.connection` 顯示 `cellular` 或 `saveData`、分頁進入背景超過 10 秒、宣告的上傳 < 5 Mbps、`navigator.deviceMemory ≤ 4`。桌面瀏覽器的預設由使用者決定（ADR 待決事項）。
+- **開關「幫忙轉送」**，隨時可關。**預設不上傳**（只下載）：手機與平板（UA-CH `mobile`、iOS／iPadOS、Android）、`navigator.connection` 顯示 `cellular` 或 `saveData`、分頁進入背景超過 10 秒、宣告的上傳 < 5 Mbps、`navigator.deviceMemory ≤ 4`。其他（桌面瀏覽器）**預設幫忙轉送**，進房時提示並可關閉（暫依 ADR 建議，使用者可再推翻）。
 - **上傳預算** = 收看者選的上傳頻寬 × 0.5（房主是 × 0.7，收看者還要顧自己的下載）。選項：不轉送／10／30／50／100 Mbps；之後可加自動量測。以 token bucket 配速（附錄 C §4 條件 1），所有鄰居共用一個。
 - **不擠掉自己的下載**：自己的超前量 < 5 秒，或接收速率連續 3 秒低於 1.1 × 片源位元率時，上傳預算減半；超前量 < 2 秒時暫停轉送並回報 `relay { on: false, reason: 'self' }`，恢復到 10 秒以上再開。
 - **轉送快取**：MSE 的緩衝讀不回來，要另外在記憶體留一份已驗證的片段，範圍 `[E − 10 秒, E + LEAD_S]`、上限 96 MiB。

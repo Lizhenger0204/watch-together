@@ -1,6 +1,6 @@
 # ADR 0007 附錄 E：種子式散布的套件評估與原型（T-140）
 
-> **草稿（T-140）**。規則見[附錄 D](0007-appendix-d-swarm.md)、[附錄 F](0007-appendix-f-swarm-protocol.md)。查證日期 2026-11-27；版本與日期取自 npm registry。
+> **ADR 0007 已採用（2026-11-29）**；收看端採用 hls.js，以 §2 的採用門檻為前提（T-141 驗證）。規則見[附錄 D](0007-appendix-d-swarm.md)、[附錄 F](0007-appendix-f-swarm-protocol.md)。查證日期 2026-11-27；版本與日期取自 npm registry。
 
 ## §1 要回答的問題
 

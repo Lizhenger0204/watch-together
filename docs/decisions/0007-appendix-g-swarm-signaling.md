@@ -1,6 +1,6 @@
-# ADR 0007 附錄 G：收看者之間的信令與 IP 規則草稿（T-140）
+# ADR 0007 附錄 G：收看者之間的信令與 IP 規則（T-140）
 
-> **草稿（T-140）**：ADR 0007 採用前沒有效力，現行 `protocol.md`、`AGENTS.md` 的規則不變。採用後由 T-146 先改 `protocol.md` 與 `packages/shared`，再改伺服器；`AGENTS.md` 的對應句子由協調者更新。
+> **ADR 0007 已採用（2026-11-29）**；T-146 合併前現行 `protocol.md`、`AGENTS.md` 的規則不變。由 T-146 先改 `protocol.md` 與 `packages/shared`，再改伺服器；`AGENTS.md` 的對應句子由協調者更新。
 
 ## §1 規則改變
 

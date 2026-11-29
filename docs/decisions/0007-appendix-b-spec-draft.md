@@ -1,6 +1,6 @@
-# ADR 0007 附錄 B：協定與封裝草稿（T-140）
+# ADR 0007 附錄 B：協定與封裝（T-140）
 
-> **草稿（T-140）**：ADR 0007 採用前沒有效力，現行 `streaming.md`、`protocol.md`、`packages/shared` 不變。採用後由 T-141～T-147 依序搬進正式規格（先改規格與 shared，再改實作）。同步、背壓與選層規則見附錄 C。**第七版起資料改為固定片段表、收看端主動要，不論是否開啟種子式散布**：本附錄哪些條文沿用、哪些被取代，以[附錄 F §1](0007-appendix-f-swarm-protocol.md) 的對應表為準。
+> **ADR 0007 已採用（2026-11-29）**：由 T-141～T-147 依序搬進正式規格（先改規格與 shared，再改實作）。同步、背壓與選層規則見附錄 C。**第七版起資料改為固定片段表、收看端主動要，不論是否開啟種子式散布**：本附錄哪些條文沿用、哪些被取代，以[附錄 F §1](0007-appendix-f-swarm-protocol.md) 的對應表為準。
 
 ## §1 頻道與識別碼
 
@@ -78,7 +78,7 @@
 | `probeResult` | `{ config, video: boolean, audio: boolean }` |
 | `ready` | `{ config, epoch, dataId }` |
 | `fail` | `{ config, reason }` |
-| `status` | `{ config, epoch, dataId, presentedTime, aligned, receivedBytes, appendedBytes, aheadBytes, aheadSeconds, buffered: { video, audio }, state: 'awaitingClick' \| 'buffering' \| 'playing' \| 'paused' \| 'stuck', driftMs }`；`aligned` 見附錄 C §3；`buffered` 每軌最多 4 段 `[start, end]`（輸出時間） |
+| `status` | `{ config, epoch, dataId, presentedTime, aligned, receivedBytes, appendedBytes, aheadBytes, aheadSeconds, buffered: { video, audio }, state: 'awaitingClick' \| 'buffering' \| 'playing' \| 'paused' \| 'stuck', driftMs, lagMs }`；`aligned` 見附錄 C §3，`lagMs`（落後量，≥ 0）見附錄 C §2「落後與全房等待」；`buffered` 每軌最多 4 段 `[start, end]`（輸出時間） |
 | `quota` | `{ config, epoch }` |
 | `streaming` | `{ config, on: boolean, buffered? }` |
 | `retry` | `{ config }` |

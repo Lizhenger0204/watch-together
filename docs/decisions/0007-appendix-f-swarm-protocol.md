@@ -1,6 +1,6 @@
-# ADR 0007 附錄 F：片段請求協定草稿（T-140）
+# ADR 0007 附錄 F：片段請求協定（T-140）
 
-> **草稿（T-140）**：ADR 0007 採用前沒有效力。本附錄是第一、二層**唯一**的資料流程：不論是否開啟種子式散布都用它（未開啟時來源只有房主）。排程與預算見附錄 D，收看者之間的信令見[附錄 G](0007-appendix-g-swarm-signaling.md)。
+> **ADR 0007 已採用（2026-11-29）**。本附錄是第一、二層**唯一**的資料流程：不論是否開啟種子式散布都用它（未開啟時來源只有房主）。排程與預算見附錄 D，收看者之間的信令見[附錄 G](0007-appendix-g-swarm-signaling.md)。
 
 ## §1 與附錄 B、C 的對應
 
@@ -103,7 +103,7 @@
 | | `revoke` | `{ grantId }` |
 | | `position` | `{ config, epoch, entry, until, rateHint }`：回應 `ready`；`until` 是追趕範圍的終點 |
 | | `rate` | `{ config, epoch, hostRateBps, edges: [{ from, edgeRateBps }] }`：給接收端的配額更新 |
-| | `state` | B §4 的欄位，以 `seekId` 取代 `epoch` |
+| | `state` | B §4 的欄位，以 `seekId` 取代 `epoch`；另加 `waitingFor?: memberId[]`（全房等待名單，附錄 C §2） |
 | | `dataSwitch` | `{ dataId }` |
 | | `drop` | `{ peer }`：不要再向他拿 |
 | | `audit` | `{ auditId, config, index, track, piece }`（附錄 D §5） |

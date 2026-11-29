@@ -141,13 +141,19 @@ W3C 規格對 `latencyMode: 'quality'` 只說「SHOULD optimize for encoding qua
 
 **使用者決定（2026-11-27）不再投資轉發**（流量成本），本節只保留查證摘要：文件支援「一個發布頻道、多位訂閱者」，預設可靠有序；所有訂閱者收同一串資料（不能各自從不同位置開始）、一個發布頻道只允許一位訂閱者回傳、沒寫吞吐上限；計費頁只寫「$0.05 per GB of egress」。來源：[DataChannels](https://developers.cloudflare.com/realtime/sfu/datachannels/)、[Pricing](https://developers.cloudflare.com/realtime/sfu/pricing/)。
 
-## §7 Windows 實驗頁（使用者要做的事）
+## §7 Windows 實測（GPT，2026-11-27，RTX 3080、Chrome 158）
 
-1. 取得 `docs/decisions/assets/0007/encoder-lab.html`（可直接從 GitHub 分支下載這一個檔案）。
-2. 在 Windows 上用 **Chrome 或 Edge 直接開檔**（雙擊，網址會是 `file:///…`）。本機已確認 `file://` 下 WebCodecs 與 WebRTC 都能用；需要網路，因為會從 jsDelivr 載入 mediabunny 1.65.2。
-3. 選一支本機片（建議先用「1080P 衝不上 8 Mbps」那支，再用一支 4K），解析度 1080、位元率 8 Mbps，按「開始」。約 4～6 分鐘，不要切走分頁。跳出麥克風或鏡頭權限時按「允許」（不允許也能跑，只是讀不到 `encoderImplementation`）。
-4. 完成後按「複製 JSON」貼回來。內容包含：GPU 名稱、每組測試的 `encoderImplementation`、實際位元率、平均 QP、編碼 fps、轉碼倍速、有沒有 B 幀，以及 WebRTC 每秒位元率。
-5. 先不要關頁，開新分頁到 `chrome://webrtc-internals`（Edge 是 `edge://webrtc-internals`），按「Create dump」存檔。
-6. 另外在**正式網站**用 P2P 開播同一支片 60 秒（有一位收看者），再到 `chrome://webrtc-internals` 按「Create dump」另存一份。兩份 dump 一起傳回。**分享前先遮蔽**：正式房間的 dump 含 IP、SDP 與 candidate（`a=candidate`、`c=IN IP4`／`IP6`、`address` 欄位），先刪除或改成 `x.x.x.x` 再傳；實驗頁的 dump 同樣處理。
+完整數據、方法與 HEVC 片庫掃描見 [Windows 實測](assets/0007/windows-findings.md)，原始結果在 `assets/0007/results/windows-*.json`。五支本機片（1080P 30 fps、1080P 60 fps 錄影、4K 兩支、8K 一支），WebCodecs 每組轉 30 秒、WebRTC 每組連線 40 秒。
 
-測試組合：WebCodecs quality／realtime（硬體）、quality（軟體）；WebRTC 預設 `42001f`（硬體）、Safari 模式 `42e01f`（軟體）、方案 A（硬體＋上限 1.5 倍＋SDP 提示）。
+**結論**：
+
+1. **NVENC 的 VBR／CBR 都用不滿目標。** 轉 1080P／8M 時實送 3.88～7.02 Mbps，目標拉到 15M 也只有 4.14～11.05 Mbps（《鏡之孤城》片頭畫面簡單、軟硬體都 ≈ 1 Mbps，不計）；4K（《FX 戰士》OP，37.7 Mbps 片源）轉 2160P／25M 只有 5.19 Mbps、平均 QP 35.2。VBR 與 CBR 最多差 59 kbps。同一個硬體路徑用固定 QP 22 能輸出 8.70～30.31 Mbps，所以不是硬體上不去，是 Chrome／驅動的速率控制保守。
+2. **boost（`maxBitrate` × 1.5）無效。** WebRTC 42001f（D3D12 硬體）1080P／8M 穩態 2.89～6.07 Mbps，boost 後 2.77～6.59 Mbps，仍全部 < 8 Mbps，而且多組被降到 1280×720 或 960×540。→ D12 不做（使用者 2026-11-29）。
+3. **軟體 4K 掉幀。** 42e01f（OpenH264）1080P 位元率接近目標（15M 實送 10.5～13.6 Mbps），但 4K／25M 只送出 9.75 Mbps、**18.2 fps**（片源 23.98），8K 轉 1080P 約 22 fps。WebCodecs 的軟體編碼不受即時限制，4K／25M 可實送 22.01 Mbps、QP 19.1。
+4. **HEVC 入口**：本機 27 部 HEVC 共 4,869 個 IDR、0 個 CRA，帶前導畫面的 0／27，D5 的入口限制不會排除這批片源（`scan-hevc-gop.mjs`；x265 open-GOP 測試片驗證了正例）。
+
+**對設計的影響**：第三層（即時編碼）在 Windows＋NVIDIA 的畫質上限是編碼器本身，原片直送（第一層）才能等於片源畫質。第二層維持 D6 的 `quality + variable`，試轉時同時記錄實際位元率、QP 與倍速；Windows 硬體在高 QP 且低於預算時，可試同一段的軟體編碼，畫質改善且仍 ≥ 1.2 倍速、放得進預算才採用（T-144 驗收）。
+
+**未測**：正式網站／遠端線路、Chrome 157、`x-google-start-bitrate` 組合、感知畫質評分。
+
+**重跑**：把 [原型資料夾](assets/0007/README.md) 的 `encoder-lab.html` 和四個 `encoder-lab*.js` 放在一起，用桌面 Chrome 或 Edge 雙擊 HTML（從 jsDelivr 載入 mediabunny 1.65.2）；自動化用 `run-encoder-lab.mjs`（README 有參數）。WebCodecs 矩陣為 quality／realtime × 硬體／軟體 × VBR／CBR／QP 22／QP 26；WebRTC 量測 `42001f`、`42e01f`、`42001f-boost`。要讀 `encoderImplementation` 需允許麥克風或鏡頭（權限串流不送進測試連線，被拒時 WebRTC 組記為跳過）。匯出 `webrtc-internals` dump 前先遮蔽 IP、SDP 與 candidate。
