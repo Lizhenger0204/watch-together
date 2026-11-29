@@ -204,11 +204,12 @@ describe("HostPeerSession (appendix B §4, F §2, H)", () => {
       track: 0,
       pieces: [0, 1],
     });
-    await vi.advanceTimersByTimeAsync(100);
-    const frames = h.data.map((d) => decodeFrame(d));
-    expect(frames.every((f) => f.ok)).toBe(true);
-    const reqIds = new Set(frames.map((f) => (f.ok ? f.header.reqId : -1)));
-    expect([...reqIds].sort()).toEqual([1, 2]);
+    await vi.waitFor(() => {
+      const frames = h.data.map((d) => decodeFrame(d));
+      expect(frames.every((f) => f.ok)).toBe(true);
+      const reqIds = new Set(frames.map((f) => (f.ok ? f.header.reqId : -1)));
+      expect([...reqIds].sort()).toEqual([1, 2]);
+    });
   });
 
   it("falls back to tier 3 when the viewer cannot decode, restoring RTP", async () => {
@@ -241,8 +242,9 @@ describe("HostPeerSession (appendix B §4, F §2, H)", () => {
     unknown.send({ type: "probeResult", config: 1, video: true, audio: true });
     expect(types(unknown.received)).toEqual(["probe"]);
     unknown.setPath("direct");
-    await flush();
-    expect(types(unknown.received)).toEqual(["probe", "config", "segtable"]);
+    await vi.waitFor(() =>
+      expect(types(unknown.received)).toEqual(["probe", "config", "segtable"]),
+    );
   });
 
   it("restores RTP after 5 s without status or ping, or when pt-ctl closes", async () => {
