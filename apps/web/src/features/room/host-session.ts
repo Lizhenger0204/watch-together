@@ -48,7 +48,6 @@ import type { SessionTimers } from "./viewer-session";
 // await start() 後才送 stream:status { live: true }；換片走 replaceTrack；
 // 收看者消失或離線時 removePeer；直播中切模式照 §6「房主」1～4 步；
 // 重新驗證（room:snapshot）時拆掉舊傳輸再依意圖重建；連線以 4000 等關閉時銷毀傳輸。
-// 不依賴 React；SignalClient、傳輸工廠與計時器都可注入。
 // 送請求、等 ack／廣播與建立傳輸在 host-session-base.ts，開播／停播／切模式流程在
 // host-session-flows.ts，片名更新在 host-session-title.ts。
 //
@@ -153,9 +152,11 @@ export class HostSession extends HostSessionFlows {
     const offState = this.options.client.onState((state) =>
       this.handleState(state),
     );
+    const offSwarm = this.connectSwarm();
     return () => {
       offMessage();
       offState();
+      offSwarm();
       this.destroy();
     };
   }

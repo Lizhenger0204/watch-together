@@ -5,7 +5,7 @@ import {
   type Quality,
 } from "@project/shared";
 import { SignalTimeoutError } from "../../lib/signal";
-import { passthroughPreference } from "../../lib/storage";
+import { passthroughPreference, swarmPreference } from "../../lib/storage";
 import { PassthroughHost } from "../passthrough/host/engine";
 import {
   type CreateHostTransport,
@@ -94,6 +94,34 @@ export abstract class HostSessionBase {
     this.passthroughOn = on;
     passthroughPreference.set(on);
     this.publish();
+  }
+
+  /**
+   * 種子式散布（T-147）：把房主的 `swarm:*` 請求與伺服器事件接到散布引擎（附錄 G）。
+   * 開關記住上次的選擇，預設關閉；直播中也能切換（伺服器只在 P2P 直播中接受）。
+   */
+  protected connectSwarm(): () => void {
+    const { client } = this.options;
+    const swarm = this.passthrough.swarm;
+    swarm.setOptedIn(swarmPreference.get());
+    const request = client.requestWithAck?.bind(client);
+    this.passthrough.setSwarmRequest(request ?? null);
+    const offMessage = client.onMessage((message) => swarm.signal(message));
+    const offState = client.onState((state) => {
+      if (state.status !== "open") swarm.disconnected();
+    });
+    return () => {
+      offMessage();
+      offState();
+      this.passthrough.setSwarmRequest(null);
+    };
+  }
+
+  /** 房主切換「收看者互相轉送」。 */
+  setSwarm(on: boolean): void {
+    if (this.destroyed) return;
+    swarmPreference.set(on);
+    this.passthrough.swarm.setOptedIn(on);
   }
 
   /** 目前畫質檔位依片源解析出的編碼目標（streaming.md §2）。 */

@@ -7,6 +7,7 @@
 import { ptLog } from "../protocol/debug";
 import type { ViewerPassthroughHook, ViewerPeerLink } from "../../transport";
 import { ViewerLinkSession, type ViewerTier } from "./link-session";
+import type { ViewerSwarm } from "../swarm/viewer";
 
 export class PassthroughViewer {
   readonly hook: ViewerPassthroughHook = {
@@ -20,6 +21,7 @@ export class PassthroughViewer {
   onBlocked: (() => void) | null = null;
   /** 自己的 memberId（判斷全房等待名單 `state.waitingFor` 有沒有自己）。 */
   selfId: string | null = null;
+  swarm?: ViewerSwarm;
 
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
@@ -45,6 +47,7 @@ export class PassthroughViewer {
       video: () => this.video,
       armed: () => this.armed,
       selfId: () => this.selfId,
+      swarm: this.swarm,
       onTier: (tier) => {
         if (this.session === session) this.setTier(tier);
       },

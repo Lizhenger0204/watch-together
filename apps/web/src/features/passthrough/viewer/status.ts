@@ -14,6 +14,7 @@ export function buildStatus(input: {
   armed: boolean;
   seekId: number;
   readyWaitId: number | null;
+  grants?: Extract<ViewerMessage, { type: "status" }>["grants"];
 }): Extract<ViewerMessage, { type: "status" }> {
   const { receiver, sink, result } = input;
   const state = !input.armed
@@ -46,6 +47,7 @@ export function buildStatus(input: {
     seekId: input.seekId,
     lagMs: result.lagMs,
     readyWaitId: input.readyWaitId,
+    ...(input.grants?.length ? { grants: input.grants } : {}),
     nextIndex: {
       video: receiver.nextToAppend[0],
       ...(sink.tracks.length > 1 ? { audio: receiver.nextToAppend[1] } : {}),

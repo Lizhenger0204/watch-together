@@ -10,6 +10,9 @@ import type { HostPassthroughHook, HostPeerLink } from "../../transport";
 import { allocateBudget } from "../budget/allocate";
 import type { StateMessage } from "../protocol/messages";
 import { RoomWaitController, type WaitAction } from "../sync/room-wait";
+import { SwarmHost } from "../swarm/host";
+import type { SwarmHostRequest } from "../swarm/host-pairs";
+import type { SignalAck } from "../../../lib/signal";
 import { TranscodeManager } from "../transcode/manager";
 import { HostStateTracker, type HostStateEnv } from "./host-state";
 import { HostPeerSession, type PeerSource } from "./peer-session";
@@ -78,6 +81,27 @@ export class PassthroughHost {
   /** 第二層（ADR 0007 D6）：一種畫質只轉一份。 */
   private transcode = new TranscodeManager(() => ++this.config);
   private listeners = new Set<() => void>();
+  private swarmRequest: ((m: SwarmHostRequest) => Promise<SignalAck>) | null =
+    null;
+  /** 種子式散布（ADR 0007 D13、附錄 D）：房主協調；開關預設關閉。 */
+  readonly swarm = new SwarmHost({
+    request: (m) =>
+      this.swarmRequest
+        ? this.swarmRequest(m)
+        : Promise.reject(new Error("offline")),
+    now: () => this.env.hostClock(),
+    uploadBps: () => this.view.uploadBps,
+    liveBitrate: () => this.liveBitrate,
+    state: () => this.state(),
+    rebalance: () => this.rebalance(),
+  });
+
+  /** 房間層提供帶 ack 的信令請求（`swarm:*`，附錄 G）；null = 沒有連線。 */
+  setSwarmRequest(
+    request: ((m: SwarmHostRequest) => Promise<SignalAck>) | null,
+  ) {
+    this.swarmRequest = request;
+  }
 
   constructor(private readonly env = realEnv()) {
     this.transcode.onChange = () => this.applySource();
@@ -234,6 +258,9 @@ export class PassthroughHost {
   ): number | PeerSource | null | "wait" {
     const model = this.source?.model;
     if (!model) return null;
+    // 開啟散布且這一群排得出轉送時，依附錄 D §8 配速；否則照附錄 C §5。
+    const shared = this.swarm.rate(session, catchingUp);
+    if (shared !== undefined) return shared;
     const sessions = [...this.sessions.values()];
     const result = allocateBudget({
       uploadBps: this.view.uploadBps,
@@ -285,8 +312,17 @@ export class PassthroughHost {
       },
       budget: (s, catchingUp) => this.budget(s, catchingUp),
       nextSource: (s, current) => this.nextSource(s, current),
-      onChange: () => this.rebalance(),
+      onChange: () => {
+        const current = this.sessions.get(link);
+        if (current) this.swarm.update(current);
+        this.rebalance();
+      },
+      onSwarm: (s, m) => this.swarm.control(s, m),
+      onSegment: (s, m) => this.swarm.announce(s, m),
+      onAudit: (s, data, chunk) => this.swarm.auditData(s, data, chunk),
+      paceSwarm: this.swarm.pace,
       onStatus: (s, m) => {
+        this.swarm.status(s, m);
         const state = this.state();
         this.applyWait(
           this.wait.status(
@@ -307,7 +343,10 @@ export class PassthroughHost {
           ),
         );
       },
-      onNewEpoch: (s, epoch) => this.wait.newEpoch(s.link.memberId, epoch),
+      onNewEpoch: (s, epoch) => {
+        this.swarm.newEpoch(s);
+        this.wait.newEpoch(s.link.memberId, epoch);
+      },
     });
     this.sessions.set(link, session);
     this.setTier(link.memberId, "pending");
@@ -319,6 +358,7 @@ export class PassthroughHost {
       () => {
         this.sessions.delete(link);
         this.awaiting.delete(session);
+        this.swarm.update(session, true);
         this.applyWait(this.wait.remove(link.memberId));
         this.rebalance();
         if (
@@ -415,6 +455,8 @@ export class PassthroughHost {
   }
 
   destroy() {
+    this.swarm.disconnected();
+    this.swarmRequest = null;
     this.transcode.close();
     this.env.clearInterval(this.waitTimer);
     this.detachManual?.();

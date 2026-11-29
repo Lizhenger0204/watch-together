@@ -1,10 +1,49 @@
-/** 收看端一個 epoch 的收片器（附錄 F §2）：送 `req`／`cancel`、驗證小塊、依序附加到 MSE。 */
+import type { RtcDataChannel } from "../../transport";
+import { localChunkLimit } from "../protocol/constants";
 import { sha256Hex } from "../protocol/piece-hash";
 import type { HostMessage, ViewerMessage } from "../protocol/messages";
 import type { TrackId } from "../request/plan";
 import type { SegRow } from "../segment/segtable";
+import type { ViewerSwarm } from "../swarm/viewer";
 import { MseSink, QuotaError } from "./mse-sink";
 import { EpochReceiver, type SegInfo } from "./receiver";
+
+export function sendAudit(
+  channels: Iterable<RtcDataChannel>,
+  frames: Iterable<Uint8Array<ArrayBuffer>>,
+) {
+  const channel = [...channels].reverse().find((c) => c.readyState === "open");
+  if (!channel) return false;
+  for (const frame of frames) channel.send(frame);
+  return true;
+}
+
+/** 把這條 `pt-ctl` 的狀態交給散布（T-147）；回傳解除函式。 */
+export function bindSwarm(
+  swarm: ViewerSwarm | undefined,
+  s: {
+    send(message: ViewerMessage): void;
+    receiver(): EpochReceiver | null;
+    /** 房主時鐘 − 本機時鐘（毫秒）。 */
+    offset(): number;
+    rows(): readonly SegRow[];
+    segments(): ReadonlyMap<number, Map<TrackId, SegInfo>>;
+    maxMessageSize: number | null;
+    chunk(): number;
+    channels(): Iterable<RtcDataChannel>;
+  },
+) {
+  return swarm?.attach({
+    send: s.send,
+    receiver: s.receiver,
+    hostClock: () => performance.timeOrigin + performance.now() + s.offset(),
+    offset: s.offset,
+    rows: s.rows,
+    segments: s.segments,
+    hostChunk: () => Math.min(localChunkLimit(s.maxMessageSize), s.chunk()),
+    audit: (frames) => sendAudit(s.channels(), frames),
+  });
+}
 
 export function createLinkReceiver(input: {
   position: Extract<HostMessage, { type: "position" }>;
@@ -19,8 +58,9 @@ export function createLinkReceiver(input: {
   send(message: ViewerMessage): void;
   trimBefore(): number;
   quota(): void;
+  swarm?: ViewerSwarm;
 }) {
-  const { position, sink } = input;
+  const { position, sink, swarm } = input;
   const { config, epoch, entry, until } = position;
   return new EpochReceiver(
     epoch,
@@ -33,9 +73,28 @@ export function createLinkReceiver(input: {
     input.initAppended,
     {
       now: () => performance.now(),
-      sendReq: ({ reqId, index, track, pieces }) =>
-        input.send({ type: "req", config, epoch, reqId, index, track, pieces }),
-      sendCancel: (reqId) => input.send({ type: "cancel", reqId }),
+      sendReq: (r) => {
+        if (!swarm?.request(config, epoch, r)) {
+          const { reqId, index, track, pieces } = r;
+          input.send({
+            type: "req",
+            config,
+            epoch,
+            reqId,
+            index,
+            track,
+            pieces,
+          });
+        }
+      },
+      sendCancel: (reqId, source) => {
+        if (!swarm?.cancel(reqId, source))
+          input.send({ type: "cancel", reqId });
+      },
+      routes: swarm?.routes,
+      sourceCount: swarm?.sources,
+      replaceSource: swarm?.replace,
+      verified: swarm?.retain,
       verify: async (data, hash) => (await sha256Hex(data)) === hash,
       append: async (track, index, bytes) => {
         try {

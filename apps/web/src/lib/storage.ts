@@ -446,6 +446,21 @@ export const passthroughPreference = {
   set: (on: boolean) => write("local", "passthrough", on ? "on" : "off"),
 };
 
+/** 房主「收看者互相轉送」（種子式散布，ADR 0007 D13）的上次選擇；沒存過時關閉。 */
+export const swarmPreference = {
+  get: () => read("local", "swarm") === "on",
+  set: (on: boolean) => write("local", "swarm", on ? "on" : "off"),
+};
+
+/** 收看者「幫忙轉送」的上傳頻寬（Mbps，0 = 只下載）；沒存過時 null，依裝置決定（附錄 D §7）。 */
+export const relayUploadPreference = {
+  get: (): number | null => {
+    const value = Number(read("local", "swarmUpload") ?? NaN);
+    return [0, 10, 30, 50, 100].includes(value) ? value : null;
+  },
+  set: (mbps: number) => write("local", "swarmUpload", String(mbps)),
+};
+
 /** 測試用：清空分頁記憶體。 */
 export function resetMemoryStorage() {
   lastStoredIdentity.clear();

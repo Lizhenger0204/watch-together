@@ -4,6 +4,7 @@
  */
 import {
   MiB,
+  MAX_REQUESTS_PER_SOURCE,
   PIECE_BYTES,
   pieceCount,
   pieceSize,
@@ -33,7 +34,15 @@ interface Pending {
   urgent: boolean;
   sentAt: number;
   lastAt: number | null;
+  source?: RequestSource;
 }
+
+export type RequestSource = {
+  from: string;
+  pieces: [number, number];
+  grantId?: number;
+  firstAt?: number;
+};
 
 export interface ReceiverEnv {
   now(): number;
@@ -42,8 +51,26 @@ export interface ReceiverEnv {
     index: number | null;
     track: TrackId;
     pieces: [number, number];
+    source?: RequestSource;
   }): void;
-  sendCancel(reqId: number): void;
+  sendCancel(reqId: number, source?: RequestSource): void;
+  routes?(track: TrackId, index: number): readonly RequestSource[] | null;
+  sourceCount?(): number;
+  replaceSource?(input: {
+    index: number;
+    track: TrackId;
+    source: RequestSource;
+    reason: "timeout" | "nack" | "closed" | "hash";
+    urgent: boolean;
+    piece?: number;
+  }): void;
+  verified?(
+    track: TrackId,
+    index: number,
+    piece: number,
+    data: Uint8Array<ArrayBuffer>,
+    size: number,
+  ): void;
   verify(data: Uint8Array<ArrayBuffer>, sha256: string): Promise<boolean>;
   append(
     track: TrackId,
@@ -181,30 +208,62 @@ export class EpochReceiver {
       lead: input.lead,
       urgent: input.urgent,
       inFlight: this.pending.size,
+      maxInFlight: this.env.sourceCount
+        ? MAX_REQUESTS_PER_SOURCE * this.env.sourceCount()
+        : undefined,
     });
     for (const p of planned) {
       const info = this.info(p.track, p.index);
       if (!info) continue;
-      const reqId = this.nextReqId();
-      const pieces: [number, number] = [0, pieceCount(info.size)];
-      this.pending.set(reqId, {
-        reqId,
-        track: p.track,
-        index: p.index,
-        pieces,
-        got: new Set(),
-        reserved: info.size,
-        urgent: p.urgent,
-        sentAt: this.env.now(),
-        lastAt: null,
-      });
-      this.holdings.set(this.key(p.track, p.index), "requested");
-      this.reservedBytes += info.size;
-      this.env.sendReq({ reqId, index: p.index, track: p.track, pieces });
+      const routes =
+        p.index === null ? null : this.env.routes?.(p.track, p.index);
+      if (routes) {
+        const got = this.gotPieces.get(this.key(p.track, p.index));
+        for (const source of routes) {
+          for (const pieces of missingRanges(source.pieces, got))
+            this.request(p, info, pieces, source);
+        }
+      } else {
+        this.request(p, info, [0, pieceCount(info.size)]);
+      }
     }
   }
 
-  /** 逾時（附錄 F §2 逾時表）：取消並重新要（來源只有房主）。 */
+  private request(
+    request: Pick<Pending, "track" | "index" | "urgent">,
+    info: SegInfo,
+    pieces: [number, number],
+    source?: RequestSource,
+  ) {
+    const from = source?.from ?? "host";
+    const count = [...this.pending.values()].filter(
+      (p) => (p.source?.from ?? "host") === from,
+    ).length;
+    if (count >= MAX_REQUESTS_PER_SOURCE) return;
+    let bytes = 0;
+    for (let i = pieces[0]; i < pieces[1]; i++)
+      bytes += pieceSize(info.size, i);
+    const reqId = this.nextReqId();
+    const p = { ...request, reqId, source, pieces };
+    this.pending.set(reqId, {
+      ...p,
+      got: new Set(),
+      reserved: bytes,
+      sentAt: Math.max(this.env.now(), source?.firstAt ?? -Infinity),
+      lastAt: null,
+    });
+    this.holdings.set(this.key(p.track, p.index), "requested");
+    this.reservedBytes += bytes;
+    this.env.sendReq({
+      reqId,
+      index: p.index,
+      track: p.track,
+      pieces,
+      ...(source ? { source } : {}),
+    });
+  }
+
+  /** 逾時（附錄 F §2）：取消並重新要，向房主補急件或回報預讀改派。 */
   checkTimeouts() {
     const now = this.env.now();
     for (const p of [...this.pending.values()]) {
@@ -215,23 +274,52 @@ export class EpochReceiver {
         p.lastAt === null
           ? now - p.sentAt > limits.firstByte
           : now - p.lastAt > limits.stall;
-      if (idle) this.drop(p, true);
+      if (idle) this.retry(p, true, "timeout");
     }
   }
 
   /** 房主回 `nack`：取消並稍後重要。 */
   nack(reqId: number) {
     const p = this.pending.get(reqId);
-    if (p) this.drop(p, false);
+    if (p) this.retry(p, false, "nack");
+  }
+
+  closeSource(from: string) {
+    for (const p of this.pending.values())
+      if (p.source?.from === from) this.retry(p, false, "closed");
+  }
+
+  private retry(
+    p: Pending,
+    notify: boolean,
+    reason: "timeout" | "nack" | "closed" | "hash",
+    piece?: number,
+  ) {
+    this.drop(p, notify);
+    if (p.index !== null && p.source && p.source.from !== "host")
+      this.env.replaceSource?.({
+        index: p.index,
+        track: p.track,
+        source: p.source,
+        reason,
+        urgent: p.urgent,
+        piece,
+      });
   }
 
   private drop(p: Pending, notify: boolean) {
     this.pending.delete(p.reqId);
     this.reservedBytes -= p.reserved;
     // 已收到的小塊保留；沒收齊就讓它重新被要。
-    if (this.holdings.get(this.key(p.track, p.index)) === "requested")
-      this.holdings.delete(this.key(p.track, p.index));
-    if (notify) this.env.sendCancel(p.reqId);
+    const key = this.key(p.track, p.index);
+    if (
+      this.holdings.get(key) === "requested" &&
+      ![...this.pending.values()].some(
+        (req) => this.key(req.track, req.index) === key,
+      )
+    )
+      this.holdings.delete(key);
+    if (notify) this.env.sendCancel(p.reqId, p.source);
   }
 
   cancelAll() {
@@ -247,6 +335,7 @@ export class EpochReceiver {
   target(
     header: FrameHeader,
     isKnownReqId: (reqId: number) => boolean,
+    from = "host",
   ): FrameTarget {
     const p = this.pending.get(header.reqId);
     if (!p)
@@ -256,6 +345,7 @@ export class EpochReceiver {
     const index = header.kind === 1 ? null : header.index;
     if (
       header.track !== p.track ||
+      (p.source?.from ?? "host") !== from ||
       index !== p.index ||
       header.piece < p.pieces[0] ||
       header.piece >= p.pieces[1]
@@ -271,12 +361,14 @@ export class EpochReceiver {
     if (!p) return;
     p.lastAt = this.env.now();
     const info = this.info(p.track, p.index)!;
-    if (!(await this.env.verify(data, info.pieces[header.piece]!))) {
-      // 房主直送不應出錯：視為協定錯誤。
-      this.failed = "hash";
+    const verified = await this.env.verify(data, info.pieces[header.piece]!);
+    if (!this.pending.has(p.reqId)) return;
+    if (!verified) {
+      if (p.source && p.source.from !== "host")
+        this.retry(p, true, "hash", header.piece);
+      else this.failed = "hash";
       return;
     }
-    if (!this.pending.has(p.reqId)) return;
     if (!p.got.has(header.piece)) {
       p.got.add(header.piece);
       p.reserved -= data.byteLength;
@@ -290,14 +382,19 @@ export class EpochReceiver {
     }
     const got = this.gotPieces.get(key) ?? new Set<number>();
     if (!got.has(header.piece)) {
+      if (p.index !== null)
+        this.env.verified?.(p.track, p.index, header.piece, data, info.size);
       buffer.set(data, header.piece * PIECE_BYTES);
       got.add(header.piece);
       this.receivedBytes += data.byteLength;
       this.waitingBytes += data.byteLength;
     }
     this.gotPieces.set(key, got);
+    if (p.reserved === 0) this.drop(p, false);
     if (got.size < pieceCount(info.size)) return;
-    this.drop(p, p.reserved > 0);
+    for (const pending of this.pending.values())
+      if (pending.index === p.index && pending.track === p.track)
+        this.drop(pending, true);
     this.holdings.set(key, "received");
     await this.drain(p.track);
   }
@@ -348,4 +445,15 @@ export class EpochReceiver {
       RECEIVE_LIMIT_BYTES + 2 * MiB
     );
   }
+}
+
+function missingRanges(pieces: [number, number], got?: Set<number>) {
+  const ranges: [number, number][] = [];
+  for (let i = pieces[0]; i < pieces[1]; i++) {
+    if (got?.has(i)) continue;
+    const last = ranges.at(-1);
+    if (last?.[1] === i) last[1]++;
+    else ranges.push([i, i + 1]);
+  }
+  return ranges;
 }

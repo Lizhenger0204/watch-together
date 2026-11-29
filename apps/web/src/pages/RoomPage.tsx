@@ -26,6 +26,7 @@ import {
   roomExit,
   uploadHint,
 } from "../features/room/room-state";
+import { SwarmRelaySetting } from "../features/room/SwarmRelaySetting";
 import { useLeaveRoom } from "../features/room/use-leave-room";
 import { navigate } from "../lib/router";
 import { liveIntent, roomToken } from "../lib/storage";
@@ -338,6 +339,7 @@ function ViewerView({ room }: { room: Room }) {
             }}
           />
         )}
+        {viewer && <SwarmRelaySetting swarm={viewer.swarm} />}
         {/* 片名顯示在影片正下方（對齊 DESIGN.md §3） */}
         <div className="flex items-center justify-between gap-3 border-b border-zinc-200 bg-white px-4 py-3">
           {view.stream.live && view.stream.title ? (
