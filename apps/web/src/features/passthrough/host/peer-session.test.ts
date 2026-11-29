@@ -258,6 +258,44 @@ describe("HostPeerSession (appendix B §4, F §2, H)", () => {
     expect(h.tiers).toEqual(["live:timeout-ready"]);
   });
 
+  it("sends no original bytes while the path is unknown (ICE restart) and nacks new requests", async () => {
+    const h = harness();
+    h.session.setSource(await source());
+    h.send(hello);
+    h.send({ type: "probeResult", config: 1, video: true, audio: true });
+    await flush();
+    h.send({ type: "ready", config: 1, epoch: 1 });
+    await flush();
+    h.setPath("unknown");
+    const before = h.data.length;
+    h.send({
+      type: "req",
+      reqId: 1,
+      config: 1,
+      epoch: 1,
+      index: null,
+      track: 0,
+      pieces: [0, 1],
+    });
+    await flush();
+    expect(h.data.length).toBe(before);
+    expect(h.received.at(-1)).toEqual({ type: "nack", reqId: 1 });
+    h.setPath("direct");
+    h.send({
+      type: "req",
+      reqId: 2,
+      config: 1,
+      epoch: 1,
+      index: null,
+      track: 0,
+      pieces: [0, 1],
+    });
+    await flush();
+    expect(h.data.length).toBeGreaterThan(before);
+    h.setPath("relay");
+    expect(h.tiers.at(-1)).toBe("live:relay");
+  });
+
   it("treats a non-increasing reqId and an out-of-range piece as protocol errors", async () => {
     const h = harness();
     h.session.setSource(await source());

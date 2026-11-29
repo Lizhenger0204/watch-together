@@ -237,6 +237,8 @@ export class ViewerLinkSession {
     this.streamingOff = false;
     this.sink.onStreaming = (on) => this.onStreaming(on);
     this.setTier("passthrough");
+    // 5 秒靜默檢查與對時從收到 config 就開始（首幅畫面前斷線也要回到第三層，附錄 F §2）。
+    this.startTimers();
     this.attachVideo();
   }
 
@@ -267,7 +269,6 @@ export class ViewerLinkSession {
 
   private maybeStart() {
     if (!this.sinkReady || !this.rowsComplete || this.epoch > 0) return;
-    this.startTimers();
     void this.newEpoch();
   }
 
@@ -388,6 +389,25 @@ export class ViewerLinkSession {
     void this.newEpoch();
   }
 
+  private entryEpoch = -1;
+
+  private entryReady(
+    receiver: EpochReceiver | null,
+    sink: MseSink,
+    entryTime: number,
+  ) {
+    if (!receiver) return false;
+    if (this.entryEpoch === receiver.epoch) return true;
+    if (
+      receiver.appendedBytes > 0 &&
+      sink.covers(entryTime, entryTime + 0.05)
+    ) {
+      this.entryEpoch = receiver.epoch;
+      return true;
+    }
+    return false;
+  }
+
   /**
    * 附錄 F §2：狀態機要的位置落在本 epoch 已附加與已請求的範圍之外（往回跳到已清掉的位置，
    * 或往前跳得比下一個待附加段遠 3 秒以上）時開新 epoch，由房主重選入口。每秒最多一次。
@@ -460,10 +480,8 @@ export class ViewerLinkSession {
       state: this.state,
       offset: estimate?.offset ?? null,
       localClock: clock(),
-      hasEntryData:
-        !!receiver &&
-        receiver.appendedBytes > 0 &&
-        sink.covers(entryTime, entryTime + 0.05),
+      // 入口資料到齊後在這個 epoch 內一直有效（之後清已播緩衝會裁掉入口段）。
+      hasEntryData: this.entryReady(receiver, sink, entryTime),
       entryTime,
       hasBuffer: (at, seconds) => {
         const to = Math.min(at + seconds, end);
