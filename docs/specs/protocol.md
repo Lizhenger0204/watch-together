@@ -57,7 +57,7 @@ WHIP 只需房間已切到 relay 即可發布。P2P 模式下，WHIP 的 409 訊
 - 房間不存在、已關閉、正在關房，或 `roomId` 格式錯誤時，伺服器仍接受 upgrade，接著立刻以 `4001`（reason `room_closed`）關閉，不送任何訊息。四種情況的回應完全相同，不透露房間是否曾經存在。不直接回 HTTP 錯誤，是因為瀏覽器的 WebSocket 只看得到 `1006`，前端會一直退避重連。不是 upgrade 的請求仍回 `426`。
 - 每則訊息為 JSON：`{ type: string, ...payload }`，用 `packages/shared` 的 discriminated union schema 解析。已驗證的連線解析失敗：回 `error` 並忽略該訊息；**未驗證的連線解析失敗：直接以 `4400` 關閉**。
 - 第一則訊息必須是 `auth`，否則以 `4400` 斷線（見 room-and-invite.md）。5 秒期限以伺服器算完 token 雜湊的時間判斷。
-- 需要回應的請求帶 `reqId`，伺服器回 `ack { reqId, ok: true } | { reqId, ok: false, code }`。
+- 需要回應的請求帶 `reqId`，伺服器回 `ack { reqId, ok: true } | { reqId, ok: false, code }`。開播的 `ack` 另帶 `liveId`，`swarm:pair` 的 `ack` 另帶 `pairId`（[swarm-signaling.md](swarm-signaling.md)）。
 - 心跳：客戶端每 20 秒送 `ping`，伺服器回 `pong`（分頁切回前景時前端也會立即補送一次 `ping`）。已驗證連線超過 `WS_HEARTBEAT_TIMEOUT_MS`（130 秒，大於瀏覽器背景分頁 60 秒計時器節流週期的兩倍）未收到任何客戶端訊息時，伺服器以關閉碼 `4410`（reason `heartbeat_timeout`）關閉該連線並觸發離線處理（離線起算時間為判定逾時當下，讓房主重連保有完整的 100 秒寬限）。
 - 同一成員只保留一條連線：新連線驗證成功後，舊連線以 `4000` 關閉。
 
@@ -97,6 +97,8 @@ WHIP 只需房間已切到 relay 即可發布。P2P 模式下，WHIP 的 409 訊
 | `member:status` | `MemberStatus` | member |
 | `chat:send` | `{ text }`（可帶 `reqId`） | 任何已驗證成員（host / member） |
 | `ping` | `{}` | 任何人 |
+| `swarm:mode`／`swarm:pair`／`swarm:unpair` | 見 [swarm-signaling.md](swarm-signaling.md) | host |
+| `swarm:hello`／`swarm:check`／`peer:signal` | 見 [swarm-signaling.md](swarm-signaling.md) | member |
 
 ### 伺服器 → 客戶端
 
@@ -112,6 +114,7 @@ WHIP 只需房間已切到 relay 即可發布。P2P 模式下，WHIP 的 409 訊
 | `member:status` | `{ memberId, status: MemberStatus }` | host |
 | `chat:message` | `ChatMessage` | 全房在線成員（含發送者） |
 | `ack` / `error` / `pong` | 見上 | 發送者 |
+| `swarm:paired`／`swarm:unpaired`／`swarm:valid`／`peer:signal` | 見 [swarm-signaling.md](swarm-signaling.md) | 配對紀錄裡的那條收看者連線 |
 
 ### 型別
 
@@ -132,8 +135,14 @@ type RoomInfo = {
   inviteCode?: string; // 只在 host 收到的訊息中出現
   inviteCodeVersion?: number; // 只在 host 收到的訊息中出現，初始 0，每次換碼遞增
 };
-type Member = { memberId: string; nickname: string; role: 'host' | 'member'; online: boolean };
-type StreamInfo = { live: boolean; title: string | null; startedAt: number | null };
+type Member = {
+  memberId: string; nickname: string; role: 'host' | 'member'; online: boolean;
+  connId?: string; swarm?: boolean; // 只在 host 收到的訊息中、在線收看者才有（swarm-signaling.md §2）
+};
+type StreamInfo = {
+  live: boolean; title: string | null; startedAt: number | null;
+  liveId?: number; // 直播世代，只在直播中出現（swarm-signaling.md §3）
+};
 type SignalData =
   | { type: 'offer' | 'answer'; negotiationId: string; sdp: string }
   | { type: 'ice'; negotiationId: string; candidate: RTCIceCandidateInit | null };

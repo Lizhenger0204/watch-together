@@ -15,6 +15,12 @@ import {
   streamInfoSchema,
   tokenSchema,
 } from "./common";
+import {
+  liveIdSchema,
+  pairIdSchema,
+  swarmClientMessageSchemas,
+  swarmServerMessageSchemas,
+} from "./swarm";
 
 /** 需要回應的請求可帶 reqId，伺服器以 ack 回覆。 */
 const reqId = z.string().min(1).max(64).optional();
@@ -83,6 +89,7 @@ export const clientMessageSchema = z.discriminatedUnion("type", [
   clientMemberStatusMessageSchema,
   clientChatSendMessageSchema,
   pingMessageSchema,
+  ...swarmClientMessageSchemas,
 ]);
 export type ClientMessage = z.infer<typeof clientMessageSchema>;
 
@@ -141,6 +148,10 @@ export const ackMessageSchema = z.discriminatedUnion("ok", [
     type: z.literal("ack"),
     reqId: z.string(),
     ok: z.literal(true),
+    /** 開播（`stream:status { live: true }`）的直播世代（swarm-signaling.md §3）。 */
+    liveId: liveIdSchema.optional(),
+    /** `swarm:pair` 建立的配對。 */
+    pairId: pairIdSchema.optional(),
   }),
   z.object({
     type: z.literal("ack"),
@@ -172,6 +183,7 @@ export const serverMessageSchema = z.union([
   ackMessageSchema,
   errorMessageSchema,
   pongMessageSchema,
+  ...swarmServerMessageSchemas,
 ]);
 export type ServerMessage = z.infer<typeof serverMessageSchema>;
 

@@ -83,6 +83,13 @@ export const memberSchema = z.object({
   nickname: nicknameSchema,
   role: roleSchema,
   online: z.boolean(),
+  /** 只在房主收到的訊息中、在線收看者才有：目前那條連線（swarm-signaling.md §2）。 */
+  connId: z
+    .string()
+    .regex(/^[0-9a-f]{32}$/)
+    .optional(),
+  /** 只在房主收到的訊息中：那條連線是否宣告過 `swarm:hello`。 */
+  swarm: z.boolean().optional(),
 });
 export type Member = z.infer<typeof memberSchema>;
 
@@ -90,6 +97,8 @@ export const streamInfoSchema = z.object({
   live: z.boolean(),
   title: z.string().max(TITLE_MAX_LENGTH).nullable(),
   startedAt: z.number().int().nullable(),
+  /** 直播世代，只在直播中出現（swarm-signaling.md §3）。 */
+  liveId: z.number().int().min(1).optional(),
 });
 export type StreamInfo = z.infer<typeof streamInfoSchema>;
 

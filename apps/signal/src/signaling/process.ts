@@ -15,16 +15,22 @@ import {
   type RoomState,
 } from "../room/room";
 import type { ChatRateLimiter } from "./chat-rate-limit";
+import { onSwarmMessage, type Conns } from "./swarm";
 
 // 信令與房間事件的純邏輯：輸入目前狀態與事件，輸出新狀態與要執行的副作用。
 // runtime（Durable Object 或之後的 Node 版本）只負責執行副作用。
 
-/** `conn`：觸發這次事件的連線（尚未驗證時只能用它）。 */
-export type Target = { memberId: string } | { conn: true };
+/**
+ * `conn`：觸發這次事件的連線（尚未驗證時只能用它）。
+ * `connId`：配對紀錄裡登記的那條連線（swarm-signaling.md §5），不是這位成員目前的任一連線。
+ */
+export type Target = { memberId: string } | { conn: true } | { connId: string };
 
 export type Effect =
   | { kind: "send"; to: Target; message: ServerMessage }
-  | { kind: "close"; to: Target; code: number; reason: string };
+  | { kind: "close"; to: Target; code: number; reason: string }
+  /** 在這條連線的 attachment 記下 `swarm:hello` 的版本。 */
+  | { kind: "markSwarm"; to: Target; version: number };
 
 export type Outcome = { state: RoomState; effects: Effect[] };
 
@@ -209,6 +215,9 @@ export function onAuth(
 export type MessageDeps = {
   generateId?: () => string;
   chatLimiter?: ChatRateLimiter;
+  /** 收看者之間的配對用：每位成員此刻的連線，以及送出這則訊息的那條連線。 */
+  conns?: Conns;
+  senderConn?: string;
 };
 
 export function onMessage(
@@ -298,21 +307,38 @@ export function onMessage(
     case "stream:status": {
       if (!isHost) return forbidden();
       const wasLive = state.stream.live;
+      const wentLive = !wasLive && message.live;
+      // 直播世代只在「未開播 → 開播」時配發（swarm-signaling.md §3）；
+      // 部署前就在直播、沒有世代的舊房間在下一則 live 訊息補配。
+      const newGeneration =
+        message.live && (!wasLive || state.stream.liveId === undefined);
+      const liveSeq = (state.liveSeq ?? 0) + (newGeneration ? 1 : 0);
       const next: RoomState = {
         ...state,
+        ...(newGeneration ? { liveSeq } : {}),
         stream: message.live
           ? {
               live: true,
               title: message.title,
               startedAt: wasLive ? state.stream.startedAt : now,
+              liveId: newGeneration ? liveSeq : state.stream.liveId,
             }
           : OFFLINE_STREAM,
       };
-      const wentLive = !wasLive && message.live;
+      const liveId = next.stream.liveId;
       return {
         state: next,
         effects: [
-          ...ok(self, reqId),
+          ...(reqId
+            ? [
+                send(self, {
+                  type: "ack",
+                  reqId,
+                  ok: true,
+                  ...(liveId !== undefined ? { liveId } : {}),
+                }),
+              ]
+            : []),
           ...streamTo(next, online),
           ...(wentLive
             ? peerRequests(next, online, viewers(next, online))
@@ -413,6 +439,21 @@ export function onMessage(
         ],
       };
     }
+
+    case "swarm:mode":
+    case "swarm:pair":
+    case "swarm:unpair":
+    case "swarm:hello":
+    case "swarm:check":
+    case "peer:signal":
+      return onSwarmMessage(
+        state,
+        sender,
+        deps?.senderConn ?? "",
+        message,
+        deps?.conns ?? new Map(),
+        online,
+      );
   }
 }
 

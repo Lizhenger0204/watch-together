@@ -58,7 +58,7 @@ apps/
     src/
       app.ts                Hono routes
       room/                 房間核心邏輯（純函式 / 純類別，不依賴 Workers API）
-      signaling/            WebSocket 訊息驗證與轉送
+      signaling/            WebSocket 訊息驗證與轉送（swarm.ts：收看者之間的配對與 peer:signal，見 specs/swarm-signaling.md）
       relay/                WHIP / WHEP 轉接 Cloudflare Realtime
       ice/                  ICE servers 與 TURN 憑證
       runtime/workers/      RoomDO、InviteDirectoryDO、Workers 進入點
