@@ -63,8 +63,10 @@ export class DataSender {
 
   setGate(open: boolean) {
     this.gateOpen = open;
-    if (!open) this.queue = [];
-    else this.pump();
+    if (!open) {
+      this.queue = [];
+      this.nextPiece.clear();
+    } else this.pump();
   }
 
   /** 目前排隊中、尚未送出的位元組（附錄 F §2 房主端檢查「在途 ≤ 16 MiB」）。 */
@@ -118,7 +120,8 @@ export class DataSender {
       const channel = this.channel;
       await new Promise<void>((resolve) => {
         const done = () => {
-          channel.onbufferedamountlow = null;
+          if (channel.onbufferedamountlow === done)
+            channel.onbufferedamountlow = null;
           resolve();
         };
         channel.onbufferedamountlow = done;
@@ -162,6 +165,7 @@ export class DataSender {
       await this.waitDrain();
       if (this.stopped || !this.gateOpen || this.channel.readyState !== "open")
         return;
+      if (!this.queue.includes(request)) continue;
       const header = {
         kind: request.index === null ? FrameKind.init : FrameKind.segment,
         track: request.track,

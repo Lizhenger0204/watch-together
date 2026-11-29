@@ -69,6 +69,7 @@ export class HostPeerSession {
   private sender: DataSender | null = null;
   private data: RtcDataChannel | null = null;
   private epoch = -1;
+  private position: Extract<HostMessage, { type: "position" }> | null = null;
   private announced = new Set<number>();
   private pending = new Map<string, HostMessage>();
   private maxReqId = -1;
@@ -114,6 +115,7 @@ export class HostPeerSession {
       return;
     this.sender?.cancelWhere(() => true);
     this.epoch = -1;
+    this.position = null;
     this.announced.clear();
     this.aligned = false;
     if (!source) {
@@ -349,7 +351,9 @@ export class HostPeerSession {
     const source = this.source;
     if (!source || config !== source.config) return;
     if (this.phase !== "ready" && this.phase !== "serving") return;
-    if (epoch <= this.epoch) return;
+    if (epoch < this.epoch) return;
+    if (this.position?.config === config && this.position.epoch === epoch)
+      return this.send(this.position);
     const state = this.env.state();
     const rows = source.model.plan.rows;
     const t = state
@@ -385,14 +389,15 @@ export class HostPeerSession {
     this.sender!.cancelWhere(() => true);
     this.sender!.rateBps = r;
     this.sender!.setGate(this.link.path() === "direct");
-    this.send({
+    this.position = {
       type: "position",
       config,
       epoch,
       entry,
       until,
       rateHint: Math.round(r),
-    });
+    };
+    this.send(this.position);
     this.announceFrom(entry, until);
     this.positionedAt = this.env.clock.now();
     this.arm(HOST_TIMEOUTS.position, "position");

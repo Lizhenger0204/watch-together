@@ -28,6 +28,7 @@ import {
 import type { TrackId } from "../request/plan";
 import type { SegRow } from "../segment/segtable";
 import {
+  appendWithQuotaRetry,
   isTypeSupported,
   mediaSourceKind,
   MseSink,
@@ -81,7 +82,6 @@ export class ViewerLinkSession {
   private lastStatus = 0;
   private leadBytes = LEAD_BYTES_DEFAULT;
   private pendingCtl = new Map<string, ViewerMessage>();
-  private quotaRetried = false;
   /** ManagedMediaSource `endstreaming` 後停止要資料（附錄 F §2）。 */
   private streamingOff = false;
   private lastEpochAt = 0;
@@ -327,6 +327,8 @@ export class ViewerLinkSession {
     }
     if (this.readyTimer) clearTimeout(this.readyTimer);
     const sink = this.sink!;
+    const current = () =>
+      this.sink === sink && this.config === config && this.epoch === m.epoch;
     this.receiver = new EpochReceiver(
       m.epoch,
       m.entry,
@@ -351,14 +353,21 @@ export class ViewerLinkSession {
         sendCancel: (reqId) => this.send({ type: "cancel", reqId }),
         verify: async (data, hash) => (await sha256Hex(data)) === hash,
         append: async (track, index, bytes) => {
+          const append = () => {
+            if (!current()) throw new Error("stale-append");
+            return index === null
+              ? sink.setInit(track, bytes)
+              : sink.append(track, bytes);
+          };
           try {
-            if (index === null) await sink.setInit(track, bytes);
-            else await sink.append(track, bytes);
+            await appendWithQuotaRetry(append, () =>
+              sink.trim((this.env.video()?.currentTime ?? 0) - 1),
+            );
           } catch (error) {
-            if (error instanceof QuotaError) return this.onQuota();
+            if (error instanceof QuotaError && current()) this.onQuota();
             throw error;
           }
-          if (index === null) {
+          if (index === null && current()) {
             this.initTracks.add(track);
             this.initAppended = sink.tracks.every((t) =>
               this.initTracks.has(t),
@@ -371,15 +380,7 @@ export class ViewerLinkSession {
     this.loop();
   }
 
-  private async onQuota() {
-    const video = this.env.video();
-    const E = video ? video.currentTime : 0;
-    if (!this.quotaRetried) {
-      this.quotaRetried = true;
-      await this.sink?.trim(E - 1);
-      return;
-    }
-    this.quotaRetried = false;
+  private onQuota() {
     this.leadBytes = Math.max(LEAD_BYTES_MIN, this.leadBytes / 2);
     this.send({
       type: "quota",
@@ -457,10 +458,13 @@ export class ViewerLinkSession {
       .piece(result.header, result.data as Uint8Array<ArrayBuffer>)
       .then(
         () => {
+          if (this.receiver !== receiver) return;
           if (receiver.failed) this.goLive(receiver.failed);
           this.loop();
         },
-        () => this.fail("append"),
+        () => {
+          if (this.receiver === receiver) this.fail("append");
+        },
       );
   }
 

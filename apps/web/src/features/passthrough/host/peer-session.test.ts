@@ -156,6 +156,24 @@ describe("HostPeerSession (appendix B §4, F §2, H)", () => {
     expect(h.tiers).toEqual(["passthrough"]);
   });
 
+  it("replies with the same position for a repeated ready without restarting media", async () => {
+    const h = harness();
+    h.session.setSource(await source());
+    h.send(hello);
+    h.send({ type: "probeResult", config: 1, video: true, audio: true });
+    await flush();
+    const ready = { type: "ready", config: 1, epoch: 1 } as const;
+    h.send(ready);
+    const original = h.received.find((m) => m.type === "position");
+    expect(original).toBeDefined();
+    h.send(ready);
+    expect(h.received.filter((m) => m.type === "position")).toEqual([
+      original,
+      original,
+    ]);
+    expect(h.paused).toEqual([true]);
+  });
+
   it("serves a request with 20-byte framed pieces on pt-data", async () => {
     const h = harness();
     h.session.setSource(await source());

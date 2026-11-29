@@ -22,6 +22,20 @@ export class QuotaError extends Error {
   }
 }
 
+/** 清除已播緩衝後重試同一份資料一次（附錄 F §2）。 */
+export async function appendWithQuotaRetry(
+  append: () => Promise<void>,
+  trim: () => Promise<void>,
+) {
+  try {
+    await append();
+  } catch (error) {
+    if (!(error instanceof QuotaError)) throw error;
+    await trim();
+    await append();
+  }
+}
+
 interface Lane {
   buffer: SourceBuffer;
   queue: {
