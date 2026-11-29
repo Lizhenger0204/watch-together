@@ -28,9 +28,11 @@ export class PassthroughViewer {
 
   /** 第一層時為 `passthrough`；其他（含尚未決定）播放器用 `srcObject`。 */
   getTier = () => this.tier;
+  /** MSE 模式時是原片或第二層（換 config 時也會通知）。 */
+  getMseTier = () => this.session?.mseTier() ?? "passthrough";
 
   private setTier(tier: ViewerTier) {
-    if (tier === this.tier) return;
+    if (tier === this.tier && tier !== "passthrough") return;
     this.tier = tier;
     for (const listener of [...this.listeners]) listener();
   }

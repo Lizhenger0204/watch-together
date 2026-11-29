@@ -28,8 +28,14 @@ export interface PeerEnv {
     tier: "passthrough" | "transcode" | "live",
     reason?: string,
   ): void;
-  /** 收看端解不了目前的來源時，換下一個（例如原片 → 第二層）；沒有就 null（第三層）。 */
-  nextSource?(session: HostPeerSession, current: PeerSource): PeerSource | null;
+  /**
+   * 降一層時的下一個來源（原片 → 第二層）；沒有就 null（第三層）。
+   * `"wait"`：第二層試轉中，引擎稍後會 `setSource` 或 `fallback`。
+   */
+  nextSource?(
+    session: HostPeerSession,
+    current: PeerSource,
+  ): PeerSource | null | "wait";
   /**
    * 房間預算（附錄 C §5）：保留這個來源的配速、換用可負擔的來源，或以 `null` 改走第三層。
    * 省略時用預設配速（單元測試）。
@@ -37,7 +43,7 @@ export interface PeerEnv {
   budget?(
     session: HostPeerSession,
     catchingUp: boolean,
-  ): number | PeerSource | null;
+  ): number | PeerSource | null | "wait";
   /** 這位收看者的層級、能力或對齊狀態改變了，請重新分配（附錄 C §5「加入、離開……時重算」）。 */
   onChange?(): void;
   /** 合格的 `status`（全房等待，附錄 I）。 */

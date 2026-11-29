@@ -14,7 +14,6 @@ import {
   leadSeconds,
 } from "../protocol/constants";
 import { PieceAssembler } from "../protocol/frame";
-import { sha256Hex } from "../protocol/piece-hash";
 import {
   hostMessageSchema,
   parseMessage,
@@ -26,8 +25,9 @@ import {
 } from "../protocol/messages";
 import type { TrackId } from "../request/plan";
 import type { SegRow } from "../segment/segtable";
-import { isTypeSupported, MseSink, QuotaError } from "./mse-sink";
-import { EpochReceiver, type SegInfo } from "./receiver";
+import { createLinkReceiver } from "./link-receiver";
+import { isTypeSupported, MseSink } from "./mse-sink";
+import type { EpochReceiver, SegInfo } from "./receiver";
 import { buildStatus, helloMessage } from "./status";
 import { canResumeStreaming } from "./streaming-position";
 import { entryReady, logSync, outsideEpoch } from "./epoch-rules";
@@ -38,6 +38,8 @@ export type ViewerTier = "pending" | "passthrough" | "live";
 
 const SILENCE_MS = 5_000;
 const READY_RETRY_MS = 2_000;
+/** 送出 `fail` 後等房主降層的上限。 */
+const FAIL_WAIT_MS = 5_000;
 const LOOP_MS = 100;
 const STATUS_MS = 250;
 const now = () => performance.now();
@@ -64,6 +66,7 @@ export class ViewerLinkSession {
   private reqId = 0;
   private readyTries = 0;
   private readyTimer: ReturnType<typeof setTimeout> | null = null;
+  private failTimer: ReturnType<typeof setTimeout> | null = null;
   private state: StateMessage | null = null;
   private lastHeard = 0;
   private loopTimer: ReturnType<typeof setInterval> | null = null;
@@ -328,54 +331,24 @@ export class ViewerLinkSession {
     }
     if (this.readyTimer) clearTimeout(this.readyTimer);
     const sink = this.sink!;
-    const current = () =>
-      this.sink === sink && this.config === config && this.epoch === m.epoch;
-    this.receiver = new EpochReceiver(
-      m.epoch,
-      m.entry,
-      m.until,
-      sink.tracks,
-      this.rows,
-      this.segs,
-      this.init,
-      this.initAppended,
-      {
-        now,
-        sendReq: (r) =>
-          this.send({
-            type: "req",
-            reqId: r.reqId,
-            config: config.config,
-            epoch: m.epoch,
-            index: r.index,
-            track: r.track,
-            pieces: r.pieces,
-          }),
-        sendCancel: (reqId) => this.send({ type: "cancel", reqId }),
-        verify: async (data, hash) => (await sha256Hex(data)) === hash,
-        append: async (track, index, bytes) => {
-          try {
-            await sink.appendPiece(
-              track,
-              index,
-              bytes,
-              () => (this.env.video()?.currentTime ?? 0) - 1,
-              current,
-            );
-          } catch (error) {
-            if (error instanceof QuotaError && current()) this.onQuota();
-            throw error;
-          }
-          if (index === null && current()) {
-            this.initTracks.add(track);
-            this.initAppended = sink.tracks.every((t) =>
-              this.initTracks.has(t),
-            );
-          }
-        },
+    this.receiver = createLinkReceiver({
+      position: m,
+      sink,
+      rows: this.rows,
+      segments: this.segs,
+      init: this.init,
+      initAppended: this.initAppended,
+      isCurrent: () =>
+        this.sink === sink && this.config === config && this.epoch === m.epoch,
+      nextReqId: () => ++this.reqId,
+      send: (message) => this.send(message),
+      trimBefore: () => (this.env.video()?.currentTime ?? 0) - 1,
+      quota: () => this.onQuota(),
+      onInit: (track) => {
+        this.initTracks.add(track);
+        this.initAppended = sink.tracks.every((t) => this.initTracks.has(t));
       },
-      () => ++this.reqId,
-    );
+    });
     this.loop();
   }
 
@@ -553,14 +526,20 @@ export class ViewerLinkSession {
     );
   }
 
+  /**
+   * 送 `fail` 後先等房主降一層（新的 config 是第二層，或 `config { tier: 'live' }`，附錄 B §4 第 6 步）；
+   * 5 秒沒有下文才自己回第三層。
+   */
   private fail(reason: string) {
-    if (this.config)
-      this.send({ type: "fail", config: this.config.config, reason });
-    this.goLive(reason);
+    if (!this.config) return this.goLive(reason);
+    this.send({ type: "fail", config: this.config.config, reason });
+    this.teardownMedia();
+    this.failTimer = setTimeout(() => this.goLive(reason), FAIL_WAIT_MS);
   }
 
+  /** 換 config（例如第一層 → 第二層）時也通知，讓播放器更新「原片直送／轉碼」標籤。 */
   private setTier(tier: ViewerTier) {
-    if (this.tier === tier) return;
+    if (this.tier === tier && tier !== "passthrough") return;
     this.tier = tier;
     this.env.onTier(tier);
   }
@@ -589,11 +568,18 @@ export class ViewerLinkSession {
     this.sink = null;
     this.sinkReady = false;
     this.epoch = 0;
+    // 新 config 的 epoch 從頭算：舊 epoch 的入口判斷、清除中的 reset 與定位起點都作廢。
+    this.entryLatch = { epoch: -1 };
+    this.resetting = null;
+    this.epochSeekId = null;
+    if (this.failTimer) clearTimeout(this.failTimer);
+    this.failTimer = null;
     if (this.loopTimer) clearInterval(this.loopTimer);
     if (this.pingTimer) clearTimeout(this.pingTimer);
     if (this.readyTimer) clearTimeout(this.readyTimer);
     this.loopTimer = null;
     this.pingTimer = null;
+    this.readyTimer = null;
   }
 
   destroy() {

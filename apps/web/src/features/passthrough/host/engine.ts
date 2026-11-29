@@ -100,12 +100,19 @@ export class PassthroughHost {
     return this.source;
   }
 
+  /** 等第二層試轉結果的收看者（試轉完成時 setSource，失敗時第三層）。 */
+  private awaiting = new Set<HostPeerSession>();
+
+  /** 降一層的下一個來源：原片 → 第二層（試轉中先等）；第二層 → null（第三層）。 */
   private nextSource(
     session: HostPeerSession,
     current: PeerSource,
-  ): PeerSource | null {
-    const t = this.transcode.source;
-    return current.tier !== "transcode" && session.h264 && t ? t : null;
+  ): PeerSource | null | "wait" {
+    if (current.tier === "transcode" || !session.h264) return null;
+    if (this.transcode.source) return this.transcode.source;
+    if (!this.transcode.demand()) return null;
+    this.awaiting.add(session);
+    return "wait";
   }
 
   subscribe = (listener: () => void) => {
@@ -170,10 +177,17 @@ export class PassthroughHost {
   }
 
   private applySource() {
+    const transcoded = this.transcode.source;
+    if (!this.transcode.pending)
+      for (const session of [...this.awaiting]) {
+        this.awaiting.delete(session);
+        if (transcoded) session.setSource(transcoded);
+        else session.fallback("transcode-unavailable");
+      }
     const preferred = this.preferred();
     if (!preferred && (this.view.analyzing || this.transcode.pending)) return;
-    const transcoded = this.transcode.source;
     for (const session of this.sessions.values()) {
+      if (this.awaiting.has(session)) continue;
       const current = session.currentSource;
       if (current?.tier === "transcode") {
         // 第二層的人：重新產生（新 config）時跟著換；第二層不能用了就照偏好重來。
@@ -217,7 +231,7 @@ export class PassthroughHost {
   private budget(
     session: HostPeerSession,
     catchingUp: boolean,
-  ): number | PeerSource | null {
+  ): number | PeerSource | null | "wait" {
     const model = this.source?.model;
     if (!model) return null;
     const sessions = [...this.sessions.values()];
@@ -240,8 +254,10 @@ export class PassthroughHost {
     });
     const seat = result.seats[sessions.indexOf(session)];
     const mine = session.currentSource?.tier === "transcode" ? 2 : 1;
-    if (seat?.tier === 2 && mine === 1 && session.h264)
-      return this.transcode.source;
+    if (seat?.tier === 2 && mine === 1 && session.h264) {
+      const current = session.currentSource;
+      return current ? this.nextSource(session, current) : null;
+    }
     return seat?.tier === mine ? seat.rateBps : null;
   }
 
@@ -302,6 +318,7 @@ export class PassthroughHost {
       "abort",
       () => {
         this.sessions.delete(link);
+        this.awaiting.delete(session);
         this.applyWait(this.wait.remove(link.memberId));
         this.rebalance();
         if (
@@ -359,7 +376,7 @@ export class PassthroughHost {
         case "degrade":
           for (const s of this.sessions.values())
             if (s.link.memberId === action.memberId)
-              s.fallback(`wait-${action.reason}`);
+              s.demote(`wait-${action.reason}`);
           break;
       }
       tracker?.emitNow();

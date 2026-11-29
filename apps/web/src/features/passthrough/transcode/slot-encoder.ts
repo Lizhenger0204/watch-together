@@ -50,9 +50,31 @@ const browserCodecs = (): Codecs => ({
   now: () => performance.now(),
 });
 
-/** 依輸出尺寸挑 H.264 profile／level（High；4K 用 5.1）。 */
+/** 依輸出尺寸挑 H.264 profile／level（High；1080P 用 4.2 以支援 60 fps，4K 用 5.1）。 */
 export function encoderCodec(width: number, height: number): string {
-  return width * height > 1920 * 1088 ? "avc1.640033" : "avc1.640028";
+  return width * height > 1920 * 1088 ? "avc1.640033" : "avc1.64002a";
+}
+
+/** `decoderConfig.description` 可能是 ArrayBuffer 或任一 view（含 byteOffset）。 */
+function copyDescription(description: AllowSharedBufferSource): Uint8Array {
+  const view = ArrayBuffer.isView(description)
+    ? new Uint8Array(
+        description.buffer,
+        description.byteOffset,
+        description.byteLength,
+      )
+    : new Uint8Array(description);
+  return view.slice();
+}
+
+function sameBytes(a: Uint8Array, b: Uint8Array) {
+  return a.length === b.length && a.every((v, i) => v === b[i]);
+}
+
+class EncoderClosedError extends Error {
+  constructor() {
+    super("轉碼器已關閉");
+  }
 }
 
 export function outputSize(
@@ -78,6 +100,8 @@ export class SlotEncoder {
   private encoded: EncodedSlot["frames"] = [];
   private failure: Error | null = null;
   private pendingKey = false;
+  /** 輸出的 `decoderConfig` 與之前的不同（例如重開編碼器後 SPS／PPS 變了）。 */
+  private configChanged = false;
   config: EncoderOutputConfig | null = null;
   readonly width: number;
   readonly height: number;
@@ -104,8 +128,17 @@ export class SlotEncoder {
     return m[1]!;
   }
 
+  /** 讀出並清除「輸出設定改變了」旗標（倉庫據此開新 config）。 */
+  takeConfigChange(): boolean {
+    const changed = this.configChanged;
+    this.configChanged = false;
+    return changed;
+  }
+
   private open() {
     this.close();
+    this.failure = null;
+    this.encoded = [];
     const entry = this.model.video.entry;
     if (entry.kind !== "video") throw new Error("沒有影像");
     this.decoder = new this.codecs.VideoDecoder({
@@ -122,9 +155,14 @@ export class SlotEncoder {
       output: (chunk, meta) => {
         const decoderConfig = meta?.decoderConfig;
         if (decoderConfig?.description) {
-          const description = new Uint8Array(
-            decoderConfig.description as ArrayBuffer,
-          );
+          const description = copyDescription(decoderConfig.description);
+          const prior = this.config;
+          if (
+            prior &&
+            (prior.codec !== decoderConfig.codec ||
+              !sameBytes(prior.description, description))
+          )
+            this.configChanged = true;
           this.config = {
             codec: decoderConfig.codec,
             description,
@@ -183,7 +221,7 @@ export class SlotEncoder {
         duration: Math.round((s.duration / video.timescale) * 1e6),
         data: data[i - this.fed]!,
       });
-      this.decoder!.decode(chunk);
+      this.live().decoder.decode(chunk);
     }
     this.fed = end;
   }
@@ -203,7 +241,8 @@ export class SlotEncoder {
       const alreadyFlushed = this.fed === sampleCount;
       await this.feedUntil(next ? next.first + next.count : sampleCount);
       if (this.fed < sampleCount) await this.waitDecodedPast(to);
-      else if (!alreadyFlushed) await this.decoder!.flush();
+      else if (!alreadyFlushed) await this.live().decoder.flush();
+      const { encoder } = this.live();
       this.pendingKey = true;
       for (;;) {
         const frame = this.decoded[0];
@@ -213,17 +252,22 @@ export class SlotEncoder {
           frame.close();
           continue;
         }
-        this.ctx.drawImage(frame, 0, 0, this.width, this.height);
-        const scaled = new VideoFrame(this.canvas, {
-          timestamp: frame.timestamp,
-          duration: frame.duration ?? undefined,
-        });
-        frame.close();
-        this.encoder!.encode(scaled, { keyFrame: this.pendingKey });
-        this.pendingKey = false;
-        scaled.close();
+        let scaled: VideoFrame | null = null;
+        try {
+          this.ctx.drawImage(frame, 0, 0, this.width, this.height);
+          scaled = new VideoFrame(this.canvas, {
+            timestamp: frame.timestamp,
+            duration: frame.duration ?? undefined,
+          });
+          encoder.encode(scaled, { keyFrame: this.pendingKey });
+          this.pendingKey = false;
+        } finally {
+          frame.close();
+          scaled?.close();
+        }
       }
-      await this.encoder!.flush();
+      await encoder.flush();
+      this.live();
       if (this.failure) throw this.failure;
       const frames = this.encoded.filter(
         (f) => f.timestamp >= from && f.timestamp < to,
@@ -245,13 +289,19 @@ export class SlotEncoder {
     ) {
       if (this.failure) throw this.failure;
       if (
-        this.decoder!.decodeQueueSize === 0 &&
+        this.live().decoder.decodeQueueSize === 0 &&
         this.decoded.length > 0 &&
         this.decoded.at(-1)!.timestamp >= to
       )
         break;
       await new Promise((r) => setTimeout(r, 5));
     }
+  }
+
+  /** `await` 之後確認沒有被 `close()`。 */
+  private live(): { decoder: VideoDecoder; encoder: VideoEncoder } {
+    if (!this.decoder || !this.encoder) throw new EncoderClosedError();
+    return { decoder: this.decoder, encoder: this.encoder };
   }
 
   close() {

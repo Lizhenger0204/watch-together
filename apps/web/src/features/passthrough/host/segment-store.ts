@@ -12,7 +12,14 @@ export interface PeerStore {
   tracks(): (0 | 1)[];
   size(track: 0 | 1, index: number): number;
   init(track: 0 | 1): Promise<PackagedSegment>;
-  segment(track: 0 | 1, index: number): Promise<PackagedSegment>;
+  /** `prefetch`：公布前的預轉，可以排在實際請求之後（第二層）。 */
+  segment(
+    track: 0 | 1,
+    index: number,
+    opts?: { prefetch?: boolean },
+  ): Promise<PackagedSegment>;
+  /** 已公布的段拿不回原本的位元組時處理（第二層開新 config），回傳 true = 已處理。 */
+  lost?(track: 0 | 1, index: number): boolean;
 }
 
 export interface PackagedSegment {

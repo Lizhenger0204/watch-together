@@ -1,0 +1,64 @@
+/**
+ * 房主公布片段（附錄 F §2「`seg`」）：要公布哪些時段、以及封裝成 `seg` 訊息。
+ * 收看端要知道大小與雜湊才能要；第二層的影像在這裡先預轉（排在收看端實際的請求之後）。
+ */
+import type { HostMessage } from "../protocol/messages";
+import type { SegRow } from "../segment/segtable";
+import type { PeerSource } from "./peer-session-types";
+
+type Seg = Extract<HostMessage, { type: "seg" }>;
+
+/** 定位時：從入口公布到 `until + 4 秒`（至少入口那一段）。 */
+export function announceRange(
+  rows: readonly SegRow[],
+  entry: number,
+  until: number,
+): number[] {
+  const out: number[] = [];
+  for (let k = entry; k < rows.length; k++) {
+    if (k !== entry && rows[k]![0] >= until + 4) break;
+    out.push(k);
+  }
+  return out;
+}
+
+/**
+ * 依收看端畫面時間：公布到「畫面時間 + LEAD_S + 4 秒」。不早於本 epoch 的入口
+ * （之前的段不會被要，第二層也不該拿去轉碼），也不早於畫面時間 − 10 秒。
+ */
+export function announceAround(
+  rows: readonly SegRow[],
+  bitrate: number,
+  presented: number,
+  entry: number,
+): number[] {
+  const lead = Math.min(20, (80 * 1024 * 1024 * 8) / Math.max(1, bitrate));
+  const out: number[] = [];
+  for (
+    let k = Math.max(0, entry);
+    k < rows.length && rows[k]![0] < presented + lead + 4;
+    k++
+  )
+    if (rows[k]![1] >= presented - 10) out.push(k);
+  return out;
+}
+
+/** 封裝一個時段的影音（第二層影像以預轉排隊）並組出 `seg`。 */
+export async function packageSeg(
+  source: PeerSource,
+  index: number,
+): Promise<Seg> {
+  const store = source.store;
+  const tracks = await Promise.all(
+    store
+      .tracks()
+      .filter((t) => t === 0 || store.size(t, index) > 0)
+      .map(async (track) => {
+        const { bytes, pieces } = await store.segment(track, index, {
+          prefetch: true,
+        });
+        return { track, size: bytes.byteLength, pieces };
+      }),
+  );
+  return { type: "seg", config: source.config, index, tracks };
+}

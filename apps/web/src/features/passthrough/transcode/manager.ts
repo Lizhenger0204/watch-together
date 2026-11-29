@@ -1,13 +1,19 @@
 /**
  * 房主端第二層的生命週期（ADR 0007 D6、D8）：依房間畫質建轉碼倉庫、試轉、配發 config、
  * 太慢或要重新產生已公布的段時通知引擎。一種畫質只轉一份，需要的人共用。
+ *
+ * 只在需要時才試轉：房間畫質低於片源（全房第二層），或有收看者因能力／預算要降到第二層（`demand()`）。
  */
 import type { PeerSource } from "../host/peer-session";
 import type { SegmentStore } from "../host/segment-store";
 import type { SourceModel } from "../host/source-model";
 import { belowSource, type RoomTarget } from "../host/source-quality";
 import { ptLog } from "../protocol/debug";
+import type { TranscodeTarget } from "./slot-encoder";
 import { TRANSCODE, TranscodeStore } from "./transcode-store";
+
+/** 房間畫質是「原片」而有人需要第二層時的降階目標（附錄 H 的 8 Mbps 上限）。 */
+export const FALLBACK_TARGET = { height: 1080, bitrate: 8_000_000 } as const;
 
 export class TranscodeManager {
   private store: TranscodeStore | null = null;
@@ -15,6 +21,8 @@ export class TranscodeManager {
   private model: SourceModel | null = null;
   private original: SegmentStore | null = null;
   private token = 0;
+  /** 這個片源與畫質已試過且不能用（試轉太慢、失敗或播放中太慢）。 */
+  private failed = false;
   source: PeerSource | null = null;
   /** 試轉中（結果出來前不要把需要第二層的人推到第三層）。 */
   pending = false;
@@ -23,15 +31,22 @@ export class TranscodeManager {
 
   constructor(private readonly nextConfig: () => number) {}
 
-  /** 第二層影像＋原音軌的位元率（預算用）；不可用時 null。 */
+  /** 第二層影像＋原音軌的位元率（預算用）；不可用時 null。還沒試轉時用目標值估計。 */
   get bitrate(): number | null {
-    return this.source?.bitrate ?? null;
+    if (this.source) return this.source.bitrate;
+    if (this.failed || !this.model || !this.target) return null;
+    return this.mediaBitrate(this.encodeTarget().bitrate);
   }
 
   required(): boolean {
     return (
       !!this.model && !!this.target && belowSource(this.model, this.target)
     );
+  }
+
+  /** 還能用（已可用、試轉中或還沒試）。 */
+  get available(): boolean {
+    return !this.failed && !!this.model && !!this.target;
   }
 
   setTarget(target: RoomTarget) {
@@ -51,34 +66,77 @@ export class TranscodeManager {
     this.restart();
   }
 
+  /**
+   * 有收看者需要第二層：還沒試轉就開始。回傳 true = 已可用或試轉中（呼叫端等 `onChange`），
+   * false = 不能用（改第三層）。
+   */
+  demand(): boolean {
+    if (this.source || this.pending) return true;
+    if (!this.available) return false;
+    this.start();
+    return this.pending || !!this.source;
+  }
+
+  /** 房間畫質是「原片」時用降階目標；否則照房間畫質（不超過片源高度）。 */
+  private encodeTarget(): TranscodeTarget {
+    const model = this.model!;
+    const target = this.target!;
+    const height =
+      model.video.entry.kind === "video" ? model.video.entry.height : 0;
+    if (!this.required())
+      return {
+        height: Math.min(FALLBACK_TARGET.height, height),
+        bitrate: Math.min(FALLBACK_TARGET.bitrate, target.maxBitrate),
+      };
+    return {
+      height: Math.min(target.targetHeight ?? height, height),
+      bitrate: target.maxBitrate,
+    };
+  }
+
+  private mediaBitrate(videoBps: number) {
+    const model = this.model!;
+    const audioBytes =
+      model.plan.audio?.reduce((sum, slice) => sum + slice.bytes, 0) ?? 0;
+    const { start, end } = model.timeline.interval;
+    return videoBps + Math.ceil((audioBytes * 8) / (end - start));
+  }
+
   private restart() {
-    const token = ++this.token;
+    ++this.token;
     this.pending = false;
+    this.failed = false;
     this.store?.close();
     this.store = null;
     this.source = null;
+    if (this.required()) this.start();
+    else this.onChange?.();
+  }
+
+  private fail() {
+    this.failed = true;
+    this.source = null;
+    this.store?.close();
+    this.store = null;
+  }
+
+  private start() {
+    const token = ++this.token;
     const { model, original, target } = this;
     if (!model || !original || !target) {
       this.onChange?.();
       return;
     }
-    const height =
-      model.video.entry.kind === "video" ? model.video.entry.height : 0;
+    const encodeTarget = this.encodeTarget();
     let store: TranscodeStore;
     try {
-      store = new TranscodeStore(
-        model,
-        {
-          height: Math.min(target.targetHeight ?? height, height),
-          bitrate: target.maxBitrate,
-        },
-        original,
-      );
+      store = new TranscodeStore(model, encodeTarget, original);
     } catch (error) {
       ptLog(
         "transcode unavailable",
         error instanceof Error ? error.message : String(error),
       );
+      this.fail();
       this.onChange?.();
       return;
     }
@@ -86,7 +144,7 @@ export class TranscodeManager {
     store.onTooSlow = () => {
       if (token !== this.token) return;
       ptLog("transcode too slow");
-      this.source = null;
+      this.fail();
       this.onSlow?.();
       this.onChange?.();
     };
@@ -97,11 +155,7 @@ export class TranscodeManager {
     };
     this.pending = true;
     this.onChange?.();
-    const audioBytes =
-      model.plan.audio?.reduce((sum, slice) => sum + slice.bytes, 0) ?? 0;
-    const { start, end } = model.timeline.interval;
-    const bitrate =
-      target.maxBitrate + Math.ceil((audioBytes * 8) / (end - start));
+    const bitrate = this.mediaBitrate(encodeTarget.bitrate);
     const done = () => {
       this.pending = false;
       this.onChange?.();
@@ -119,6 +173,7 @@ export class TranscodeManager {
             tier: "transcode",
             videoMime: store.mime,
           };
+        else this.fail();
         done();
       },
       (error: unknown) => {
@@ -127,6 +182,7 @@ export class TranscodeManager {
           "transcode trial failed",
           error instanceof Error ? error.message : String(error),
         );
+        this.fail();
         done();
       },
     );

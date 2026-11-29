@@ -5,6 +5,8 @@
  * - 轉碼不保證可重現：已公布的段被清出快取後若又被要，重新轉碼會得到不同位元組，所以要開新的
  *   config（`onRegenerate`），收看端在下一次定位時切換。
  * - 試轉 3 秒，低於 1.2 倍速不啟用；播放中連續 10 秒低於 1.1 倍速，回報 `onTooSlow`。
+ * - 快取命中直接回傳，不排隊；同一段只轉一次。收看端實際的 `req` 先於預轉（公布用）的段。
+ * - 快取滿時先清離「最近被要的位置」最遠的段，保留 `[E − 30 秒, E + 24 秒]`（附錄 F §2）。
  */
 import { initSegment } from "../fmp4/init";
 import { mediaSegment, type MuxSample } from "../fmp4/segment";
@@ -25,7 +27,19 @@ export const TRANSCODE = {
   runSpeed: 1.1,
   slowWindowMs: 10_000,
   cacheBytes: 192 * 1024 * 1024,
+  /** 快取保留的範圍（相對最近被要的段的開始時間，秒）。 */
+  keepBehind: 30,
+  keepAhead: 24,
 } as const;
+
+type Job = {
+  index: number;
+  prefetch: boolean;
+  running: boolean;
+  promise: Promise<PackagedSegment>;
+  start: () => Promise<unknown>;
+  cancel: (error: Error) => void;
+};
 
 /** 轉碼輸出 → fMP4 樣本（沒有 B 幀：DTS = PTS；時長取相鄰差，最後一格補到時段終點）。 */
 export function slotSamples(slot: EncodedSlot, slotEnd: number): MuxSample[] {
@@ -51,8 +65,14 @@ export class TranscodeStore {
   private cache = new Map<number, PackagedSegment>();
   private cachedBytes = 0;
   private announced = new Set<number>();
-  private queue: Promise<unknown> = Promise.resolve();
+  /** 等著轉與轉碼中的段（同一段只有一份）。 */
+  private jobs = new Map<number, Job>();
+  private running = false;
+  /** 最近一次實際被要（不是預轉）的段：決定預轉順序與快取保留範圍。 */
+  private focus = 0;
   private initSegmentCache: PackagedSegment | null = null;
+  private initPending: Promise<PackagedSegment> | null = null;
+  private closed = false;
   /** 最近的（媒體秒數, 耗時毫秒, 完成時刻）。 */
   private history: { media: number; elapsed: number; at: number }[] = [];
   private slowSince: number | null = null;
@@ -104,48 +124,133 @@ export class TranscodeStore {
 
   init(track: 0 | 1): Promise<PackagedSegment> {
     if (track === 1) return this.original.init(1);
-    return this.serial(async () => {
-      if (this.initSegmentCache) return this.initSegmentCache;
-      if (!this.encoder.config) await this.encodeSlot(0);
-      const config = this.encoder.config!;
-      const bytes = initSegment(
-        {
-          kind: "video",
-          format: "avc1",
-          width: config.width,
-          height: config.height,
-          config: config.description,
-        },
-        TRANSCODE.timescale,
-      );
-      this.initSegmentCache = {
-        bytes,
-        pieces: await pieceHashes(bytes, PIECE_BYTES),
-      };
-      return this.initSegmentCache;
+    if (this.initSegmentCache) return Promise.resolve(this.initSegmentCache);
+    this.initPending ??= this.buildInit().finally(() => {
+      this.initPending = null;
     });
+    return this.initPending;
   }
 
-  segment(track: 0 | 1, index: number): Promise<PackagedSegment> {
+  private async buildInit(): Promise<PackagedSegment> {
+    if (!this.encoder.config) await this.segment(0, 0);
+    const config = this.encoder.config!;
+    const bytes = initSegment(
+      {
+        kind: "video",
+        format: "avc1",
+        width: config.width,
+        height: config.height,
+        config: config.description,
+      },
+      TRANSCODE.timescale,
+    );
+    this.initSegmentCache = {
+      bytes,
+      pieces: await pieceHashes(bytes, PIECE_BYTES),
+    };
+    return this.initSegmentCache;
+  }
+
+  /** `prefetch`：公布前的預轉（排在收看端實際的請求之後）。 */
+  segment(
+    track: 0 | 1,
+    index: number,
+    opts?: { prefetch?: boolean },
+  ): Promise<PackagedSegment> {
     if (track === 1) return this.original.segment(1, index);
-    return this.serial(async () => {
-      const hit = this.cache.get(index);
-      if (hit) return hit;
-      // 已公布過、被清出快取又被要：位元組會不同，開新 config。
-      if (this.announced.has(index)) this.onRegenerate?.();
-      return this.encodeSlot(index);
+    const prefetch = opts?.prefetch === true;
+    if (!prefetch) this.focus = index;
+    const hit = this.cache.get(index);
+    if (hit) {
+      // 交出去的位元組可能被公布；之後被清出快取又被要時要開新 config。
+      this.announced.add(index);
+      return Promise.resolve(hit);
+    }
+    const existing = this.jobs.get(index);
+    if (existing) {
+      if (!prefetch) existing.prefetch = false;
+      return existing.promise;
+    }
+    if (this.closed) return Promise.reject(new Error("轉碼已關閉"));
+    let start!: Job["start"];
+    let cancel!: Job["cancel"];
+    const promise = new Promise<PackagedSegment>((resolve, reject) => {
+      cancel = reject;
+      start = () => {
+        // 已公布過、被清出快取又被要：位元組會不同，開新 config。
+        if (this.announced.has(index)) this.regenerate();
+        const run = this.encodeSlot(index);
+        run.then(resolve, reject);
+        return run;
+      };
     });
+    this.jobs.set(index, {
+      index,
+      prefetch,
+      running: false,
+      promise,
+      start,
+      cancel,
+    });
+    this.pump();
+    return promise;
   }
 
-  private serial<T>(fn: () => Promise<T>): Promise<T> {
-    const run = this.queue.then(fn, fn);
-    this.queue = run.catch(() => {});
-    return run;
+  /**
+   * 已公布的段被清出快取：收看端照舊公布的大小與雜湊要時，房主開新 config（附錄 F §2），
+   * 這次請求回 `nack`。回傳 true = 已處理。
+   */
+  lost(track: 0 | 1, index: number): boolean {
+    if (track !== 0 || this.cache.has(index) || !this.announced.has(index))
+      return false;
+    this.regenerate();
+    return true;
+  }
+
+  private regenerate() {
+    this.announced.clear();
+    this.onRegenerate?.();
+  }
+
+  /** 下一個要轉的段：實際請求優先；預轉從最近被要的位置往後、近的先。 */
+  private next(): Job | undefined {
+    let best: Job | undefined;
+    const rank = (job: Job) =>
+      (job.prefetch ? 1e9 : 0) +
+      (job.index >= this.focus
+        ? job.index - this.focus
+        : 1e6 + this.focus - job.index);
+    for (const job of this.jobs.values())
+      if (!job.running && (!best || rank(job) < rank(best))) best = job;
+    return best;
+  }
+
+  private pump() {
+    if (this.running || this.closed) return;
+    const job = this.next();
+    if (!job) return;
+    this.running = true;
+    job.running = true;
+    void job
+      .start()
+      .catch(() => {})
+      .finally(() => {
+        this.jobs.delete(job.index);
+        this.running = false;
+        this.pump();
+      });
   }
 
   private async encodeSlot(index: number): Promise<PackagedSegment> {
     const rows = this.model.plan.rows;
     const slot = await this.encoder.encode(index);
+    if (this.encoder.takeConfigChange()) {
+      // 編碼器換了 SPS／PPS（重開編碼器等）：舊的 init 與段不能混用，開新 config（ADR D6、附錄 B §5）。
+      this.initSegmentCache = null;
+      this.cache.clear();
+      this.cachedBytes = 0;
+      if (this.announced.size > 0) this.regenerate();
+    }
     this.observe(rows[index]![1] - rows[index]![0], slot.elapsedMs);
     const samples = slotSamples(slot, rows[index]![1]);
     if (samples.length === 0) throw new Error("這個時段沒有轉出畫面");
@@ -162,12 +267,24 @@ export class TranscodeStore {
     return packaged;
   }
 
+  /** 先清保留範圍外、離最近被要的位置最遠的段；仍超過才清範圍內的（同樣由遠到近）。 */
   private evict(keep: number) {
-    for (const [index, seg] of this.cache) {
+    if (this.cachedBytes <= TRANSCODE.cacheBytes) return;
+    const rows = this.model.plan.rows;
+    const at = rows[this.focus]?.[0] ?? 0;
+    const distance = (index: number) => {
+      const start = rows[index]![0];
+      const outside =
+        start < at - TRANSCODE.keepBehind || start > at + TRANSCODE.keepAhead;
+      return (outside ? 1e9 : 0) + Math.abs(start - at);
+    };
+    const order = [...this.cache.keys()]
+      .filter((index) => index !== keep)
+      .sort((a, b) => distance(b) - distance(a));
+    for (const index of order) {
       if (this.cachedBytes <= TRANSCODE.cacheBytes) break;
-      if (index === keep) continue;
+      this.cachedBytes -= this.cache.get(index)!.bytes.byteLength;
       this.cache.delete(index);
-      this.cachedBytes -= seg.bytes.byteLength;
     }
   }
 
@@ -191,7 +308,12 @@ export class TranscodeStore {
   }
 
   close() {
+    this.closed = true;
+    for (const job of this.jobs.values())
+      if (!job.running) job.cancel(new Error("轉碼已關閉"));
+    this.jobs.clear();
     this.encoder.close();
     this.cache.clear();
+    this.cachedBytes = 0;
   }
 }

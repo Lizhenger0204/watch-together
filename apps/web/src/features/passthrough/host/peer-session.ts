@@ -27,6 +27,7 @@ import { entryAfter, entryAtOrBefore } from "../segment/segtable";
 import { estimateEntry } from "../sync/entry-select";
 import { ROOM_WAIT } from "../sync/room-wait";
 import { DataSender } from "./sender";
+import { announceAround, announceRange, packageSeg } from "./announce";
 import type { PeerEnv, PeerSource } from "./peer-session-types";
 export type { PeerEnv, PeerSource } from "./peer-session-types";
 
@@ -37,7 +38,12 @@ export const HOST_TIMEOUTS = {
   ready: 5_000,
   silence: 5_000,
   position: 10_000,
+  /** 等第二層試轉（引擎稍後 setSource 或 fallback）。 */
+  transcode: 15_000,
 } as const;
+
+/** 收看端 `fail` 裡可以先降到第二層的原因（附錄 B §4 第 6 步）。 */
+const DEMOTABLE = new Set(["mse", "append", "quota"]);
 
 type Phase =
   "hello" | "probe" | "path" | "ready" | "serving" | "live" | "closed";
@@ -106,6 +112,9 @@ export class HostPeerSession {
     this.position = null;
     this.announced.clear();
     this.aligned = false;
+    // 換 config：quota 次數（附錄 F §2「同一 config 第 3 次」）與能力判斷重新來過。
+    this.quotas = 0;
+    this.capable = false;
     if (!source) {
       this.fallback("no-source");
       return;
@@ -152,7 +161,10 @@ export class HostPeerSession {
   private arm(ms: number, reason: string) {
     this.env.clearTimeout(this.timer);
     this.timer = this.env.setTimeout(
-      () => this.fallback(`timeout-${reason}`),
+      () =>
+        reason === "position"
+          ? this.demote("timeout-position")
+          : this.fallback(`timeout-${reason}`),
       ms,
     );
   }
@@ -211,6 +223,8 @@ export class HostPeerSession {
         if (this.phase !== "probe" || m.config !== this.source?.config) return;
         if (!m.video || (this.source.model.audio && !m.audio)) {
           const next = this.env.nextSource?.(this, this.source);
+          if (next === "wait")
+            return this.arm(HOST_TIMEOUTS.transcode, "transcode");
           if (!next) return this.fallback("codec");
           this.source = next;
           return this.probe();
@@ -248,10 +262,12 @@ export class HostPeerSession {
         this.announce(m.presentedTime);
         return;
       case "quota":
-        if (++this.quotas >= 3) return this.fallback("quota");
+        if (++this.quotas >= 3) return this.demote("quota");
         return;
       case "fail":
-        return this.fallback(`fail-${m.reason}`);
+        return DEMOTABLE.has(m.reason)
+          ? this.demote(`fail-${m.reason}`)
+          : this.fallback(`fail-${m.reason}`);
       case "dataReady":
       case "streaming":
         this.heard();
@@ -367,6 +383,8 @@ export class HostPeerSession {
       const choice = this.env.budget(this, catchingUp);
       if (typeof choice === "number") return choice;
       if (choice === null) this.fallback("budget");
+      else if (choice === "wait")
+        this.arm(HOST_TIMEOUTS.transcode, "transcode");
       else this.setSource(choice);
       return null;
     }
@@ -416,7 +434,7 @@ export class HostPeerSession {
       kn: knIndex === null ? null : rows[knIndex]![0],
       waitExempt,
     });
-    if (estimate.entry === null) return this.fallback("entry");
+    if (estimate.entry === null) return this.demote("entry");
     const entry = estimate.entry === rows[kpIndex]![0] ? kpIndex : knIndex!;
     const until = waitExempt
       ? Math.min(t + ROOM_WAIT.bufferSeconds, end)
@@ -452,47 +470,25 @@ export class HostPeerSession {
 
   private announceFrom(entry: number, until: number) {
     const rows = this.source!.model.plan.rows;
-    let k = entry;
-    while (k < rows.length && (k === entry || rows[k]![0] < until + 4))
-      this.announceIndex(k++);
+    for (const k of announceRange(rows, entry, until)) this.announceIndex(k);
   }
 
-  /** 公布到「畫面時間 + LEAD_S + 4 秒」為止的片段（收看端要知道大小與雜湊才能要）。 */
   private announce(presented: number) {
     const source = this.source;
     if (!source || this.epoch < 0) return;
-    const rows = source.model.plan.rows;
-    const lead = Math.min(
-      20,
-      (80 * 1024 * 1024 * 8) / Math.max(1, source.bitrate),
-    );
-    for (
-      let k = 0;
-      k < rows.length && rows[k]![0] < presented + lead + 4;
-      k++
-    ) {
-      if (rows[k]![1] < presented - 10) continue;
+    const { rows } = source.model.plan;
+    const entry = this.position?.entry ?? 0;
+    for (const k of announceAround(rows, source.bitrate, presented, entry))
       this.announceIndex(k);
-    }
   }
 
   private announceIndex(index: number) {
     if (this.announced.has(index)) return;
     this.announced.add(index);
     const source = this.source!;
-    const store = source.store;
-    void Promise.all(
-      store
-        .tracks()
-        .filter((t) => t === 0 || store.size(t, index) > 0)
-        .map(async (track) => {
-          const { bytes, pieces } = await store.segment(track, index);
-          return { track, size: bytes.byteLength, pieces };
-        }),
-    ).then(
-      (tracks) => {
-        if (this.source === source)
-          this.send({ type: "seg", config: source.config, index, tracks });
+    void packageSeg(source, index).then(
+      (seg) => {
+        if (this.source === source) this.send(seg);
       },
       () => {
         if (this.source === source) this.announced.delete(index);
@@ -513,6 +509,9 @@ export class HostPeerSession {
     const tracks = store.tracks();
     if (!tracks.includes(m.track)) return this.fallback("protocol");
     const size = m.index === null ? null : store.size(m.track, m.index);
+    // 第二層已公布的段被清出快取：房主開新 config（附錄 F §2），這次回 nack。
+    if (m.index !== null && !size && store.lost?.(m.track, m.index))
+      return this.send({ type: "nack", reqId: m.reqId });
     if (m.index !== null && (m.index >= model.plan.rows.length || !size))
       return this.fallback("protocol");
     const load =
@@ -539,6 +538,23 @@ export class HostPeerSession {
       start: m.index === null ? -Infinity : model.plan.rows[m.index]![0],
       load,
     });
+  }
+
+  /**
+   * 降一層（附錄 B §4 第 6 步、C §3、I）：第一層 → 可用的第二層 → 第三層。
+   * 第二層試轉中時先等（引擎稍後 setSource，或逾時改第三層）。
+   */
+  demote(reason: string) {
+    if (this.phase === "live" || this.phase === "closed") return;
+    const current = this.source;
+    const next = current ? this.env.nextSource?.(this, current) : null;
+    ptLog("host demote", reason, next === "wait" ? "wait" : !!next);
+    if (next === "wait") {
+      this.sender?.cancelWhere(() => true);
+      return this.arm(HOST_TIMEOUTS.transcode, "transcode");
+    }
+    if (next) return this.setSource(next);
+    this.fallback(reason);
   }
 
   /** 改第三層：RTP 恢復、通知收看端用 srcObject（附錄 F §2、B §7）。 */

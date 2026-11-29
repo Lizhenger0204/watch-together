@@ -59,6 +59,7 @@ export function usePassthroughPlayback(
     const timer = setTimeout(() => setDegraded(false), 5000);
     return () => clearTimeout(timer);
   }, [degraded]);
-  const label = engine.mseTier() === "transcode" ? "轉碼" : "原片直送";
+  const mse = useSyncExternalStore(engine.subscribe, engine.getMseTier);
+  const label = mse === "transcode" ? "轉碼" : "原片直送";
   return { passthrough, waitNotice, degraded, label };
 }
