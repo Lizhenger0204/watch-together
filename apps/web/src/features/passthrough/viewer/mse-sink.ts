@@ -73,6 +73,8 @@ export class MseSink {
   private lanes = new Map<Track, Lane>();
   private opened: Promise<void>;
   private ended = false;
+  private generation = 0;
+  private destroyed = false;
   onStreaming: ((on: boolean) => void) | null = null;
 
   constructor(private readonly config: SinkConfig) {
@@ -85,6 +87,7 @@ export class MseSink {
       this.mediaSource.addEventListener(
         "sourceopen",
         () => {
+          if (this.destroyed) return resolve();
           try {
             this.createLanes();
             resolve();
@@ -147,6 +150,7 @@ export class MseSink {
 
   private next(lane: Lane) {
     lane.busy = false;
+    if (!this.active(this.generation)) return;
     const head = lane.queue[0];
     if (!head) return;
     if (lane.buffer.updating) return;
@@ -189,40 +193,66 @@ export class MseSink {
     });
   }
 
-  private waitIdle(lane: Lane) {
+  private active(generation: number): boolean {
+    return (
+      !this.destroyed &&
+      generation === this.generation &&
+      this.mediaSource.readyState !== "closed"
+    );
+  }
+
+  private waitIdle(lane: Lane, generation: number) {
     return new Promise<void>((resolve) => {
       const check = () => {
-        if (!lane.buffer.updating && lane.queue.length === 0) {
-          lane.buffer.removeEventListener("updateend", check);
-          resolve();
-        }
+        if (
+          this.active(generation) &&
+          (lane.buffer.updating || lane.queue.length !== 0)
+        )
+          return;
+        lane.buffer.removeEventListener("updateend", check);
+        this.mediaSource.removeEventListener("sourceclose", check);
+        resolve();
       };
       lane.buffer.addEventListener("updateend", check);
+      this.mediaSource.addEventListener("sourceclose", check);
       check();
     });
   }
 
-  private async removeRange(lane: Lane, start: number, end: number) {
+  private async removeRange(
+    lane: Lane,
+    start: number,
+    end: number,
+    generation: number,
+  ) {
     if (end <= start) return;
-    await this.waitIdle(lane);
+    await this.waitIdle(lane, generation);
+    if (!this.active(generation) || lane.buffer.buffered.length === 0) return;
     await new Promise<void>((resolve) => {
-      lane.buffer.addEventListener("updateend", () => resolve(), {
-        once: true,
-      });
+      const done = () => {
+        lane.buffer.removeEventListener("updateend", done);
+        this.mediaSource.removeEventListener("sourceclose", done);
+        resolve();
+      };
+      lane.buffer.addEventListener("updateend", done);
+      this.mediaSource.addEventListener("sourceclose", done);
       try {
         lane.buffer.remove(start, end);
       } catch {
-        resolve();
+        done();
       }
     });
   }
 
   /** 新 epoch（附錄 B §4 第 4 步）：清掉全部緩衝、`abort()`、重新套用 append window 與 init。 */
   async reset() {
+    const generation = ++this.generation;
     this.ended = false;
     for (const [track, lane] of this.lanes) {
+      if (!this.active(generation)) return;
       for (const item of lane.queue.splice(0)) item.reject(new Error("reset"));
-      await this.removeRange(lane, 0, Infinity);
+      await this.removeRange(lane, 0, Infinity, generation);
+      if (!this.active(generation)) return;
       try {
         lane.buffer.abort();
       } catch {
@@ -236,8 +266,9 @@ export class MseSink {
 
   /** 清已播緩衝：`before` 之前的範圍。 */
   async trim(before: number) {
+    const generation = this.generation;
     for (const lane of this.lanes.values())
-      if (before > 0) await this.removeRange(lane, 0, before);
+      if (before > 0) await this.removeRange(lane, 0, before, generation);
   }
 
   buffered(track: Track): [number, number][] {
@@ -275,16 +306,22 @@ export class MseSink {
 
   async endOfStream() {
     if (this.ended) return;
-    for (const lane of this.lanes.values()) await this.waitIdle(lane);
-    if (this.mediaSource.readyState === "open") {
+    const generation = this.generation;
+    for (const lane of this.lanes.values())
+      await this.waitIdle(lane, generation);
+    if (this.active(generation) && this.mediaSource.readyState === "open") {
       this.ended = true;
       this.mediaSource.endOfStream();
     }
   }
 
   destroy() {
+    this.destroyed = true;
+    this.generation++;
+    this.onStreaming = null;
     for (const lane of this.lanes.values())
       this.failLane(lane, new Error("destroyed"));
+    this.lanes.clear();
     URL.revokeObjectURL(this.url);
   }
 }

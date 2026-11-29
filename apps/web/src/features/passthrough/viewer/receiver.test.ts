@@ -47,6 +47,7 @@ it.each([
           index: 0,
           reqId: latestReq,
           piece,
+          offset: 0,
         },
         new Uint8Array(piece === 0 ? PIECE_BYTES : 1024),
       );

@@ -258,7 +258,9 @@ export class ViewerLinkSession {
         this.sinkReady = true;
         this.maybeStart();
       },
-      () => this.fail("mse"),
+      () => {
+        if (this.sink === sink) this.fail("mse");
+      },
     );
   }
 
@@ -295,7 +297,10 @@ export class ViewerLinkSession {
     const epoch = this.epoch;
     this.readyTries = 0;
     this.sendReady(config.config, epoch);
-    const reset = this.sink.reset().catch(() => this.fail("mse"));
+    const sink = this.sink;
+    const reset = sink.reset().catch(() => {
+      if (this.sink === sink && this.epoch === epoch) this.fail("mse");
+    });
     this.resetting = reset;
     await reset;
     if (this.resetting === reset) this.resetting = null;
@@ -575,11 +580,11 @@ export class ViewerLinkSession {
     this.sync = null;
     if (this.sink) {
       const video = this.env.video();
+      this.sink.destroy();
       if (video && video.src === this.sink.url) {
         video.removeAttribute("src");
         video.load();
       }
-      this.sink.destroy();
     }
     this.sink = null;
     this.sinkReady = false;
