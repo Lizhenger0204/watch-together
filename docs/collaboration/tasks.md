@@ -61,9 +61,9 @@
 | T-141 | ADR 0007 定稿（寫入 2026-11-29 使用者決定、整合 Windows 實測到附錄 A §7）後：跨目錄契約與向後相容掛勾；`passthrough/` 純函式（片段表與請求、時間軸、fMP4、對時與追趕狀態機、入口選擇、預算分配、分框驗證）；hls.js 採用門檻驗證（ADR 0007 D11）。已合併（`4012250`），hls.js 未過門檻改自寫 MSE；GPT 多輪審查、Mac 真 Chrome 複審 42/42 通過，Windows 實機待 T-113 | Claude Opus → GPT（實作）、GPT 第二帳號（審查，Mac） | T-140 | DONE |
 | T-142 | 第一層「原片直送」端到端（房主開關，實驗、預設關閉）：片段表、hls.js 或自寫 MSE、同步、跳轉、中途加入、房主重連、TURN 閘門。已合併（`90dbc32`）；MMS 原生、Windows 待 T-113 | GPT（實作）、GPT 第二帳號（審查，Mac） | T-141 | DONE |
 | T-143 | 能力回報、房間預算選層、降到第三層、UI 標籤、`member:status` 新欄位、落後 > 5 秒全房等待。已合併（`3517a83`）；開關暫預設關閉（`28c6ccf`） | GPT（實作）、GPT 第二帳號（審查，Mac） | T-142 | DONE |
-| T-144 | 第二層：只轉碼畫面（WebCodecs，試速、降層） | GPT（實作）、GPT 第二帳號（審查，Mac） | T-143 | DOING |
-| T-146 | 收看者之間的信令與配對（`peer:signal`、`swarm:*`，先改 protocol.md 與 shared） | GPT（實作）、GPT 第二帳號（審查，Mac） | T-142 | DOING |
-| T-147 | 種子式散布（房主開關，預設關閉）：房主協調排程、小塊雜湊、邊收邊轉、收看者「幫忙轉送」設定 | Claude Opus、GPT（審查，Windows） | T-142, T-146 | TODO |
+| T-144 | 第二層：只轉碼畫面（WebCodecs，試速、降層）。已合併（`76e72da`），Gemini Mac 複審通過；Windows 待 T-113 | GPT（實作）、GPT 第二帳號（審查，Mac） | T-143 | DONE |
+| T-146 | 收看者之間的信令與配對（`peer:signal`、`swarm:*`，先改 protocol.md 與 shared）。已合併（`72d4abf`） | GPT（實作）、GPT 第二帳號（審查，Mac） | T-142 | DONE |
+| T-147 | 種子式散布（房主開關，預設關閉）：房主協調排程、小塊雜湊、邊收邊轉、收看者「幫忙轉送」設定 | Claude Opus、GPT（審查，Windows） | T-142, T-146 | DOING |
 
 ## 交接備註
 
