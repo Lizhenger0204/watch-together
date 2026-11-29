@@ -58,12 +58,27 @@
 | T-138 | 瀏覽器內自動修正「標頭標成 Main 10、實際 8-bit」的 HEVC 片源：試播失敗後以零複製 Blob 拼接把 hvcC／VPS／SPS 改成 Main，不重新編碼；mp4（hvc1／hev1）與 mkv（EBML、CRC-32）皆支援。ADR 0006。已合併 `8427cab`（`e27d25a`～`d833623`），GPT 多輪審查最終通過；2026-11-29 使用者確認完成（交接備註見 [archive](archive/2026-11-handoffs-2.md) T-138） | Gemini（實作）、GPT（審查） | BUG-003 根因 | DONE |
 | T-139 | 收看端位元率與畫質不一致、Chrome 位元率衝不上去。已合併 `4c2326f`（`8b413fb`～`9f55935`）：(1) 統一 H.264 profile 協商與硬體編碼路徑、WHEP codec 偏好；(2) 音訊不參與 transport-cc，修正頻寬估計每 5 秒被砍；新增房主「Safari 模式」（42e01f 軟體編碼，直播中切換不中斷）。取證見 ADR 0005；真實網路、Realtime 轉發、Windows 待 T-113 | Gemini（第一部分實作）→ Claude Opus（第二部分接手實作）、Claude Opus（第一部分審查）、GPT（第二部分四輪審查） | T-137 | DONE |
 | T-140 | 原片直送架構研究（只寫 ADR 0007 與規格草稿、原型實驗，不實作正式功能）：三層傳送＝原片直送（DataChannel＋MSE，收看端同步播放）→ 原片直送＋只轉碼畫面（WebCodecs，音訊原封不動）→ 退回現有 WebRTC 即時編碼；含同步協定、拆檔、流量控制、轉發模式、Windows NVENC 實驗頁。起因：Windows NVENC 1080P 衝不上 8M、4K 軟體編碼掉幀 | Claude Opus（研究、ADR）、GPT（審查） | T-139 | DOING |
+| T-141 | ADR 0007 定稿（寫入 2026-11-29 使用者決定、整合 Windows 實測到附錄 A §7）後：跨目錄契約與向後相容掛勾；`passthrough/` 純函式（片段表與請求、時間軸、fMP4、對時與追趕狀態機、入口選擇、預算分配、分框驗證）；hls.js 採用門檻驗證（ADR 0007 D11） | Claude Opus（實作）、GPT（審查與腳本化測試，Windows） | T-140 | DOING |
+| T-142 | 第一層「原片直送」端到端（房主開關，實驗、預設關閉）：片段表、hls.js 或自寫 MSE、同步、跳轉、中途加入、房主重連、TURN 閘門 | Claude Opus、GPT（審查，Windows） | T-141 | TODO |
+| T-143 | 能力回報、房間預算選層、降到第三層、UI 標籤、`member:status` 新欄位、落後 > 5 秒全房等待 | Claude Opus、GPT（審查，Windows） | T-142 | TODO |
+| T-144 | 第二層：只轉碼畫面（WebCodecs，試速、降層） | Claude Opus、GPT（審查，Windows） | T-143 | TODO |
+| T-146 | 收看者之間的信令與配對（`peer:signal`、`swarm:*`，先改 protocol.md 與 shared） | Claude Opus、GPT（審查，Windows） | T-142 | TODO |
+| T-147 | 種子式散布（房主開關，預設關閉）：房主協調排程、小塊雜湊、邊收邊轉、收看者「幫忙轉送」設定 | Claude Opus、GPT（審查，Windows） | T-142, T-146 | TODO |
 
 可平行的組合：T-101 完成後 → T-102（Claude）∥ T-106（GPT）；T-102 完成後 → T-103、T-105（Claude，依序）∥ T-104（GPT）；T-103 完成後 → T-108、T-112（GPT）。T-115（Claude）可與 T-105／T-114 的審查同時進行；T-114 與 T-115 都合併後 → T-107（GPT）∥ T-109、T-110（Claude）。
 
 > 2026-11-24 使用者決定：T-107 改由 GPT 負責，前提是 Claude 先完成傳輸層共用架構（T-115）。T-110 沿用原生 `<video srcObject>` 與 T-106 的元件。
 
 ## 交接備註
+
+> 2026-11-29 使用者決定（ADR 0007 待決事項）：
+> - 緩衝：收看者落後房主 ≤ 5 秒時自己緩衝追趕，不等人；**落後超過 5 秒時全房暫停，等他緩衝完成再一起播**。
+> - 應急方案 A（D12）不做：WebRTC 的位元率已拉不高（Windows 實測 boost 無效）。
+> - 種子式散布做成房主開關，預設關閉。
+> - 收看端採用 hls.js（T-141 先驗證採用門檻，未過就自寫）。
+> - 同意三層方向，開始實作。T-141～T-147 由 Claude Opus 實作、GPT 在 Windows 電腦（DESKTOP-1HK724P）做 code review 與腳本化測試；`transport/p2p/`、`features/source/` 的契約改動也由 Claude Opus 實作（暫時分工調整）。原 T-145 刪除。
+> - 其餘待決項暫依 ADR 建議（上傳頻寬由房主自選、開啟原片直送時提示收看者會拿到原片資料、授權頁附 mediabunny 原始碼連結、開啟散布後桌面收看者預設幫忙轉送並提示），使用者可再推翻。
+
 
 <!-- 格式：
 ### T-10X（agent，日期）
@@ -72,15 +87,3 @@
 3. 已知限制：
 4. 驗證方式：
 -->
-
-
-> 2026-11-25 使用者決定（由 Gemini 對話「登記播放器與聊天室功能需求」轉達）：
-> - 因 Claude 額度暫時不足，**T-124、T-125、T-126、T-127** 暫時改由 **Gemini** 負責執行（屬 `ownership.md` 的暫時分工調整）。
-> - **T-124** 已由 Gemini 對話「登記播放器與聊天室功能需求」與使用者定案並完成合併（`DONE`）；**T-125～T-127** 維持 `TODO`，待使用者指示再開工。
-> - T-125 的 `features/source` 例外同樣由 Gemini 主導；跨模組契約與實作仍依既有流程交由 GPT 審查。
-
-### T-133（GPT，2026-11-26，已合併 `057bb5d`、`530efd4`，GPT 審查通過）
-1. 做了什麼：試播以媒體時間、影格和擷取軌驗證是否可播放，並保存失敗階段與原生媒體錯誤。
-2. 介面變動：片源檢查增加播放與擷取錯誤分類與診斷。
-3. 已知限制：在 macOS Chrome 158 驗證四種 HEVC 樣本。待用回報者的原始片源與瀏覽器複驗。
-4. 驗證：`pnpm typecheck && pnpm lint && pnpm test` 及 `HEVC_REQUIRED=1 pnpm e2e`。相同停滯回歸測試在修正前重現誤判、修正後通過。

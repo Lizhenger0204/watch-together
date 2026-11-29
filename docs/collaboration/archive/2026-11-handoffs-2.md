@@ -7,3 +7,14 @@
 2. 介面變動：只改 `features/source/`；無協定或共用型別變動。與 BUG-004 的真 10-bit 不互相誤判。
 3. 已知限制：無。2026-11-29 使用者確認完成。
 4. 驗證：`pnpm typecheck && pnpm lint && pnpm test` 918 項；`HEVC_REQUIRED=1` Chrome E2E 16/16（source-hevc-profile、source、p2p-hevc-main10）。GPT（gpt-6.2-sol、high）多輪審查，最終複核通過。
+
+### T-133（GPT，2026-11-26，已合併 `057bb5d`、`530efd4`，GPT 審查通過）
+1. 做了什麼：試播以媒體時間、影格和擷取軌驗證是否可播放，並保存失敗階段與原生媒體錯誤。
+2. 介面變動：片源檢查增加播放與擷取錯誤分類與診斷。
+3. 已知限制：在 macOS Chrome 158 驗證四種 HEVC 樣本。待用回報者的原始片源與瀏覽器複驗。
+4. 驗證：`pnpm typecheck && pnpm lint && pnpm test` 及 `HEVC_REQUIRED=1 pnpm e2e`。相同停滯回歸測試在修正前重現誤判、修正後通過。
+
+> 2026-11-25 使用者決定（由 Gemini 對話「登記播放器與聊天室功能需求」轉達）：
+> - 因 Claude 額度暫時不足，**T-124、T-125、T-126、T-127** 暫時改由 **Gemini** 負責執行（屬 `ownership.md` 的暫時分工調整）。
+> - **T-124** 已由 Gemini 對話「登記播放器與聊天室功能需求」與使用者定案並完成合併（`DONE`）；**T-125～T-127** 維持 `TODO`，待使用者指示再開工。
+> - T-125 的 `features/source` 例外同樣由 Gemini 主導；跨模組契約與實作仍依既有流程交由 GPT 審查。
