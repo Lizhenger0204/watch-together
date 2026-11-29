@@ -358,7 +358,8 @@ export function createEightBitVideoConverter(options: {
       return;
     }
     if (event.track.kind === "audio") {
-      if (!output.getAudioTracks().includes(event.track)) {
+      // 用 some 比對：mediabunny 帶入的 dom-mediacapture-transform 型別把 getAudioTracks() 收窄成 MediaStreamAudioTrack[]。
+      if (!output.getAudioTracks().some((track) => track === event.track)) {
         output.addTrack(event.track);
       }
       onTracksChange();
