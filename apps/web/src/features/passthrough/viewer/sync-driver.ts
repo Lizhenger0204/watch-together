@@ -21,6 +21,7 @@ export interface SyncContext {
   endReached: boolean;
   end: number;
   frame: number;
+  lastFrame: number;
   epochKey: string;
 }
 
@@ -32,6 +33,8 @@ export interface SyncResult {
   lagMs: number | null;
   aligned: boolean;
   playing: boolean;
+  /** 狀態機此刻等待的範圍（`waitData`）。 */
+  waitRange: { from: number; to: number } | null;
 }
 
 export class SyncDriver {
@@ -126,6 +129,7 @@ export class SyncDriver {
       playbackRate: v.playbackRate,
       end: ctx.end,
       frame: ctx.frame,
+      lastFrame: ctx.lastFrame,
       hasBuffer: ctx.hasBuffer,
       endReached: ctx.endReached,
       seekKey: this.seekKey,
@@ -146,6 +150,7 @@ export class SyncDriver {
       lagMs,
       aligned,
       playing: !v.paused,
+      waitRange: decision.waitRange,
     };
   }
 

@@ -1,5 +1,6 @@
 import { Play } from "lucide-react";
 import {
+  useCallback,
   useEffect,
   useRef,
   useState,
@@ -15,6 +16,7 @@ import {
 import type { ViewerSession } from "../room/viewer-session";
 import { watchPlaybackProgress } from "./playback-progress";
 import { playerStatus } from "./player-status";
+import { usePassthroughPlayback } from "./use-passthrough-playback";
 
 // 收看端播放器（streaming.md §7）：原生 <video srcObject>，只有音量與全螢幕。
 // 自動播放政策會擋有聲音的播放，所以進房一律先顯示「點擊開始觀看」，點擊後才 play()；
@@ -73,6 +75,13 @@ export function ViewerPlayer({
   const fullscreen = useFullscreen(frameRef, videoRef);
   const [fullscreenError, setFullscreenError] = useState("");
   const { remoteStream, state } = view;
+  // 原片直送時 <video> 交給 MSE（ADR 0007），不綁 srcObject。
+  const passthrough = usePassthroughPlayback(
+    viewer.passthrough,
+    videoRef,
+    armed,
+    useCallback(() => setArmed(false), []),
+  );
 
   // 靜音用 muted 屬性（見下方 JSX），音量另外套到 <video> 與備援 <audio>。
   const level = volume.volume;
@@ -84,7 +93,9 @@ export function ViewerPlayer({
   // 空的 MediaStream 先綁進 Chrome，後來只加音軌時，播放器可能會一直等 metadata。
   const connected = state === "playing" || state === "buffering";
   const playableStream =
-    remoteStream && (connected || remoteStream.getTracks().length > 0)
+    !passthrough &&
+    remoteStream &&
+    (connected || remoteStream.getTracks().length > 0)
       ? remoteStream
       : null;
   useEffect(() => {
@@ -97,7 +108,7 @@ export function ViewerPlayer({
     };
   }, [playableStream]);
 
-  const watching = armed && connected;
+  const watching = armed && connected && !passthrough;
   const playingAudioOnly =
     connected && !!remoteStream && audioFallbackStream === remoteStream;
   useEffect(() => {

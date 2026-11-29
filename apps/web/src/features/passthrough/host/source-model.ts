@@ -48,7 +48,11 @@ export interface SourceTrack {
 
 export interface SourceModel {
   container: "mp4" | "mkv";
-  video: SourceTrack & { entries: number[]; frameSeconds: number };
+  video: SourceTrack & {
+    entries: number[];
+    frameSeconds: number;
+    lastFrameSeconds: number;
+  };
   audio: SourceTrack | null;
   /** 有音軌但不支援（AC-3、DTS……）時的說明；只送影像。 */
   audioNotice: string | null;
@@ -88,7 +92,10 @@ function finish(
   container: "mp4" | "mkv",
   size: number,
   timeline: Timeline,
-  video: Omit<SourceModel["video"], "samples" | "entries" | "frameSeconds">,
+  video: Omit<
+    SourceModel["video"],
+    "samples" | "entries" | "frameSeconds" | "lastFrameSeconds"
+  >,
   audio: Omit<SourceTrack, "samples"> | null,
   audioNotice: string | null,
 ): SourceModelResult {
@@ -100,6 +107,9 @@ function finish(
   const frameSeconds =
     (durations[Math.floor(durations.length / 2)] ?? 1) /
     timeline.video.timescale;
+  let lastPts = -Infinity;
+  for (const s of timeline.video.samples) if (s.pts > lastPts) lastPts = s.pts;
+  const lastFrameSeconds = lastPts / timeline.video.timescale;
   const seconds = Math.max(
     0.001,
     timeline.interval.end - timeline.interval.start,
@@ -113,6 +123,7 @@ function finish(
         samples: timeline.video.samples,
         entries: timeline.video.entries,
         frameSeconds,
+        lastFrameSeconds,
       },
       audio:
         audio && timeline.audio

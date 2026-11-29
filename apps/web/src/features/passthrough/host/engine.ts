@@ -4,6 +4,7 @@
  * 房間層在「原片直送（實驗）」開啟時，把 `hook` 交給 `createHostTransport({ passthrough })`；
  * 關閉時不交（傳輸層行為完全不變）。每次換片配發新的 `config`。
  */
+import { ptLog } from "../protocol/debug";
 import { resolvePassthroughSource } from "../../source/passthrough-source";
 import type { HostPassthroughHook, HostPeerLink } from "../../transport";
 import type { StateMessage } from "../protocol/messages";
@@ -90,6 +91,7 @@ export class PassthroughHost {
     const resolved = await resolvePassthroughSource(file);
     const opened = await openSource(resolved.blob);
     if (token !== this.fileToken) return;
+    ptLog("host source", opened.ok ? "ok" : opened.reason);
     if (!opened.ok) {
       this.update({ analyzing: false, sourceIssue: opened.reason });
       this.applySource();
@@ -125,6 +127,7 @@ export class PassthroughHost {
   }
 
   private addLink(link: HostPeerLink) {
+    ptLog("host link", link.memberId, !!this.source, this.view.sourceIssue);
     const session = new HostPeerSession(link, {
       clock: { now: this.env.now, sleep: this.env.sleep },
       setTimeout: this.env.setTimeout,

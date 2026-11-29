@@ -6,4 +6,5 @@ export { QualityPanel } from "./QualityPanel";
 export { qualityButtonLabel } from "./quality-steps";
 export { SidebarTabPanel, SidebarTabs, useUnreadChat } from "./SidebarTabs";
 export { StreamSettings } from "./StreamSettings";
+export { usePassthroughHost } from "./use-passthrough-host";
 export { useRoom } from "./use-room";

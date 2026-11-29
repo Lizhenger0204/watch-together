@@ -141,6 +141,7 @@ export class HostSession extends HostSessionFlows {
       pendingQuality: null,
       encoderLagging: false,
       safariMode: false,
+      passthrough: false,
     };
   }
 
@@ -240,6 +241,7 @@ export class HostSession extends HostSessionFlows {
     this.qualityRequests.invalidate();
     this.resyncTarget = null;
     this.destroyed = true;
+    this.passthrough.destroy();
     this.listeners.clear();
   }
 
@@ -563,6 +565,7 @@ export class HostSession extends HostSessionFlows {
       pendingQuality: this.qualityRequests.pending,
       encoderLagging: this.encoderHealth.lagging,
       safariMode: this.safariMode,
+      passthrough: this.passthroughOn,
     };
     if (sameHostView(this.view, next)) return;
     this.view = next;

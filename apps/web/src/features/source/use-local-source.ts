@@ -84,6 +84,8 @@ export function useLocalSource(
   const [check, setCheck] = useState<SourceCheck>({ status: "idle" });
   const [stream, setStream] = useState<MediaStream | null>(null);
   const [title, setTitle] = useState("");
+  /** 目前選的檔案（原片直送拆檔用，docs/specs/passthrough.md）。 */
+  const [file, setFile] = useState<File | null>(null);
   const [info, setInfo] = useState<SourceInfo | null>(null);
   const notifyStreamChange = useEffectEvent(
     (nextStream: MediaStream | null) => {
@@ -438,6 +440,7 @@ export function useLocalSource(
     setStream(null);
     setInfo(null);
     setTitle(file.name.replace(/\.[^.]+$/, "") || file.name);
+    setFile(file);
     setCheck({ status: "checking" });
 
     scheduleLoad(
@@ -472,6 +475,7 @@ export function useLocalSource(
     videoRef,
     videoKey,
     title,
+    file,
     stream,
     info,
     check,

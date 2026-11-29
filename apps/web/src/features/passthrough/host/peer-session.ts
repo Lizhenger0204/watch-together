@@ -6,6 +6,7 @@
  * `status`／`ping`、經 TURN，都改第三層：清掉媒體暫停旗標（RTP 恢復）並送 `config { tier: 'live' }`。
  * T-142 只有第一層與第三層（第二層在 T-144）。
  */
+import { ptLog } from "../protocol/debug";
 import type { HostPeerLink, RtcDataChannel } from "../../transport";
 import {
   localChunkLimit,
@@ -83,7 +84,10 @@ export class HostPeerSession {
     const control = link.control;
     control.onmessage = (event) => this.onMessage(event.data);
     control.onclose = () => this.fallback("ctl-closed");
-    control.onopen = () => this.arm(HOST_TIMEOUTS.hello, "hello");
+    control.onopen = () => {
+      ptLog("host ctl open");
+      this.arm(HOST_TIMEOUTS.hello, "hello");
+    };
     control.onbufferedamountlow = () => this.flush();
     control.bufferedAmountLowThreshold = 16 * 1024;
     if (control.readyState === "open") this.arm(HOST_TIMEOUTS.hello, "hello");
@@ -189,6 +193,7 @@ export class HostPeerSession {
   }
 
   private handle(m: ViewerMessage) {
+    if (m.type !== "status") ptLog("host recv", m.type, this.phase);
     switch (m.type) {
       case "hello":
         if (this.phase !== "hello") return this.fallback("protocol");
@@ -229,6 +234,12 @@ export class HostPeerSession {
         }
         if (m.state === "stuck")
           this.send({ type: "reposition", config: m.config });
+        // 定位期限不計房主暫停與「點擊開始觀看」的時間（附錄 C §3）：這段期間每則 status 重新起算。
+        if (
+          !this.aligned &&
+          (m.state === "awaitingClick" || !this.env.state()?.playing)
+        )
+          this.arm(HOST_TIMEOUTS.position, "position");
         this.announce(m.presentedTime);
         return;
       case "quota":
@@ -304,6 +315,7 @@ export class HostPeerSession {
         : {}),
       bitrate: model.bitrate,
       frame: model.video.frameSeconds,
+      lastFrame: model.video.lastFrameSeconds,
       segments: model.plan.rows.length,
     });
     const rows = model.plan.rows;
@@ -485,6 +497,7 @@ export class HostPeerSession {
   /** 改第三層：RTP 恢復、通知收看端用 srcObject（附錄 F §2、B §7）。 */
   fallback(reason: string) {
     if (this.phase === "live" || this.phase === "closed") return;
+    ptLog("host fallback", reason, this.phase);
     this.phase = "live";
     this.disarm();
     this.env.clearTimeout(this.silenceTimer);

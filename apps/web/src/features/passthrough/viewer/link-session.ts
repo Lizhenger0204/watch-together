@@ -5,6 +5,7 @@
  * 開 epoch（先送 `ready`）→ `position` → 依規劃要片段 → 驗證、依序附加 → 同步播放。
  * `config { tier: 'live' }`、`pt-ctl` 關閉、或 5 秒沒有 `state`／`pong` 時改回 `srcObject`（第三層）。
  */
+import { ptLog } from "../protocol/debug";
 import type { RtcDataChannel, ViewerPeerLink } from "../../transport";
 import { ClockSync } from "../sync/clock";
 import {
@@ -96,6 +97,7 @@ export class ViewerLinkSession {
   }
 
   private onChannel(channel: RtcDataChannel) {
+    ptLog("viewer channel", channel.label, channel.readyState);
     if (channel.label === "pt-ctl") {
       this.control = channel;
       channel.onmessage = (event) => this.onControl(event.data);
@@ -153,6 +155,8 @@ export class ViewerLinkSession {
   }
 
   private handle(m: HostMessage) {
+    if (m.type !== "state" && m.type !== "pong" && m.type !== "seg")
+      ptLog("viewer recv", m.type);
     switch (m.type) {
       case "probe": {
         const video = isTypeSupported(m.video);
@@ -425,6 +429,7 @@ export class ViewerLinkSession {
       endReached: receiver?.reachedEnd ?? false,
       end,
       frame: config.frame ?? 1 / 30,
+      lastFrame: config.lastFrame ?? end - (config.frame ?? 1 / 30),
       epochKey: `${config.config}:${this.epoch}`,
     });
     if (receiver) {
@@ -436,10 +441,10 @@ export class ViewerLinkSession {
         ? Math.min(E, result.display + 3)
         : Math.max(entryTime, E);
       const bitrate = config.bitrate ?? 8_000_000;
-      const urgentFrom = started ? E : entryTime;
-      const urgentTo = started
-        ? E + 0.5
-        : Math.max(receiver.until, entryTime + 0.5);
+      // 狀態機等待的範圍（waitData／跳轉落點）；定位中（尚未對齊）是 [entry, until)。
+      const urgent = started
+        ? (result.waitRange ?? { from: E, to: E + 0.5 })
+        : { from: entryTime, to: Math.max(receiver.until, entryTime + 0.5) };
       receiver.plan({
         aheadBytes: Math.round(sink.aheadSeconds(E) * (bitrate / 8)),
         lead: {
@@ -447,7 +452,7 @@ export class ViewerLinkSession {
           seconds: leadSeconds(this.leadBytes, bitrate),
           bytes: this.leadBytes,
         },
-        urgent: { from: urgentFrom, to: urgentTo },
+        urgent,
       });
       if (started)
         void sink.trim(Math.min(this.env.video()?.currentTime ?? 0, E) - 10);
@@ -511,7 +516,7 @@ export class ViewerLinkSession {
 
   /** 第三層：交回 `srcObject`（播放器負責），等房主恢復的 RTP。 */
   private goLive(reason: string) {
-    void reason;
+    ptLog("viewer live", reason);
     if (this.tier === "live") return;
     this.teardownMedia();
     this.setTier("live");

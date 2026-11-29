@@ -26,6 +26,7 @@ const idle = {
   pendingQuality: null,
   encoderLagging: false,
   safariMode: false,
+  passthrough: false,
 };
 
 describe("開播途中按停止（假傳輸）", () => {

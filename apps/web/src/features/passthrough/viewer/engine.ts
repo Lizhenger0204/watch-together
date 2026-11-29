@@ -4,6 +4,7 @@
  * 房間層在建立 P2P 收看傳輸時交 `hook`（收看端一律接；房主沒開原片直送時不會送 `probe`，
  * 收看端維持第三層）。`tier === 'passthrough'` 時播放器不設 `srcObject`，交給 MSE。
  */
+import { ptLog } from "../protocol/debug";
 import type { ViewerPassthroughHook, ViewerPeerLink } from "../../transport";
 import { ViewerLinkSession, type ViewerTier } from "./link-session";
 
@@ -33,6 +34,7 @@ export class PassthroughViewer {
   }
 
   private addLink(link: ViewerPeerLink) {
+    ptLog("viewer link");
     this.session?.destroy();
     this.setTier("pending");
     const session = new ViewerLinkSession(link, {

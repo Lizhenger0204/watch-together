@@ -139,6 +139,8 @@ export const configSchema = z.object({
   bitrate: uint.optional(),
   /** 影像一格的長度（秒）。 */
   frame: time.optional(),
+  /** 最後一個有效影格的呈現時間（秒，輸出時間軸）。 */
+  lastFrame: time.optional(),
   segments: uint.optional(),
 });
 export const segtableSchema = z.object({
