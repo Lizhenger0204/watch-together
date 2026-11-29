@@ -82,3 +82,49 @@ it("cancels queued trim, reset and end-of-stream work when the media source deta
     vi.unstubAllGlobals();
   }
 });
+
+it("waits to end the stream until all tracks are idle at the same time", async () => {
+  const video = Object.assign(new EventTarget(), { updating: false });
+  const audio = Object.assign(new EventTarget(), { updating: true });
+  const tracks = [video, audio];
+  const endOfStream = vi.fn(() => {
+    if (video.updating || audio.updating)
+      throw new DOMException("a track is updating", "InvalidStateError");
+  });
+  const media = Object.assign(new EventTarget(), {
+    readyState: "open",
+    addSourceBuffer: () => tracks.shift(),
+    endOfStream,
+  });
+  vi.stubGlobal(
+    "MediaSource",
+    class {
+      constructor() {
+        return media;
+      }
+    },
+  );
+  vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:fixture");
+  try {
+    const sink = new MseSink({
+      video: "video/mp4",
+      audio: "audio/mp4",
+      offset: 0,
+    });
+    media.dispatchEvent(new Event("sourceopen"));
+    const attempt = sink.endOfStream();
+    await Promise.resolve();
+    video.updating = true;
+    audio.updating = false;
+    audio.dispatchEvent(new Event("updateend"));
+    await attempt;
+    expect(endOfStream).not.toHaveBeenCalled();
+    video.updating = false;
+    video.dispatchEvent(new Event("updateend"));
+    await sink.endOfStream();
+    expect(endOfStream).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});

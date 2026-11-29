@@ -309,10 +309,20 @@ export class MseSink {
     const generation = this.generation;
     for (const lane of this.lanes.values())
       await this.waitIdle(lane, generation);
-    if (this.active(generation) && this.mediaSource.readyState === "open") {
-      this.ended = true;
-      this.mediaSource.endOfStream();
-    }
+    if (
+      !this.active(generation) ||
+      this.mediaSource.readyState !== "open" ||
+      !this.appendIdle
+    )
+      return;
+    this.mediaSource.endOfStream();
+    this.ended = true;
+  }
+
+  get appendIdle(): boolean {
+    return [...this.lanes.values()].every(
+      (lane) => !lane.buffer.updating && !lane.busy && lane.queue.length === 0,
+    );
   }
 
   destroy() {
