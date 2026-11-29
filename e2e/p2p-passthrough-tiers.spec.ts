@@ -1,4 +1,5 @@
 import { expect, type Page } from "@playwright/test";
+import { submitJoin } from "./join-room";
 import { observePeers } from "./p2p-media";
 import {
   enablePtDebug,
@@ -68,7 +69,10 @@ test("收看端解不了原片的影像時改即時轉播，房主成員列表�
     .filter({ has: refuse.getByLabel("邀請碼") });
   await join.getByLabel("邀請碼").fill(invite);
   await join.getByLabel("你的暱稱").fill("朋友乙");
-  await join.getByRole("button", { name: "加入", exact: true }).click();
+  await submitJoin(
+    refuse,
+    join.getByRole("button", { name: "加入", exact: true }),
+  );
   await refuse.getByRole("button", { name: /點擊開始觀看/ }).click();
   const video = refuse.locator("video");
   await expect
