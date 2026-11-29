@@ -197,14 +197,13 @@ export class SlotEncoder {
     for (let slot = this.nextSlot; slot <= index; slot++) {
       const from = this.timeOf(rows[slot]![0]);
       const to = this.timeOf(rows[slot]![1]);
-      const last = slot === rows.length - 1;
-      // 餵到下一個時段的結尾，確保這個時段的畫面都已輸出（B 幀重排）；最後一段直接 flush。
+      // 餵到下一段的結尾。原片樣本已餵完就 flush，讓硬體解碼器吐出尾端的 B 幀。
       const next = slices[slot + 1];
-      await this.feedUntil(
-        next ? next.first + next.count : this.model.video.samples.length,
-      );
-      if (last || !next) await this.decoder!.flush();
-      else await this.waitDecodedPast(to);
+      const sampleCount = this.model.video.samples.length;
+      const alreadyFlushed = this.fed === sampleCount;
+      await this.feedUntil(next ? next.first + next.count : sampleCount);
+      if (this.fed < sampleCount) await this.waitDecodedPast(to);
+      else if (!alreadyFlushed) await this.decoder!.flush();
       this.pendingKey = true;
       for (;;) {
         const frame = this.decoded[0];

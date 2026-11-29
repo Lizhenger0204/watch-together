@@ -6,7 +6,11 @@ import { submitJoin } from "./join-room";
 const fixturePath = (name: string) =>
   fileURLToPath(new URL(`./fixtures/${name}.mp4`, import.meta.url));
 
-export async function hostRoom(host: Page, name = "h264-gop2-30s-aac") {
+export async function hostRoom(
+  host: Page,
+  name = "h264-gop2-30s-aac",
+  beforePlay?: () => Promise<void>,
+) {
   await host.goto("/");
   await host.getByLabel("你的暱稱").first().fill("房主");
   await host.getByRole("button", { name: "建立房間", exact: true }).click();
@@ -18,6 +22,7 @@ export async function hostRoom(host: Page, name = "h264-gop2-30s-aac") {
     timeout: 20_000,
   });
   await expect(host.getByText("正在分析片源…")).toBeHidden();
+  await beforePlay?.();
   // 30 秒的素材：循環播放，避免在斷言前播完（播完重播時收看端照跳轉處理）。
   await host.locator("video").evaluate((video: HTMLVideoElement) => {
     video.loop = true;

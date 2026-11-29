@@ -342,19 +342,20 @@ export class HostSession extends HostSessionFlows {
     this.titles.invalidate();
     this.titles.server = message.stream.title;
     this.viewers = onlineViewers(message.members);
+    this.applyEncoding();
     this.reconcile();
     this.publish();
   }
 
   /** 解析後的編碼目標有變（畫質檔位或原片位元率）才對現有傳輸 setQuality。 */
   private applyEncoding() {
+    const target = this.encodingTarget();
+    this.passthrough.setRoomTarget(target);
     const transport = this.transport;
     if (!transport) return;
-    const target = this.encodingTarget();
     if (this.appliedTarget && sameEncodingTarget(target, this.appliedTarget))
       return;
     this.appliedTarget = target;
-    this.passthrough.setRoomTarget(target);
     this.encoderHealth.reset();
     transport.setQuality(target).catch((error: unknown) => {
       this.showError(error);

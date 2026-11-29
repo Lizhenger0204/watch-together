@@ -86,6 +86,7 @@ test("4K 片源轉成 1080P：試轉倍速、MSE 播放高度 1080、時段都�
         vb.buffered.end(i),
       ]),
       currentTime: video.currentTime,
+      expectedEnd: model.plan.rows[n - 1]![1],
       frames: video.getVideoPlaybackQuality().totalVideoFrames,
       mime: store.mime,
     };
@@ -96,6 +97,7 @@ test("4K 片源轉成 1080P：試轉倍速、MSE 播放高度 1080、時段都�
   expect(result.speed).toBeGreaterThan(1.2);
   expect(result.currentTime).toBeGreaterThan(0.5);
   expect(result.buffered).toHaveLength(1);
+  expect(result.buffered?.[0]?.[1]).toBeCloseTo(result.expectedEnd!, 2);
 });
 
 async function viewerHeight(viewer: Page) {
@@ -113,7 +115,14 @@ test("P2P：4K 片源、房間畫質 1080P → 收看端走第二層轉碼（vid
   const [host, viewer] = await Promise.all([newRoomPage(), newRoomPage()]);
   await Promise.all([host, viewer].map(observePeers));
   await enablePtDebug({ host, viewer });
-  const invite = await hostRoom(host, "h264-2160p-aac");
+  const trial = host.waitForEvent("console", {
+    predicate: (message) => message.text().startsWith("[pt] transcode trial "),
+  });
+  const invite = await hostRoom(host, "h264-2160p-aac", async () => {
+    // 選片即開始試轉。先等試轉完成，避免同時播放 4K 預覽影響驗收機的編解碼速度。
+    const speed = Number((await trial).text().split(" ").at(-1));
+    expect(speed).toBeGreaterThanOrEqual(1.2);
+  });
   await joinAndWatch(viewer, invite, "朋友甲");
   await expect
     .poll(() => viewerHeight(viewer), { timeout: 20_000 })

@@ -74,6 +74,7 @@ export class ViewerLinkSession {
   /** ManagedMediaSource `endstreaming` 後停止要資料（附錄 F §2）。 */
   private streamingOff = false;
   private lastEpochAt = 0;
+  private epochSeekId: number | null = null;
   private lastDriftMs: number | null = null;
   private lastDiag = "";
   private wait = new WaitDriver(
@@ -181,6 +182,7 @@ export class ViewerLinkSession {
       case "state":
         if (m.config !== this.config?.config) return;
         this.state = m;
+        this.epochSeekId ??= m.seekId;
         this.heard();
         return;
       case "pong":
@@ -287,6 +289,7 @@ export class ViewerLinkSession {
     this.receiver = null;
     this.epoch++;
     this.lastEpochAt = now();
+    this.epochSeekId = this.state?.seekId ?? null;
     const epoch = this.epoch;
     this.readyTries = 0;
     const sink = this.sink;
@@ -477,7 +480,10 @@ export class ViewerLinkSession {
         (receiver &&
           !this.wait.waitingForMe() &&
           now() - this.lastEpochAt >= 1000 &&
-          outsideEpoch(this.rows, receiver, sink, result.waitRange)))
+          outsideEpoch(this.rows, receiver, sink, {
+            ...result,
+            seekChanged: (this.state?.seekId ?? null) !== this.epochSeekId,
+          })))
     ) {
       void this.newEpoch();
       return;
