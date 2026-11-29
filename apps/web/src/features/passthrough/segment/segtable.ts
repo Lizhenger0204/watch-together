@@ -48,14 +48,46 @@ function sliceBytes(
   return mediaSegmentBytes(count, payload);
 }
 
+type VideoInput = {
+  samples: readonly TimedSample[];
+  timescale: number;
+  entries: readonly number[];
+};
+type AudioInput = { samples: readonly TimedSample[]; timescale: number } | null;
+
+/**
+ * 影像片段 ≤ 2 秒指的是片段表的呈現時段 `[b_i, b_{i+1})`（附錄 F §3）。依解碼時長切段時，
+ * B 幀重排可能讓時段略超過 2 秒，所以超過時把切段門檻縮小一格再切，直到每一列都 ≤ 2 秒。
+ */
 export function planSegments(
-  video: {
-    samples: readonly TimedSample[];
-    timescale: number;
-    entries: readonly number[];
-  },
-  audio: { samples: readonly TimedSample[]; timescale: number } | null,
+  video: VideoInput,
+  audio: AudioInput,
   maxBytes = MAX_SEGMENT_BYTES,
+): SegmentPlanResult {
+  const full = MAX_VIDEO_SEGMENT_SECONDS * video.timescale;
+  let maxFrame = 1;
+  let videoEnd = -Infinity;
+  for (const s of video.samples) {
+    if (s.duration > maxFrame) maxFrame = s.duration;
+    videoEnd = Math.max(videoEnd, (s.pts + s.duration) / video.timescale);
+  }
+  for (let limit = full; limit > 0; limit -= maxFrame) {
+    const result = planWithLimit(video, audio, maxBytes, limit);
+    if (!result.ok) return result;
+    let longest = 0;
+    // 最後一列可能被較長的音軌延長；2 秒上限只看影像。
+    for (const [a, b] of result.plan.rows)
+      longest = Math.max(longest, Math.min(b, videoEnd) - a);
+    if (longest <= MAX_VIDEO_SEGMENT_SECONDS + 1e-9) return result;
+  }
+  return { ok: false, reason: "segment-too-long" };
+}
+
+function planWithLimit(
+  video: VideoInput,
+  audio: AudioInput,
+  maxBytes: number,
+  cutTicks: number,
 ): SegmentPlanResult {
   const entrySet = new Set(video.entries);
   const start = video.entries[0];
@@ -77,7 +109,7 @@ export function planSegments(
     const cut =
       count > 0 &&
       (entrySet.has(i) ||
-        duration + s.duration > limitTicks ||
+        duration + s.duration > cutTicks ||
         mediaSegmentBytes(count + 1, payload + s.size) > maxBytes);
     if (cut) {
       slices.push({ first, count, bytes: mediaSegmentBytes(count, payload) });

@@ -107,6 +107,66 @@ describe("planSegments", () => {
   });
 });
 
+describe("2-second presentation limit with B-frames", () => {
+  it("keeps every row ≤ 2 s even when reordering stretches the presentation span (real file)", async () => {
+    for (const name of [
+      "h264-silent.mp4",
+      "h264-aac.mp4",
+      "passthrough/h264-vfr-bframes-aac.mp4",
+    ]) {
+      const bytes = new Uint8Array(
+        readFileSync(resolve(process.cwd(), "e2e/fixtures", name)),
+      );
+      const tracks = parseMoov(
+        await readMoov(async (s, e) => bytes.subarray(s, e), bytes.byteLength),
+      );
+      const v = tracks.find((t) => t.handler === "vide")!;
+      const read = async (i: number) =>
+        bytes.slice(
+          v.samples[i]!.offset,
+          v.samples[i]!.offset + v.samples[i]!.size,
+        );
+      const analyzed = await analyzeMp4(
+        {
+          codec: "avc",
+          lengthSize: nalLengthSize("avc", v.entry.config!.data),
+          timescale: v.timescale,
+          samples: v.samples,
+          sampleData: read,
+          edits: v.edits,
+          movieTimescale: v.movieTimescale,
+        },
+        null,
+        v.movieTimescale,
+      );
+      if (!analyzed.ok) throw new Error(analyzed.reason);
+      const plan = planSegments(analyzed.timeline.video, null);
+      if (!plan.ok) throw new Error(plan.reason);
+      for (const [a, b] of plan.plan.rows)
+        expect(b - a).toBeLessThanOrEqual(2 + 1e-9);
+    }
+  });
+
+  it("synthetic: 50 ms frames with a B-frame reorder across the cut", () => {
+    // 解碼順序：I(0) P(100) B(50) P(200) B(150) ...，每格 50 ms，entries 只有第一格。
+    const samples: TimedSample[] = [];
+    for (let i = 0; i < 120; i++) {
+      const pts = i === 0 ? 0 : i % 2 === 1 ? (i + 1) * 50 : (i - 1) * 50;
+      samples.push({
+        dts: i * 50 - 50,
+        pts,
+        duration: 50,
+        size: 10,
+        key: i === 0,
+      });
+    }
+    const plan = planSegments({ samples, timescale: 1000, entries: [0] }, null);
+    if (!plan.ok) throw new Error(plan.reason);
+    for (const [a, b] of plan.plan.rows)
+      expect(b - a).toBeLessThanOrEqual(2 + 1e-9);
+  });
+});
+
 describe("packageSlice on a real file", () => {
   it("packages each segment deterministically with matching size and piece hashes", async () => {
     const bytes = new Uint8Array(

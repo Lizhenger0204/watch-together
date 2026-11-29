@@ -427,7 +427,15 @@ describe("analyzeMp4 offset range", () => {
       null,
       1000,
     );
-    expect(lowest.ok || lowest.reason !== "cts-offset-range").toBe(true);
+    // 封裝後 trun 讀回 −2^31。
+    expect(lowest).toMatchObject({ ok: true });
+    if (lowest.ok) {
+      const { mediaSegment } = await import("../fmp4/segment");
+      const s0 = lowest.timeline.video.samples[0]!;
+      const seg = mediaSegment(1, [{ ...s0, data: idr }], 0);
+      const view = new DataView(seg.buffer);
+      expect(view.getInt32(68 + 20 + 12)).toBe(-0x80000000);
+    }
     const audio = await analyzeMp4(
       {
         codec: "avc",
