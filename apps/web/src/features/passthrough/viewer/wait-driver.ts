@@ -7,6 +7,7 @@ import { WAIT_READY, WaitReadiness } from "./wait-ready";
 
 export class WaitDriver {
   private readiness = new WaitReadiness();
+  private plannedWait: string | null = null;
   readyWaitId: number | null = null;
 
   constructor(
@@ -43,12 +44,29 @@ export class WaitDriver {
     return !!id && !!this.state()?.waitingFor.includes(id);
   }
 
-  /** 名單上的人的急件範圍 `[E, min(E + 2 秒, end))`；不在名單上為 null。 */
-  urgent(end: number): { from: number; to: number } | null {
+  /** 每輪只因接不上前綴重開一次；新入口之後的段按順序補。 */
+  needsEpoch(
+    receiver: Pick<EpochReceiver, "canAppendBefore"> | null,
+    sink: Pick<MseSink, "covers">,
+  ): boolean {
+    const s = this.state();
+    if (!s || s.waitId === null || !this.waitingForMe()) return false;
+    const key = `${s.config}:${s.seekId}:${s.waitId}`;
+    if (key === this.plannedWait) return false;
+    this.plannedWait = key;
+    return (
+      !!receiver &&
+      !sink.covers(s.mediaTime, s.mediaTime + 0.05) &&
+      !receiver.canAppendBefore(s.mediaTime)
+    );
+  }
+
+  /** 等待者的解碼前綴與房主落點後兩秒都算急件。 */
+  urgent(end: number, next: number): { from: number; to: number } | null {
     const s = this.state();
     if (!s || !this.waitingForMe()) return null;
     return {
-      from: s.mediaTime,
+      from: Math.min(next, s.mediaTime),
       to: Math.min(s.mediaTime + WAIT_READY.buffer, end),
     };
   }

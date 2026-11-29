@@ -120,6 +120,34 @@ export class EpochReceiver {
     return this.pending.size;
   }
 
+  get nextUnappendedTime(): number {
+    return Math.min(
+      ...this.tracks.map(
+        (t) => this.rows[this.nextToAppend[t]]?.[0] ?? Infinity,
+      ),
+    );
+  }
+
+  /** 等待開始時，各軌到房主位置之前的前綴都已有資料或請求。 */
+  canAppendBefore(expected: number): boolean {
+    if (expected < (this.rows[this.entry]?.[0] ?? Infinity)) return false;
+    return this.tracks.every((track) => {
+      for (
+        let i = this.nextToAppend[track];
+        i < this.rows.length && this.rows[i]![0] < expected;
+        i++
+      ) {
+        const segment = this.segs.get(i);
+        if (
+          !segment ||
+          (segment.has(track) && this.holding(track, i) === "none")
+        )
+          return false;
+      }
+      return true;
+    });
+  }
+
   plan(input: {
     aheadBytes: number;
     lead: { from: number; seconds: number; bytes: number };

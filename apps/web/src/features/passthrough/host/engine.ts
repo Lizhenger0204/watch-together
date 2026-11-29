@@ -14,6 +14,7 @@ import { HostStateTracker, type HostStateEnv } from "./host-state";
 import { HostPeerSession, type PeerSource } from "./peer-session";
 import { SegmentStore } from "./segment-store";
 import { openSource } from "./source-model";
+import { belowSource, type RoomTarget } from "./source-quality";
 
 export type MemberTier = "pending" | "passthrough" | "live";
 
@@ -72,6 +73,7 @@ export class PassthroughHost {
   private selfAction = 0;
   /** 第三層的現行 P2P maxBitrate（房間畫質解析後）。 */
   private liveBitrate = 8_000_000;
+  private roomTarget: RoomTarget | null = null;
   private rebalancing = false;
   private listeners = new Set<() => void>();
 
@@ -134,8 +136,17 @@ export class PassthroughHost {
   }
 
   private applySource() {
-    for (const session of this.sessions.values())
-      session.setSource(this.source);
+    const preferred = this.preferred();
+    for (const session of this.sessions.values()) session.setSource(preferred);
+  }
+
+  private preferred(): PeerSource | null {
+    const source = this.source;
+    return source &&
+      this.roomTarget &&
+      belowSource(source.model, this.roomTarget)
+      ? null
+      : source;
   }
 
   private state(): StateMessage | null {
@@ -166,9 +177,11 @@ export class PassthroughHost {
   }
 
   /** 房間畫質改變時（第三層預留用）。 */
-  setLiveBitrate(bps: number) {
-    if (!(bps > 0) || bps === this.liveBitrate) return;
-    this.liveBitrate = bps;
+  setRoomTarget(target: RoomTarget) {
+    const before = this.preferred();
+    this.roomTarget = target;
+    this.liveBitrate = target.maxBitrate;
+    if (!this.view.analyzing && this.preferred() !== before) this.applySource();
     this.rebalance();
   }
 
@@ -243,7 +256,7 @@ export class PassthroughHost {
     });
     this.sessions.set(link, session);
     this.setTier(link.memberId, "pending");
-    session.setSource(this.source);
+    if (!this.view.analyzing) session.setSource(this.preferred());
     link.closed.addEventListener(
       "abort",
       () => {

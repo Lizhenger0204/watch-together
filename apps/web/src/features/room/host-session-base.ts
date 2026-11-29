@@ -190,7 +190,7 @@ export abstract class HostSessionBase {
       roomId: this.options.roomId,
       token: this.options.token,
     });
-    this.passthrough.setLiveBitrate(this.appliedTarget.maxBitrate);
+    this.passthrough.setRoomTarget(this.appliedTarget);
     transport.onStats((stats) => {
       if (current()) this.handleStats(stats);
     });

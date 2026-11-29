@@ -25,6 +25,7 @@ import {
 } from "../protocol/messages";
 import { entryAfter, entryAtOrBefore } from "../segment/segtable";
 import { estimateEntry } from "../sync/entry-select";
+import { ROOM_WAIT } from "../sync/room-wait";
 import { DataSender, type SenderClock } from "./sender";
 import type { SegmentStore } from "./segment-store";
 import type { SourceModel } from "./source-model";
@@ -76,7 +77,7 @@ const SEG_PAGE = 300;
 
 export class HostPeerSession {
   private phase: Phase = "hello";
-  private source: PeerSource | null = null;
+  private source: PeerSource | null | undefined;
   private chunk = 0;
   private timer: unknown = null;
   private silenceTimer: unknown = null;
@@ -220,7 +221,8 @@ export class HostPeerSession {
           m.chunk,
         );
         if (this.chunk <= 64) return this.fallback("chunk");
-        if (!this.source) {
+        if (this.source === null) return this.fallback("no-source");
+        if (this.source === undefined) {
           this.disarm();
           this.phase = "probe";
           return;
@@ -397,6 +399,7 @@ export class HostPeerSession {
       return this.send(this.position);
     this.env.onNewEpoch?.(this, epoch);
     const state = this.env.state();
+    const waitExempt = state?.waitingFor.includes(this.link.memberId) ?? false;
     const rows = source.model.plan.rows;
     const t = state
       ? state.mediaTime +
@@ -410,19 +413,22 @@ export class HostPeerSession {
     const budgeted = this.rate(true);
     if (budgeted === null) return this.fallback("budget");
     const r = budgeted;
+    const end = source.model.timeline.interval.end;
     const estimate = estimateEntry({
       t,
       rho,
       b: source.model.bitrate,
       r,
-      end: source.model.timeline.interval.end,
+      end,
       kp: rows[kpIndex]![0],
       kn: knIndex === null ? null : rows[knIndex]![0],
+      waitExempt,
     });
     if (estimate.entry === null) return this.fallback("entry");
     const entry = estimate.entry === rows[kpIndex]![0] ? kpIndex : knIndex!;
-    const X = Math.min(1, Math.max(0, source.model.timeline.interval.end - t));
-    const until = t + rho * estimate.seconds + X;
+    const until = waitExempt
+      ? Math.min(t + ROOM_WAIT.bufferSeconds, end)
+      : t + rho * estimate.seconds + Math.min(1, Math.max(0, end - t));
     this.epoch = epoch;
     this.aligned = false;
     if (!this.data || this.data.readyState === "closed") {

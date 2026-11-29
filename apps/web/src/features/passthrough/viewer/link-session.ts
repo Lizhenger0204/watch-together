@@ -483,10 +483,12 @@ export class ViewerLinkSession {
       entryTime,
     });
     if (
-      receiver &&
       !this.streamingOff &&
-      now() - this.lastEpochAt >= 1000 &&
-      outsideEpoch(this.rows, receiver, sink, result.waitRange)
+      (this.wait.needsEpoch(receiver, sink) ||
+        (receiver &&
+          !this.wait.waitingForMe() &&
+          now() - this.lastEpochAt >= 1000 &&
+          outsideEpoch(this.rows, receiver, sink, result.waitRange)))
     ) {
       void this.newEpoch();
       return;
@@ -501,9 +503,8 @@ export class ViewerLinkSession {
         : Math.max(entryTime, E);
       const bitrate = config.bitrate ?? 8_000_000;
       // 狀態機等待的範圍（waitData／跳轉落點）；定位中（尚未對齊）是 [entry, until)。
-      // 全房等待名單上的人：急件範圍 [E, min(E + 2 秒, end))（附錄 I §4）。
       const urgent =
-        this.wait.urgent(config.end ?? Infinity) ??
+        this.wait.urgent(end, receiver.nextUnappendedTime) ??
         (started
           ? (result.waitRange ?? { from: E, to: E + 0.5 })
           : { from: entryTime, to: Math.max(receiver.until, entryTime + 0.5) });

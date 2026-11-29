@@ -8,9 +8,11 @@
  *   `readyState ≥ HAVE_CURRENT_DATA` 且 |currentTime − E| < 100 ms」視為已呈現（只用於 readyWaitId）。
  * - 每一軌都已附加 `[E, min(E + 2 秒, end))`，或照附錄 F §2 已到片尾。
  */
+import { ROOM_WAIT } from "../sync/room-wait";
+
 export const WAIT_READY = {
   tolerance: 0.1,
-  buffer: 2,
+  buffer: ROOM_WAIT.bufferSeconds,
   seekedFallbackMs: 1000,
 } as const;
 

@@ -23,6 +23,11 @@ it("waits for all tail segments and idle append queues even when buffered ranges
     () => "viewer",
     () => now,
   );
+  const gap = { canAppendBefore: () => false };
+  const empty = { covers: () => false };
+  expect(wait.needsEpoch(gap, empty)).toBe(true);
+  expect(wait.needsEpoch(gap, empty)).toBe(false);
+  expect(wait.urgent(100, 90)).toEqual({ from: 90, to: 100 });
   const sync: Pick<SyncDriver, "onFrame" | "onSeeked" | "seekTo"> = {
     onFrame: null,
     onSeeked: null,

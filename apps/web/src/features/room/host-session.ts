@@ -354,7 +354,7 @@ export class HostSession extends HostSessionFlows {
     if (this.appliedTarget && sameEncodingTarget(target, this.appliedTarget))
       return;
     this.appliedTarget = target;
-    this.passthrough.setLiveBitrate(target.maxBitrate);
+    this.passthrough.setRoomTarget(target);
     this.encoderHealth.reset();
     transport.setQuality(target).catch((error: unknown) => {
       this.showError(error);

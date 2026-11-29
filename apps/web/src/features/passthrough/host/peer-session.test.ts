@@ -19,12 +19,14 @@ import {
 } from "./peer-session";
 import { SegmentStore } from "./segment-store";
 import { openSource } from "./source-model";
+import { PassthroughHost } from "./engine";
 
-async function source(): Promise<PeerSource> {
-  const blob = new Blob([
-    readFileSync(resolve(process.cwd(), "e2e/fixtures/h264-aac.mp4")),
-  ]);
-  const opened = await openSource(blob);
+function fixture(name: string): Blob {
+  return new Blob([readFileSync(resolve(process.cwd(), "e2e/fixtures", name))]);
+}
+
+async function source(name = "h264-aac.mp4"): Promise<PeerSource> {
+  const opened = await openSource(fixture(name));
   if (!opened.ok) throw new Error(opened.reason);
   return {
     config: 1,
@@ -33,7 +35,10 @@ async function source(): Promise<PeerSource> {
   };
 }
 
-function harness(path: "direct" | "relay" | "unknown" = "direct") {
+function harness(
+  path: "direct" | "relay" | "unknown" = "direct",
+  rate?: number,
+) {
   const hostCtl = new FakeRtcDataChannel("pt-ctl");
   const viewerCtl = new FakeRtcDataChannel("pt-ctl");
   const received: HostMessage[] = [];
@@ -91,6 +96,7 @@ function harness(path: "direct" | "relay" | "unknown" = "direct") {
     clearTimeout: (id) => clearTimeout(id as ReturnType<typeof setTimeout>),
     hostClock: () => 0,
     state: () => state,
+    budget: rate === undefined ? undefined : () => rate,
     onTier: (_id, tier, reason) =>
       tiers.push(reason ? `${tier}:${reason}` : tier),
   });
@@ -110,6 +116,7 @@ function harness(path: "direct" | "relay" | "unknown" = "direct") {
     setPath,
     viewerCtl,
     link,
+    state,
   };
 }
 
@@ -177,6 +184,39 @@ describe("HostPeerSession (appendix B §4, F §2, H)", () => {
       original,
     ]);
     expect(h.paused).toEqual([true]);
+  });
+
+  it("uses RTP when the requested room resolution is below the source", async () => {
+    const host = new PassthroughHost();
+    try {
+      host.setRoomTarget({ targetHeight: 1080, maxBitrate: 25_000_000 });
+      await host.setFile(fixture("h264-2160p-aac.mp4"));
+      const h = harness();
+      host.hook.onPeerLink(h.link);
+      h.send(hello);
+      expect(h.received.at(-1)).toMatchObject({ type: "config", tier: "live" });
+      expect(h.paused).not.toContain(true);
+    } finally {
+      host.destroy();
+    }
+  });
+
+  it("keeps a listed viewer on its wait deadline and requests two seconds after reposition", async () => {
+    const h = harness("direct", 1);
+    h.state.playing = false;
+    h.state.mediaTime = 8.25;
+    h.state.waitId = 3;
+    h.state.waitingFor = [h.link.memberId];
+    h.session.setSource(await source("h264-gop2-30s-aac.mp4"));
+    h.send(hello);
+    h.send({ type: "probeResult", config: 1, video: true, audio: true });
+    await until(h.received, "segtable");
+    h.send({ type: "ready", config: 1, epoch: 2 });
+    expect(h.received.find((m) => m.type === "position")).toMatchObject({
+      epoch: 2,
+      until: 10.25,
+    });
+    expect(h.tiers).toEqual(["passthrough"]);
   });
 
   it("serves a request with 20-byte framed pieces on pt-data", async () => {

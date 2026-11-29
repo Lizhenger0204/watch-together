@@ -9,6 +9,7 @@
 export const ROOM_WAIT = {
   lagMs: 5_000,
   consecutive: 2,
+  bufferSeconds: 2,
   perMemberMs: 15_000,
   repeatWindowMs: 5 * 60_000,
   repeatLimit: 3,
