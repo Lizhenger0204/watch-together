@@ -358,8 +358,23 @@ export function onMessage(
       if (isHost) return forbidden();
       const host = hostOf(state);
       if (!host || !online.has(host.memberId)) return { state, effects: [] };
-      const { state: memberState, bitrateKbps, rttMs, packetLoss } = message;
-      const status = { state: memberState, bitrateKbps, rttMs, packetLoss };
+      const {
+        state: memberState,
+        bitrateKbps,
+        rttMs,
+        packetLoss,
+        tier,
+        driftMs,
+      } = message;
+      // 逐欄重組（只轉 MemberStatus 的欄位）；tier／driftMs 是 ADR 0007 的選填欄位。
+      const status = {
+        state: memberState,
+        bitrateKbps,
+        rttMs,
+        packetLoss,
+        tier,
+        driftMs,
+      };
       return {
         state,
         effects: [

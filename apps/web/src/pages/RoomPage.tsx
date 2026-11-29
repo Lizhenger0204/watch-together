@@ -94,6 +94,7 @@ function HostView({
     source,
     session.passthrough,
     phase === "idle",
+    view.members,
   );
   const busy =
     phase === "starting" || phase === "stopping" || phase === "switching";
@@ -260,6 +261,7 @@ function HostView({
               youId={youId}
               isHost
               memberStatus={view.memberStatus}
+              tierLabels={passthrough.tierLabels}
               onKick={(memberId) => run(actions.kick(memberId))}
             />
             {view.room && (
@@ -270,7 +272,7 @@ function HostView({
                 busy={busy || !online}
                 onModeChange={(mode) => host.setMode(mode)}
                 onLockedChange={(locked) => run(actions.updateRoom({ locked }))}
-                passthrough={passthrough}
+                passthrough={passthrough.switchProps}
               />
             )}
           </div>

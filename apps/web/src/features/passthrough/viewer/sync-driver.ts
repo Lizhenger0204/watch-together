@@ -52,6 +52,11 @@ export class SyncDriver {
   armed = false;
   onBlocked: (() => void) | null = null;
   onWake: (() => void) | null = null;
+  /** 每一張呈現的畫面（全房等待的就緒判定用，附錄 I §4）。 */
+  onFrame: ((mediaTime: number, presentationTime: number) => void) | null =
+    null;
+  /** 任何 `seeked`（全房等待的自發跳轉後備判定用）。 */
+  onSeeked: (() => void) | null = null;
 
   constructor(private readonly video: HTMLVideoElement) {
     const invalidate = () => this.display.invalidate();
@@ -67,6 +72,7 @@ export class SyncDriver {
     }
     const seeked = () => {
       this.machine.seeked(performance.now(), this.seekKey);
+      this.onSeeked?.();
       this.onWake?.();
     };
     video.addEventListener("seeked", seeked);
@@ -75,6 +81,7 @@ export class SyncDriver {
       const loop: VideoFrameRequestCallback = (now, meta) => {
         this.display.onFrame(meta.expectedDisplayTime ?? now, meta.mediaTime);
         this.checkAligned(meta.mediaTime);
+        this.onFrame?.(meta.mediaTime, meta.presentationTime ?? now);
         this.frameHandle = video.requestVideoFrameCallback(loop);
       };
       this.frameHandle = video.requestVideoFrameCallback(loop);
@@ -187,6 +194,11 @@ export class SyncDriver {
         );
         return;
     }
+  }
+
+  /** 全房等待：對 E 自發跳轉一次（附錄 I §4），讓瀏覽器重新呈現一格。 */
+  seekTo(time: number) {
+    this.video.currentTime = time;
   }
 
   destroy() {

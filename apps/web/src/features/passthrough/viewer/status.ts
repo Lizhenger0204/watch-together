@@ -11,6 +11,7 @@ export function buildStatus(input: {
   result: SyncResult;
   armed: boolean;
   seekId: number;
+  readyWaitId: number | null;
 }): Extract<ViewerMessage, { type: "status" }> {
   const { receiver, sink, result } = input;
   const state = !input.armed
@@ -42,8 +43,7 @@ export function buildStatus(input: {
     driftMs: result.driftMs,
     seekId: input.seekId,
     lagMs: result.lagMs,
-    // 全房等待在 T-143 接上；T-142 一律 null。
-    readyWaitId: null,
+    readyWaitId: input.readyWaitId,
     nextIndex: {
       video: receiver.nextToAppend[0],
       ...(sink.tracks.length > 1 ? { audio: receiver.nextToAppend[1] } : {}),

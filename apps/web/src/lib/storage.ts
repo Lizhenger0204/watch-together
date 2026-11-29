@@ -440,6 +440,12 @@ export const savedNickname = {
   set: (nickname: string) => write("local", "nickname", nickname),
 };
 
+/** 房主「原片直送（實驗）」開關的上次選擇；沒存過時預設開啟（ADR 0007 D11 T-143）。 */
+export const passthroughPreference = {
+  get: () => read("local", "passthrough") !== "off",
+  set: (on: boolean) => write("local", "passthrough", on ? "on" : "off"),
+};
+
 /** 測試用：清空分頁記憶體。 */
 export function resetMemoryStorage() {
   lastStoredIdentity.clear();

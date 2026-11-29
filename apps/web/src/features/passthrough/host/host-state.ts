@@ -85,6 +85,15 @@ export class HostStateTracker {
     this.emit(this.state());
   }
 
+  /** 立刻送一則 state（全房等待名單改變時）。 */
+  emitNow() {
+    this.emit(this.state());
+  }
+
+  get element(): HTMLVideoElement {
+    return this.video;
+  }
+
   state(): StateMessage {
     const v = this.video;
     const playing = !v.paused && !v.seeking && v.readyState >= 3 && !v.ended;

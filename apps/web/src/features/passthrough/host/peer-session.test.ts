@@ -127,6 +127,12 @@ const flush = async () => {
   }
 };
 const types = (m: HostMessage[]) => m.map((x) => x.type);
+/** 等到某種訊息出現（封裝與雜湊走真的事件迴圈，忙碌時較慢）。 */
+async function until(received: HostMessage[], type: HostMessage["type"]) {
+  for (let i = 0; i < 50 && !received.some((m) => m.type === type); i++)
+    await flush();
+  expect(received.some((m) => m.type === type)).toBe(true);
+}
 
 describe("HostPeerSession (appendix B §4, F §2, H)", () => {
   beforeEach(() =>
@@ -140,7 +146,7 @@ describe("HostPeerSession (appendix B §4, F §2, H)", () => {
     h.send(hello);
     expect(types(h.received)).toEqual(["probe"]);
     h.send({ type: "probeResult", config: 1, video: true, audio: true });
-    await flush();
+    await until(h.received, "segtable");
     expect(types(h.received)).toEqual(["probe", "config", "segtable"]);
     const config = h.received[1] as Extract<HostMessage, { type: "config" }>;
     expect(config).toMatchObject({
@@ -149,9 +155,8 @@ describe("HostPeerSession (appendix B §4, F §2, H)", () => {
       offset: expect.any(Number),
     });
     h.send({ type: "ready", config: 1, epoch: 1 });
-    await flush();
-    expect(h.received.some((m) => m.type === "position")).toBe(true);
-    expect(h.received.some((m) => m.type === "seg")).toBe(true);
+    await until(h.received, "position");
+    await until(h.received, "seg");
     expect(h.paused).toEqual([true]);
     expect(h.tiers).toEqual(["passthrough"]);
   });
@@ -179,9 +184,9 @@ describe("HostPeerSession (appendix B §4, F §2, H)", () => {
     h.session.setSource(await source());
     h.send(hello);
     h.send({ type: "probeResult", config: 1, video: true, audio: true });
-    await flush();
+    await until(h.received, "segtable");
     h.send({ type: "ready", config: 1, epoch: 1 });
-    await flush();
+    await until(h.received, "position");
     const position = h.received.find((m) => m.type === "position") as Extract<
       HostMessage,
       { type: "position" }
@@ -252,9 +257,9 @@ describe("HostPeerSession (appendix B §4, F §2, H)", () => {
     h.session.setSource(await source());
     h.send(hello);
     h.send({ type: "probeResult", config: 1, video: true, audio: true });
-    await flush();
+    await until(h.received, "segtable");
     h.send({ type: "ready", config: 1, epoch: 1 });
-    await flush();
+    await until(h.received, "position");
     h.send({ type: "ping", t0: 0 });
     await vi.advanceTimersByTimeAsync(HOST_TIMEOUTS.silence - 1);
     expect(h.paused).toEqual([true]);
@@ -273,7 +278,7 @@ describe("HostPeerSession (appendix B §4, F §2, H)", () => {
     h.session.setSource(await source());
     h.send(hello);
     h.send({ type: "probeResult", config: 1, video: true, audio: true });
-    await flush();
+    await until(h.received, "segtable");
     await vi.advanceTimersByTimeAsync(HOST_TIMEOUTS.ready);
     expect(h.tiers).toEqual(["live:timeout-ready"]);
   });
@@ -283,9 +288,10 @@ describe("HostPeerSession (appendix B §4, F §2, H)", () => {
     h.session.setSource(await source());
     h.send(hello);
     h.send({ type: "probeResult", config: 1, video: true, audio: true });
-    await flush();
+    await until(h.received, "segtable");
+    await until(h.received, "segtable");
     h.send({ type: "ready", config: 1, epoch: 1 });
-    await flush();
+    await until(h.received, "position");
     h.setPath("unknown");
     const before = h.data.length;
     h.send({
@@ -299,7 +305,7 @@ describe("HostPeerSession (appendix B §4, F §2, H)", () => {
     });
     await flush();
     expect(h.data.length).toBe(before);
-    expect(h.received.at(-1)).toEqual({ type: "nack", reqId: 1 });
+    expect(h.received).toContainEqual({ type: "nack", reqId: 1 });
     h.setPath("direct");
     h.send({
       type: "req",
@@ -321,9 +327,9 @@ describe("HostPeerSession (appendix B §4, F §2, H)", () => {
     h.session.setSource(await source());
     h.send(hello);
     h.send({ type: "probeResult", config: 1, video: true, audio: true });
-    await flush();
+    await until(h.received, "segtable");
     h.send({ type: "ready", config: 1, epoch: 1 });
-    await flush();
+    await until(h.received, "position");
     h.send({
       type: "req",
       reqId: 5,

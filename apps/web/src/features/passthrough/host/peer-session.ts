@@ -53,6 +53,20 @@ export interface PeerEnv {
   /** 目前的 `state`（給新 epoch 選入口與定位用）。 */
   state(): StateMessage | null;
   onTier(memberId: string, tier: "passthrough" | "live", reason?: string): void;
+  /**
+   * 房間預算（附錄 C §5）：這位收看者此刻的配速（bit/s）；`null` = 放不下原片，改第三層。
+   * 省略時用預設配速（單元測試）。
+   */
+  budget?(session: HostPeerSession, catchingUp: boolean): number | null;
+  /** 這位收看者的層級、能力或對齊狀態改變了，請重新分配（附錄 C §5「加入、離開……時重算」）。 */
+  onChange?(): void;
+  /** 合格的 `status`（全房等待，附錄 I）。 */
+  onStatus?(
+    session: HostPeerSession,
+    status: Extract<ViewerMessage, { type: "status" }>,
+  ): void;
+  /** 這位收看者開了新 epoch（收到 ready 或送出 reposition，附錄 F §2）。 */
+  onNewEpoch?(session: HostPeerSession, epoch: number): void;
 }
 
 type Phase =
@@ -231,11 +245,15 @@ export class HostPeerSession {
         if (m.receivedBytes < m.appendedBytes) return this.fallback("protocol");
         if (m.aligned && !this.aligned) {
           this.aligned = true;
+          this.everAligned = true;
           this.disarm();
-          if (this.sender) this.sender.rateBps = this.rate(false);
+          this.env.onChange?.();
+          this.applyBudget();
         }
         if (m.state === "stuck")
           this.send({ type: "reposition", config: m.config });
+        this.awaitingClick = m.state === "awaitingClick";
+        this.env.onStatus?.(this, m);
         // 定位期限不計房主暫停與「點擊開始觀看」的時間（附錄 C §3）：這段期間每則 status 重新起算。
         if (
           !this.aligned &&
@@ -276,7 +294,11 @@ export class HostPeerSession {
   private checkPath() {
     const path = this.link.path();
     if (path === "relay") return this.fallback("relay");
-    if (path === "direct") return void this.sendConfig();
+    if (path === "direct") {
+      this.capable = true;
+      if (this.rate(true) === null) return this.fallback("budget");
+      return void this.sendConfig();
+    }
     this.arm(HOST_TIMEOUTS.path, "path");
   }
 
@@ -342,9 +364,28 @@ export class HostPeerSession {
 
   // ── 定位與送出 ─────────────────────────────────────────
 
-  private rate(catchingUp: boolean) {
+  /** 預算分配的輸入：能解原片且路徑直連（第一層候選）、還在追趕（尚未對齊）。 */
+  capable = false;
+  /** 這次直播已對齊過一次（附錄 I §2 的參與者條件）。 */
+  everAligned = false;
+  /** 最近一則 status 是「點擊開始觀看」。 */
+  awaitingClick = false;
+  get catchingUp() {
+    return !this.aligned;
+  }
+
+  private rate(catchingUp: boolean): number | null {
+    if (this.env.budget) return this.env.budget(this, catchingUp);
     const b = this.source?.model.bitrate ?? 8_000_000;
     return Math.max(8_000_000, (catchingUp ? 6 : 1.5) * b);
+  }
+
+  /** 房間重新分配後由引擎呼叫：更新配速，放不下就改第三層。 */
+  applyBudget() {
+    if (this.phase !== "serving" && this.phase !== "ready") return;
+    const rate = this.rate(this.catchingUp);
+    if (rate === null) return this.fallback("budget");
+    if (this.sender) this.sender.rateBps = rate;
   }
 
   private onReady(config: number, epoch: number) {
@@ -354,6 +395,7 @@ export class HostPeerSession {
     if (epoch < this.epoch) return;
     if (this.position?.config === config && this.position.epoch === epoch)
       return this.send(this.position);
+    this.env.onNewEpoch?.(this, epoch);
     const state = this.env.state();
     const rows = source.model.plan.rows;
     const t = state
@@ -365,7 +407,9 @@ export class HostPeerSession {
     const rho = state?.playing ? state.rate : 0;
     const kpIndex = entryAtOrBefore(rows, t) ?? 0;
     const knIndex = entryAfter(rows, t);
-    const r = this.rate(true);
+    const budgeted = this.rate(true);
+    if (budgeted === null) return this.fallback("budget");
+    const r = budgeted;
     const estimate = estimateEntry({
       t,
       rho,
@@ -515,6 +559,7 @@ export class HostPeerSession {
       reason,
     });
     this.env.onTier(this.link.memberId, "live", reason);
+    this.env.onChange?.();
     void this.positionedAt;
   }
 }

@@ -197,6 +197,7 @@ export class ViewerSession {
         this.teardown();
         this.awaitingSnapshot = false;
         this.member = message.you.role === "member";
+        this.passthrough.selfId = message.you.memberId;
         this.mode = message.room.mode;
         this.live = message.stream.live;
         this.lastReported = null;
@@ -407,6 +408,9 @@ export class ViewerSession {
       if (this.stats.packetLoss !== undefined)
         status.packetLoss = this.stats.packetLoss;
     }
+    // 原片直送（ADR 0007）：tier、driftMs；第一層的 bitrateKbps 取 pt-data 收到速率。
+    const passthrough = this.passthrough.report();
+    Object.assign(status, passthrough);
     this.lastReported = state;
     this.options.client.send({ type: "member:status", ...status });
   }

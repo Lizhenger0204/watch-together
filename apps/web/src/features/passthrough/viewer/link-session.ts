@@ -37,6 +37,8 @@ import {
 import { EpochReceiver, type SegInfo } from "./receiver";
 import { buildStatus } from "./status";
 import { canResumeStreaming } from "./streaming-position";
+import { outsideEpoch } from "./epoch-rules";
+import { WaitDriver } from "./wait-driver";
 import { SyncDriver, type SyncResult } from "./sync-driver";
 
 export type ViewerTier = "pending" | "passthrough" | "live";
@@ -86,6 +88,14 @@ export class ViewerLinkSession {
   /** ManagedMediaSource `endstreaming` 後停止要資料（附錄 F §2）。 */
   private streamingOff = false;
   private lastEpochAt = 0;
+  private lastDriftMs: number | null = null;
+  private wait = new WaitDriver(
+    () => this.state,
+    () => this.env.selfId(),
+    now,
+  );
+  /** 已結束的 epoch 收到的位元組（換 epoch 時累加）。 */
+  private totalReceived = 0;
   private closed = false;
 
   constructor(
@@ -93,6 +103,7 @@ export class ViewerLinkSession {
     private readonly env: {
       video(): HTMLVideoElement | null;
       armed(): boolean;
+      selfId(): string | null;
       onTier(tier: ViewerTier): void;
       onBlocked(): void;
     },
@@ -252,6 +263,8 @@ export class ViewerLinkSession {
     this.sync.armed = this.env.armed();
     this.sync.onBlocked = () => this.env.onBlocked();
     this.sync.onWake = () => this.loop();
+    this.wait.attach(this.sync, () => this.env.video());
+
     const sink = this.sink;
     sink.attach(video).then(
       () => {
@@ -292,6 +305,7 @@ export class ViewerLinkSession {
     const config = this.config;
     if (!config || !this.sink) return;
     this.receiver?.cancelAll();
+    this.totalReceived += this.receiver?.receivedBytes ?? 0;
     this.receiver = null;
     this.epoch++;
     this.lastEpochAt = now();
@@ -415,27 +429,9 @@ export class ViewerLinkSession {
     return false;
   }
 
-  /**
-   * 附錄 F §2：狀態機要的位置落在本 epoch 已附加與已請求的範圍之外（往回跳到已清掉的位置，
-   * 或往前跳得比下一個待附加段遠 3 秒以上）時開新 epoch，由房主重選入口。每秒最多一次。
-   */
-  private outsideEpoch(receiver: EpochReceiver, result: SyncResult): boolean {
-    const range = result.waitRange;
-    if (!range || !this.sink || now() - this.lastEpochAt < 1000) return false;
-    if (this.sink.covers(range.from, range.from + 0.05)) return false;
-    const rows = this.rows;
-    let index = rows.findIndex(
-      ([start, end]) => start <= range.from && end > range.from,
-    );
-    if (index < 0)
-      index = range.from < (rows[0]?.[0] ?? 0) ? 0 : rows.length - 1;
-    const next = Math.min(
-      ...this.sink.tracks.map((t) => receiver.nextToAppend[t]),
-    );
-    const behind = index < next || index < receiver.entry;
-    const ahead =
-      index > next && (rows[index]?.[0] ?? 0) - (rows[next]?.[0] ?? 0) > 3;
-    return behind || ahead;
+  /** 全房等待中（給播放器顯示）。 */
+  waitNotice(): "self" | "others" | null {
+    return this.tier === "passthrough" ? this.wait.notice() : null;
   }
 
   /** ManagedMediaSource（附錄 F §2）：endstreaming 時停送新請求；startstreaming 時 E 不在緩衝內就開新 epoch。 */
@@ -505,7 +501,12 @@ export class ViewerLinkSession {
       lastFrame: config.lastFrame ?? end - (config.frame ?? 1 / 30),
       epochKey: `${config.config}:${this.epoch}`,
     });
-    if (receiver && !this.streamingOff && this.outsideEpoch(receiver, result)) {
+    if (
+      receiver &&
+      !this.streamingOff &&
+      now() - this.lastEpochAt >= 1000 &&
+      outsideEpoch(this.rows, receiver, sink, result.waitRange)
+    ) {
       void this.newEpoch();
       return;
     }
@@ -519,9 +520,12 @@ export class ViewerLinkSession {
         : Math.max(entryTime, E);
       const bitrate = config.bitrate ?? 8_000_000;
       // 狀態機等待的範圍（waitData／跳轉落點）；定位中（尚未對齊）是 [entry, until)。
-      const urgent = started
-        ? (result.waitRange ?? { from: E, to: E + 0.5 })
-        : { from: entryTime, to: Math.max(receiver.until, entryTime + 0.5) };
+      // 全房等待名單上的人：急件範圍 [E, min(E + 2 秒, end))（附錄 I §4）。
+      const urgent =
+        this.wait.urgent(config.end ?? Infinity) ??
+        (started
+          ? (result.waitRange ?? { from: E, to: E + 0.5 })
+          : { from: entryTime, to: Math.max(receiver.until, entryTime + 0.5) });
       receiver.plan({
         aheadBytes: Math.round(sink.aheadSeconds(E) * (bitrate / 8)),
         lead: {
@@ -534,13 +538,30 @@ export class ViewerLinkSession {
       if (started)
         void sink.trim(Math.min(this.env.video()?.currentTime ?? 0, E) - 10);
     }
+    this.wait.evaluate({
+      config: config.config,
+      receiver,
+      sink,
+      end: config.end ?? Infinity,
+      clockValid: estimate !== null,
+      sync,
+    });
     if (now() - this.lastStatus >= STATUS_MS) {
       this.lastStatus = now();
       this.sendStatus(result);
     }
   }
 
+  /** 給 member:status 用（ADR 0007 附錄 B §9 第 6 點）：最近的偏差與累計收到的位元組。 */
+  stats(): { driftMs: number | null; receivedBytes: number } {
+    return {
+      driftMs: this.lastDriftMs,
+      receivedBytes: this.totalReceived + (this.receiver?.receivedBytes ?? 0),
+    };
+  }
+
   private sendStatus(result: SyncResult) {
+    this.lastDriftMs = result.driftMs;
     if (!this.config || !this.receiver || !this.sink) return;
     this.send(
       buildStatus({
@@ -550,6 +571,7 @@ export class ViewerLinkSession {
         result,
         armed: this.env.armed(),
         seekId: this.state?.seekId ?? 0,
+        readyWaitId: this.wait.readyWaitId,
       }),
     );
   }

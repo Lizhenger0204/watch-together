@@ -1,4 +1,9 @@
-import { useEffect, useSyncExternalStore, type RefObject } from "react";
+import {
+  useEffect,
+  useState,
+  useSyncExternalStore,
+  type RefObject,
+} from "react";
 import type { PassthroughViewer } from "../passthrough/viewer/engine";
 
 /**
@@ -10,7 +15,12 @@ export function usePassthroughPlayback(
   videoRef: RefObject<HTMLVideoElement | null>,
   armed: boolean,
   onBlocked: () => void,
-): boolean {
+): {
+  passthrough: boolean;
+  waitNotice: "self" | "others" | null;
+  /** 剛從原片直送降到即時轉播（ADR 0007 D8：降層時提示一次，5 秒後收起）。 */
+  degraded: boolean;
+} {
   const tier = useSyncExternalStore(engine.subscribe, engine.getTier);
   const passthrough = tier === "passthrough";
   useEffect(() => {
@@ -26,5 +36,26 @@ export function usePassthroughPlayback(
       engine.onBlocked = null;
     };
   }, [engine, onBlocked]);
-  return passthrough;
+  // 全房等待提示隨每秒的 state 變化，輪詢即可。
+  const [waitNotice, setWaitNotice] = useState<"self" | "others" | null>(null);
+  useEffect(() => {
+    if (!passthrough) return;
+    const timer = setInterval(() => setWaitNotice(engine.waitNotice()), 500);
+    return () => {
+      clearInterval(timer);
+      setWaitNotice(null);
+    };
+  }, [engine, passthrough]);
+  const [degraded, setDegraded] = useState(false);
+  const [wasPassthrough, setWasPassthrough] = useState(false);
+  if (passthrough !== wasPassthrough) {
+    setWasPassthrough(passthrough);
+    if (wasPassthrough && tier === "live") setDegraded(true);
+  }
+  useEffect(() => {
+    if (!degraded) return;
+    const timer = setTimeout(() => setDegraded(false), 5000);
+    return () => clearTimeout(timer);
+  }, [degraded]);
+  return { passthrough, waitNotice, degraded };
 }

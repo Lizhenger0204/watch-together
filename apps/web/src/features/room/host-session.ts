@@ -141,7 +141,7 @@ export class HostSession extends HostSessionFlows {
       pendingQuality: null,
       encoderLagging: false,
       safariMode: false,
-      passthrough: false,
+      passthrough: this.passthroughOn,
     };
   }
 
@@ -354,6 +354,7 @@ export class HostSession extends HostSessionFlows {
     if (this.appliedTarget && sameEncodingTarget(target, this.appliedTarget))
       return;
     this.appliedTarget = target;
+    this.passthrough.setLiveBitrate(target.maxBitrate);
     this.encoderHealth.reset();
     transport.setQuality(target).catch((error: unknown) => {
       this.showError(error);

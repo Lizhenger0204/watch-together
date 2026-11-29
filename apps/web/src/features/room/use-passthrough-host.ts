@@ -15,7 +15,8 @@ export function usePassthroughHost(
   },
   enabled: boolean,
   idle: boolean,
-): PassthroughSwitchProps {
+  members: readonly { memberId: string; nickname: string }[],
+): { switchProps: PassthroughSwitchProps; tierLabels: Record<string, string> } {
   const engine = host.passthrough;
   const view = useSyncExternalStore(engine.subscribe, engine.getView);
   const { videoRef, videoKey, file } = source;
@@ -26,12 +27,31 @@ export function usePassthroughHost(
   useEffect(() => {
     void engine.setFile(enabled ? file : null);
   }, [engine, enabled, file]);
-  return {
+  const tierLabels: Record<string, string> = {};
+  if (enabled) {
+    for (const [memberId, tier] of Object.entries(view.tiers)) {
+      if (tier === "passthrough") tierLabels[memberId] = "原片直送";
+      else if (tier === "live")
+        tierLabels[memberId] =
+          view.reasons[memberId] === "relay" ? "中繼・即時轉播" : "即時轉播";
+    }
+  }
+  const switchProps: PassthroughSwitchProps = {
     on: enabled,
     disabled: !idle,
     analyzing: view.analyzing,
     sourceIssue: view.sourceIssue,
     audioNotice: view.audioNotice,
     onChange: (on) => host.setPassthrough(on),
+    uploadBps: view.uploadBps,
+    onUploadChange: (bps) => engine.setUploadBps(bps),
+    waitingNames: view.waiting
+      ? view.waiting.map(
+          (id) => members.find((m) => m.memberId === id)?.nickname ?? "收看者",
+        )
+      : null,
+    onSkipWait: () => engine.skipWait(),
+    onKeepPaused: () => engine.keepPaused(),
   };
+  return { switchProps, tierLabels };
 }

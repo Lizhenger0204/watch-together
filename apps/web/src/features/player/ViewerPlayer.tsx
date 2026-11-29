@@ -76,7 +76,7 @@ export function ViewerPlayer({
   const [fullscreenError, setFullscreenError] = useState("");
   const { remoteStream, state } = view;
   // 原片直送時 <video> 交給 MSE（ADR 0007），不綁 srcObject。
-  const passthrough = usePassthroughPlayback(
+  const { passthrough, waitNotice, degraded } = usePassthroughPlayback(
     viewer.passthrough,
     videoRef,
     armed,
@@ -174,6 +174,24 @@ export function ViewerPlayer({
           }}
         />
         <audio ref={audioRef} hidden muted={volume.muted} />
+        {(passthrough || degraded) && (
+          <p
+            className="absolute top-2 right-2 z-10 rounded bg-black/60 px-2 py-0.5 text-xs"
+            data-testid="viewer-tier"
+          >
+            {passthrough ? "原片直送" : "已改用即時轉播"}
+          </p>
+        )}
+        {waitNotice && (
+          <p
+            className="absolute top-2 left-2 z-10 rounded bg-black/70 px-2 py-1 text-xs"
+            role="status"
+          >
+            {waitNotice === "self"
+              ? "緩衝中，其他人正在等你"
+              : "等待其他人緩衝"}
+          </p>
+        )}
         {/* 連線失敗時直接給「重新連線」，即使還沒按過開始觀看（按鈕本身就是使用者手勢）。 */}
         {!armed && !status.reconnect ? (
           <button

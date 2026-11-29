@@ -62,3 +62,16 @@
 - 收看端：`ViewerSession.passthrough`（`PassthroughViewer`）一律接上 P2P 連線；房主沒開時不會送 `probe`，維持第三層。`tier = 'passthrough'` 時播放器不綁 `srcObject`，`<video>` 交給 MSE。
 - 退回第三層（房主清媒體暫停旗標、送 `config { tier: 'live' }`）：hello 5 秒、probe 3 秒、路徑 5 秒、ready 5 秒、定位 10 秒（不計房主暫停與等點擊）逾期；`fail`；協定錯誤；`pt-ctl` 關閉；5 秒沒有 `status`／`ping`；路徑為 `relay`。收看端在 `pt-ctl` 關閉或 5 秒沒有 `state`／`pong` 時自己改回 `srcObject`。
 - 速率（T-143 前沒有房間預算）：未對齊時 `max(8 Mbps, 6 b)`，對齊後 `max(8 Mbps, 1.5 b)`。
+
+## 7. 選層、層級回報與全房等待（T-143）
+
+- **開關預設開啟**：房主「原片直送（實驗）」記住上次的選擇（`localStorage` 的 `passthrough`），沒存過時開啟。散布（T-147）仍預設關閉。
+- **上傳頻寬**：開關下方由房主自選（20／50／100／200／500／1000 Mbps，預設 100）。房間預算 = × 0.7，依附錄 C §5 依加入順序分配；放不下原片的人改第三層（原因 `budget`）。經 TURN 的人先扣預留（附錄 H）。換上傳頻寬、有人加入／離開／對齊／改層時重新分配。第二層在 T-144 前不可用。
+- **層級回報**：收看端每 5 秒的 `member:status` 帶 `tier`（`passthrough`／`live`）與 `driftMs`（protocol.md `MemberStatus`）；第一層的 `bitrateKbps` 取 pt-data 的收到速率。伺服器逐欄轉給房主。
+- **房主成員列表**：在房主本機依引擎的層級顯示「原片直送」「即時轉播」「中繼・即時轉播」（經 TURN）。中繼的判斷只在本機，不送伺服器。
+- **收看端提示**：右上角顯示「原片直送」；從原片降到即時轉播時顯示「已改用即時轉播」5 秒。
+- **全房等待**（附錄 I）：
+  - 房主：`RoomWaitController` 收每則合格 `status`，參與者 = 第一層、本次直播對齊過、不在「點擊開始觀看」。開始等待時引擎暫停房主 `<video>`，`state` 帶 `waitId`／`waitingFor`；準備好後自動播放。逾時或第 3 次觸發的人改第三層（原因 `wait-wait-timeout`／`wait-repeat`）。
+  - 房主操作：開關區塊顯示「等待 XXX 緩衝中…」與「略過並繼續」「保持暫停」；等待中房主按播放＝略過，跳轉＝取消等待且完成後繼續播放。
+  - 收看端：名單上的人急件範圍改為 `[E, min(E + 2 秒, end))`；`readyWaitId` 依附錄 I §4 判定（`presentationTime` 晚於界線、每一軌已附加、同位置跳轉的 `seeked` 後備）。畫面左上角顯示「緩衝中，其他人正在等你」或「等待其他人緩衝」。
+- **尚未實作**：「重試原片」（D8，同一人 5 分鐘一次）。

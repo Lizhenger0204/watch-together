@@ -18,6 +18,8 @@ export class PassthroughViewer {
   private tier: ViewerTier = "pending";
   private listeners = new Set<() => void>();
   onBlocked: (() => void) | null = null;
+  /** 自己的 memberId（判斷全房等待名單 `state.waitingFor` 有沒有自己）。 */
+  selfId: string | null = null;
 
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
@@ -40,6 +42,7 @@ export class PassthroughViewer {
     const session = new ViewerLinkSession(link, {
       video: () => this.video,
       armed: () => this.armed,
+      selfId: () => this.selfId,
       onTier: (tier) => {
         if (this.session === session) this.setTier(tier);
       },
@@ -58,6 +61,49 @@ export class PassthroughViewer {
       },
       { once: true },
     );
+  }
+
+  private lastBytes = 0;
+  private lastAt = 0;
+
+  /**
+   * member:status 的原片直送欄位（protocol.md MemberStatus）：`tier`、`driftMs`，第一層時
+   * `bitrateKbps` 改取 pt-data 的收到速率。
+   */
+  report(now = performance.now()): {
+    tier?: "passthrough" | "live";
+    driftMs?: number;
+    bitrateKbps?: number;
+  } {
+    if (this.tier === "pending") return {};
+    if (this.tier === "live") return { tier: "live" };
+    const stats = this.session?.stats();
+    const out: { tier: "passthrough"; driftMs?: number; bitrateKbps?: number } =
+      { tier: "passthrough" };
+    if (stats?.driftMs !== null && stats?.driftMs !== undefined)
+      out.driftMs = Math.max(
+        -600_000,
+        Math.min(600_000, Math.round(stats.driftMs)),
+      );
+    if (stats) {
+      const seconds = (now - this.lastAt) / 1000;
+      if (
+        this.lastAt > 0 &&
+        seconds > 0 &&
+        stats.receivedBytes >= this.lastBytes
+      )
+        out.bitrateKbps = Math.round(
+          ((stats.receivedBytes - this.lastBytes) * 8) / 1000 / seconds,
+        );
+      this.lastBytes = stats.receivedBytes;
+      this.lastAt = now;
+    }
+    return out;
+  }
+
+  /** 全房等待提示（附錄 I §4）：`self` = 自己在名單上。 */
+  waitNotice(): "self" | "others" | null {
+    return this.session?.waitNotice() ?? null;
   }
 
   /** 播放器掛上或換掉 `<video>`。 */

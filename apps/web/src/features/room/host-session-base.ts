@@ -5,6 +5,7 @@ import {
   type Quality,
 } from "@project/shared";
 import { SignalTimeoutError } from "../../lib/signal";
+import { passthroughPreference } from "../../lib/storage";
 import { PassthroughHost } from "../passthrough/host/engine";
 import {
   type CreateHostTransport,
@@ -62,7 +63,7 @@ export abstract class HostSessionBase {
   protected safariMode = false;
   /** 原片直送引擎（docs/specs/passthrough.md）；房間頁把房主 `<video>` 與片源檔交給它。 */
   readonly passthrough = new PassthroughHost();
-  protected passthroughOn = false;
+  protected passthroughOn = passthroughPreference.get();
 
   protected abstract publish(): void;
   protected abstract resetEncoderHealth(): void;
@@ -91,6 +92,7 @@ export abstract class HostSessionBase {
   setPassthrough(on: boolean): void {
     if (this.destroyed || this.transport || this.passthroughOn === on) return;
     this.passthroughOn = on;
+    passthroughPreference.set(on);
     this.publish();
   }
 
@@ -188,6 +190,7 @@ export abstract class HostSessionBase {
       roomId: this.options.roomId,
       token: this.options.token,
     });
+    this.passthrough.setLiveBitrate(this.appliedTarget.maxBitrate);
     transport.onStats((stats) => {
       if (current()) this.handleStats(stats);
     });
