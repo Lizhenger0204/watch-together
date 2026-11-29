@@ -145,7 +145,8 @@ export function ViewerPlayer({
     if (!armed) return;
     playIfReady(videoRef.current, () => setArmed(false));
     playIfReady(audioRef.current, () => setArmed(false));
-  }, [armed, remoteStream, state, playingAudioOnly]);
+    // 原片直送改回即時轉播時 playableStream 從 null 變成 stream，要再補一次 play()。
+  }, [armed, remoteStream, state, playingAudioOnly, playableStream]);
 
   const status = playerStatus({
     live: view.live,
