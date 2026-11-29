@@ -36,6 +36,7 @@ import {
 } from "./mse-sink";
 import { EpochReceiver, type SegInfo } from "./receiver";
 import { buildStatus } from "./status";
+import { canResumeStreaming } from "./streaming-position";
 import { SyncDriver, type SyncResult } from "./sync-driver";
 
 export type ViewerTier = "pending" | "passthrough" | "live";
@@ -443,12 +444,12 @@ export class ViewerLinkSession {
     this.send({ type: "streaming", config: this.config.config, on });
     this.streamingOff = !on;
     if (!on) {
-      this.receiver?.cancelAll();
+      this.receiver?.cancelPrefetch();
       return;
     }
-    const video = this.env.video();
-    const at = video?.currentTime ?? 0;
-    if (this.receiver && !this.sink?.covers(at, at + 0.05))
+    const at = clock();
+    const offset = this.clockSync.estimate(at)?.offset;
+    if (this.receiver && !canResumeStreaming(this.sink, this.state, at, offset))
       void this.newEpoch();
   }
 

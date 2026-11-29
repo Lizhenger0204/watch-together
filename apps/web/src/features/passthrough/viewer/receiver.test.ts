@@ -3,6 +3,47 @@ import { PIECE_BYTES } from "../protocol/constants";
 import { FrameKind } from "../protocol/frame";
 import { EpochReceiver } from "./receiver";
 
+it("keeps urgent requests in flight when managed streaming pauses", () => {
+  const requested: number[] = [];
+  const cancelled: number[] = [];
+  let reqId = 0;
+  const info = new Map([[0 as const, { size: 1024, pieces: ["hash"] }]]);
+  const receiver = new EpochReceiver(
+    1,
+    0,
+    2,
+    [0],
+    [
+      [0, 1, 1],
+      [1, 2, 2],
+    ],
+    new Map([
+      [0, info],
+      [1, info],
+    ]),
+    new Map(),
+    true,
+    {
+      now: () => 0,
+      sendReq: (req) => requested.push(req.reqId),
+      sendCancel: (id) => cancelled.push(id),
+      verify: async () => true,
+      append: async () => {},
+    },
+    () => ++reqId,
+  );
+  receiver.plan({
+    aheadBytes: 0,
+    lead: { from: 0, seconds: 5, bytes: 4096 },
+    urgent: { from: 0, to: 1 },
+  });
+  expect(requested).toEqual([1, 2]);
+  receiver.cancelPrefetch();
+  expect(cancelled).toEqual([2]);
+  expect(receiver.inFlight).toBe(1);
+  expect(receiver.reservedBytes).toBe(1024);
+});
+
 it.each([
   [0, 1],
   [1, 0],

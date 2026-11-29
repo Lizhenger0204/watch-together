@@ -210,6 +210,11 @@ export class EpochReceiver {
     for (const p of [...this.pending.values()]) this.drop(p, true);
   }
 
+  cancelPrefetch() {
+    for (const p of [...this.pending.values()])
+      if (!p.urgent) this.drop(p, true);
+  }
+
   /** 組裝器用：這一則屬於哪個請求。 */
   target(
     header: FrameHeader,
