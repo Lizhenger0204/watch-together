@@ -369,12 +369,6 @@ export class MseSink {
     );
   }
 
-  get appendIdle(): boolean {
-    return [...this.lanes.values()].every(
-      (lane) => !lane.buffer.updating && !lane.busy && lane.queue.length === 0,
-    );
-  }
-
   destroy() {
     this.destroyed = true;
     this.generation++;
