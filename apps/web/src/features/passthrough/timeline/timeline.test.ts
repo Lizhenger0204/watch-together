@@ -206,6 +206,19 @@ describe("mp4AudioTimeline", () => {
     expect(result.ok && result.samples[0]!.pts).toBe(-2112);
   });
 
+  it("accepts audio without an edit list whose first sample starts after 0", () => {
+    const late = aac.map((x) => ({
+      ...x,
+      dts: x.dts! + 512,
+      cts: x.cts + 512,
+    }));
+    expect(mp4AudioTimeline(late, [], 48000, 48000)).toMatchObject({
+      ok: true,
+      editStart: 0,
+      editEnd: null,
+    });
+  });
+
   it("rejects a tail trim of a full frame or more", () => {
     expect(
       mp4AudioTimeline(
@@ -400,5 +413,26 @@ describe("analyzeMp4 offset range", () => {
       1000,
     );
     expect(result).toEqual({ ok: false, reason: "cts-offset-range" });
+    const audio = await analyzeMp4(
+      {
+        codec: "avc",
+        lengthSize: 4,
+        timescale: 1000,
+        samples: [{ dts: 0, cts: 0, duration: 40, size: 6, key: true }],
+        sampleData: async () => idr,
+        edits: [],
+        movieTimescale: 1000,
+      },
+      {
+        timescale: 1000,
+        samples: [
+          { dts: 0, cts: 2 ** 31 + 1, duration: 21, size: 1, key: true },
+        ],
+        edits: [],
+        frameTicks: 21,
+      },
+      1000,
+    );
+    expect(audio).toEqual({ ok: false, reason: "cts-offset-range" });
   });
 });

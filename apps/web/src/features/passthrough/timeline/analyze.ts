@@ -102,6 +102,9 @@ function finish(
   const aRange = audio
     ? audioRange(audio.samples, audio.timescale, audio.editStart, audio.editEnd)
     : null;
+  // 音軌同樣要放得進 trun v1 的 32 位元有號 composition offset。
+  if (audio?.samples.some((x) => Math.abs(x.pts - x.dts) > 0x7fffffff))
+    return { ok: false, reason: "cts-offset-range" };
   const interval = commonInterval(
     vRange,
     aRange,

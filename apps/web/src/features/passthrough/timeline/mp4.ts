@@ -146,7 +146,8 @@ export function mp4AudioTimeline(
   if (!last || last.duration === null)
     return { ok: false, reason: "mp4-missing-timing" };
   const mediaEnd = last.cts + last.duration;
-  if (mediaTime < samples[0]!.cts)
+  // 只有真的有 edit 時才檢查起點（沒有 edit 時 M = 0，第一個 sample 本來就可能晚於 0）。
+  if (edits.length > 0 && mediaTime < samples[0]!.cts)
     return { ok: false, reason: "edit-audio-start" };
   if (length !== null) {
     const frame = last.duration;
