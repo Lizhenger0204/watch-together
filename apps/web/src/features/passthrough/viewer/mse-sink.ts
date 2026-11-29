@@ -297,11 +297,11 @@ export class MseSink {
     const gen = this.generation;
     if (this.trimming && !waitForPrevious) return;
     while (this.trimming) await this.trimming;
-    if (gen !== this.generation) return;
+    if (!this.active(gen)) return;
     // 配額重試必須等清除完成。例行清除已有一筆進行中就略過。
     const trimming = (async () => {
       for (const lane of this.lanes.values()) {
-        if (gen !== this.generation) return;
+        if (!this.active(gen)) return;
         const ranges = lane.buffer.buffered;
         if (ranges.length === 0 || ranges.start(0) >= before) continue;
         await this.removeRange(lane, 0, before, gen);

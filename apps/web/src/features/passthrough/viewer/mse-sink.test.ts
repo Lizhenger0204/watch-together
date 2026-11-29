@@ -47,7 +47,7 @@ it("cancels queued trim, reset and end-of-stream work when the media source deta
   Object.defineProperty(buffer, "buffered", {
     get() {
       if (detached) throw new DOMException("detached", "InvalidStateError");
-      return { length: 1 };
+      return { length: 1, start: () => 0 };
     },
   });
   const media = Object.assign(new EventTarget(), {
