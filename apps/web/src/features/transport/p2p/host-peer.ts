@@ -9,6 +9,8 @@ import {
   isIceConnected,
   loadIceServers,
   mapH264BaselineOffer,
+  PT_CONTROL_LABEL,
+  PT_DATA_LABEL,
   restoreH264BaselineAnswer,
   withoutAudioTransportCc,
   TransportError,
@@ -17,6 +19,7 @@ import {
   type RtcRtpTransceiver,
   type TransportStats,
 } from "../common";
+import type { HostPeerLink } from "../peer-link";
 import { Negotiation, peerError } from "./negotiation";
 
 export type MediaKind = "video" | "audio";
@@ -61,6 +64,19 @@ export class HostPeer {
   private readonly mappedVideoPt = new WeakMap<Negotiation, string | null>();
   // 每輪 offer 依當時的 Safari 模式排 codec；套用 answer 後若模式已變，再協商一次。
   private readonly offeredSafariMode = new WeakMap<Negotiation, boolean>();
+  // 原片直送（ADR 0007 附錄 C §5）：第一、二層的收看者不收 RTP。
+  private mediaPaused = false;
+  private mediaApplied = true;
+  private pauseOp: Promise<void> | null = null;
+  private pauseSeq = 0;
+  private pauseChain: Promise<void> = Promise.resolve();
+  private readonly linkLifetime = new AbortController();
+  private readonly pathHandlers = new Set<() => void>();
+  private restartingIce = false;
+
+  private notifyPath() {
+    for (const handler of [...this.pathHandlers]) handler();
+  }
 
   constructor(
     private readonly memberId: string,
@@ -110,10 +126,88 @@ export class HostPeer {
       } catch {
         throw this.trackError();
       }
+      // pt-ctl 要在第一次 offer 前建立，SDP 才會帶 m=application（附錄 B §1）。
+      if (this.options.passthrough) this.openLink(pc);
       await this.offer(pc, round, "initial");
     } catch (error) {
       if (round.active) this.fail(error);
     }
+  }
+
+  private openLink(pc: RtcPeerConnection) {
+    const control = pc.createDataChannel(PT_CONTROL_LABEL, { ordered: true });
+    const lifetime = this.linkLifetime.signal;
+    const isPaused = () => this.mediaPaused;
+    const link: HostPeerLink = {
+      memberId: this.memberId,
+      control,
+      openData() {
+        lifetime.throwIfAborted();
+        const channel = pc.createDataChannel(PT_DATA_LABEL, { ordered: true });
+        channel.binaryType = "arraybuffer";
+        return channel;
+      },
+      setMediaPaused: (paused) => this.setMediaPaused(paused),
+      get mediaPaused() {
+        return isPaused();
+      },
+      get sctpMaxMessageSize() {
+        return pc.sctpMaxMessageSize;
+      },
+      getStats: () => pc.getStats(),
+      path: () => {
+        if (this.restartingIce || !isIceConnected(pc)) return "unknown";
+        const pair = pc.selectedCandidatePairTypes();
+        if (!pair) return "unknown";
+        return pair.local === "relay" || pair.remote === "relay"
+          ? "relay"
+          : "direct";
+      },
+      onPathChange: (handler) => {
+        if (lifetime.aborted) return () => {};
+        this.pathHandlers.add(handler);
+        return () => this.pathHandlers.delete(handler);
+      },
+      closed: lifetime,
+    };
+    const stopPair = pc.onSelectedCandidatePairChange(() => this.notifyPath());
+    lifetime.addEventListener("abort", stopPair, { once: true });
+    this.options.passthrough?.onPeerLink(link);
+  }
+
+  /**
+   * 兩軌在同一次操作裡更新；同一個值的重複呼叫等同一次結果。任一軌失敗時旗標保持新值、
+   * 但記為「尚未套用」，下一次以同一個值呼叫會重試（兩軌都會再試）。
+   */
+  private setMediaPaused(paused: boolean): Promise<void> {
+    if (this.linkLifetime.signal.aborted) return Promise.resolve();
+    if (this.mediaPaused === paused) {
+      if (this.pauseOp) return this.pauseOp;
+      if (this.mediaApplied) return Promise.resolve();
+    }
+    this.mediaPaused = paused;
+    this.mediaApplied = false;
+    // 每次請求一個序號：只有最新一次請求全部成功才算「已套用」（true → false → true 時，
+    // 舊的 true 成功不能蓋過最後一次的失敗）。各次請求依序執行。
+    const seq = ++this.pauseSeq;
+    const apply = async () => {
+      let first: unknown;
+      for (const kind of ["video", "audio"] as const) {
+        try {
+          await this.updateMedia(kind);
+        } catch (error) {
+          first ??= error;
+        }
+      }
+      if (first) throw first;
+      if (seq === this.pauseSeq) this.mediaApplied = true;
+    };
+    const op = this.pauseChain.then(apply, apply).finally(() => {
+      if (this.pauseOp === op) this.pauseOp = null;
+    });
+    this.pauseChain = op.catch(() => {});
+    this.pauseOp = op;
+    return op;
   }
 
   private applyCodecs(transceiver: RtcRtpTransceiver) {
@@ -159,7 +253,8 @@ export class HostPeer {
     const kind = change === "quality" ? "video" : change;
     const sender = this.senders?.[kind];
     if (!sender || !round.active) return;
-    const track = this.source.tracks[kind] ?? null;
+    // 媒體暫停中：所有更新 track 的路徑都維持 null（附錄 C §5）。
+    const track = this.mediaPaused ? null : (this.source.tracks[kind] ?? null);
     try {
       if (change !== "quality" && sender.track !== track) {
         await sender.replaceTrack(track);
@@ -275,6 +370,8 @@ export class HostPeer {
   }
 
   private observeIce(pc: RtcPeerConnection) {
+    if (isIceConnected(pc)) this.restartingIce = false;
+    this.notifyPath();
     if (pc.iceConnectionState !== "disconnected") this.clearDisconnect();
     if (isIceConnected(pc)) {
       this.restarts = 0;
@@ -329,6 +426,9 @@ export class HostPeer {
     }
     this.restarts++;
     this.clearDisconnect();
+    // 原片閘門：建立 restart offer 的那一刻就關（附錄 H）。
+    this.restartingIce = true;
+    this.notifyPath();
     const next = this.newRound(this.round.nextGatheringIsUnambiguous);
     this.round.cancel();
     this.round = next;
@@ -356,6 +456,8 @@ export class HostPeer {
   }
 
   close() {
+    this.linkLifetime.abort();
+    this.pathHandlers.clear();
     this.round.cancel();
     clearTimeout(this.answerTimer);
     this.clearDisconnect();

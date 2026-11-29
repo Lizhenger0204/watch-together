@@ -1,3 +1,4 @@
+export * from "./data-channel";
 export * from "./emitter";
 export * from "./encoding";
 export * from "./errors";

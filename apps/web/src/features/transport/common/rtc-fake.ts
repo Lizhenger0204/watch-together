@@ -15,6 +15,8 @@
  * 再把 factory 傳進 `createHostTransport`／`createViewerTransport` 的
  * `createPeerConnection` 選項。
  */
+import type { RtcDataChannelEvent } from "./data-channel";
+import { FakeRtcDataChannel } from "./data-channel-fake";
 import { waitForIceGathering } from "./ice-gathering";
 import type {
   PeerConnectionFactory,
@@ -137,6 +139,31 @@ export class FakeRtcPeerConnection
   oniceconnectionstatechange: (() => void) | null = null;
   onsignalingstatechange: (() => void) | null = null;
   ontrack: ((event: RtcTrackEvent) => void) | null = null;
+  ondatachannel: ((event: RtcDataChannelEvent) => void) | null = null;
+  /** 本機 `createDataChannel` 建立的頻道（依建立順序）。 */
+  readonly dataChannels: FakeRtcDataChannel[] = [];
+  sctpMaxMessageSize: number | null = 262144;
+  /** 測試設定選中的 candidate pair 類型；改變時呼叫 `fireSelectedCandidatePairChange()`。 */
+  selectedPair: { local: string; remote: string } | null = null;
+  private readonly pairHandlers = new Set<() => void>();
+
+  selectedCandidatePairTypes() {
+    return this.selectedPair ? { ...this.selectedPair } : null;
+  }
+
+  onSelectedCandidatePairChange(handler: () => void) {
+    this.pairHandlers.add(handler);
+    return () => {
+      this.pairHandlers.delete(handler);
+    };
+  }
+
+  fireSelectedCandidatePairChange(
+    pair: { local: string; remote: string } | null = this.selectedPair,
+  ) {
+    this.selectedPair = pair;
+    for (const handler of [...this.pairHandlers]) handler();
+  }
 
   private readonly sessionId = ++nextSessionId;
   private sessionVersion = 0;
@@ -192,6 +219,17 @@ export class FakeRtcPeerConnection
     this.transceivers.push(transceiver);
     this.lastCreated = undefined;
     return transceiver;
+  }
+
+  createDataChannel(
+    label: string,
+    init?: RTCDataChannelInit,
+  ): FakeRtcDataChannel {
+    this.lifetime.signal.throwIfAborted();
+    const channel = new FakeRtcDataChannel(label, init);
+    this.dataChannels.push(channel);
+    this.lastCreated = undefined;
+    return channel;
   }
 
   getTransceivers(): FakeRtcRtpTransceiver[] {
@@ -293,6 +331,7 @@ export class FakeRtcPeerConnection
     this.iceConnectionState = "closed";
     this.connectionState = "closed";
     this.lifetime.abort(new DOMException("連線已關閉", "InvalidStateError"));
+    for (const channel of this.dataChannels) channel.close();
   }
 
   private makeDescription(
@@ -325,6 +364,11 @@ export class FakeRtcPeerConnection
         `a=${init?.direction ?? "sendrecv"}`,
       );
     }
+    if (this.dataChannels.length > 0)
+      lines.push(
+        "m=application 9 UDP/DTLS/SCTP webrtc-datachannel",
+        `a=mid:${this.transceivers.length}`,
+      );
     this.lastCreated = { type, sdp: lines.join("\r\n") + "\r\n" };
     return { ...this.lastCreated };
   }
@@ -381,6 +425,12 @@ export class FakeRtcPeerConnection
     if (!transceiver) return;
     transceiver.receiver.track = track;
     this.ontrack?.({ track, streams, transceiver });
+  }
+
+  /** 模擬遠端開的頻道到達（收看端 `ondatachannel`）。 */
+  fireDataChannel(channel: FakeRtcDataChannel): void {
+    if (this.closed) return;
+    this.ondatachannel?.({ channel });
   }
 
   setConnectionState(state: RTCPeerConnectionState): void {

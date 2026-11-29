@@ -31,6 +31,12 @@
   4. hls.js 自己的 nudge 與跳轉不會干擾附錄 C §2 的追趕狀態機（量測同步誤差與額外跳轉次數）。
   5. 附錄 E §3 列的 hls.js 問題（自訂 loader、長 GOP 續接段跳轉、沒有 Cues 的 MKV）。
   shaka 也可行（`NetworkingEngine.registerScheme`），體積是 2.5 倍、原型沒驗證，列為備案。
+- **T-141 驗證結果（2026-11-29，hls.js 1.7.4 原始碼）：未通過，改走 (d) 自寫**（使用者決定「未過就自寫」）：
+  - 門檻 2 **不通過**：`src/` 內完全沒有設定 `appendWindowStart`／`appendWindowEnd`，音訊 priming 與「音訊比影像短」無法照附錄 B §3 用 append window 裁切；SourceBuffer 由 hls.js 建立與 `abort()`，我們無法在它之外穩定地補設（`abort()` 會重設 append window）。
+  - 門檻 1／2 衝突：`buffer-controller.ts` 在片段不連續等條件下依播放清單時間自行更新 `timestampOffset`（約第 2187 行），`passthrough-remuxer.ts` 以 `initPTS` 把媒體時間重新對應到播放清單時間（約第 439 行），與「`timestampOffset = −O`、輸出時間軸與房主 `currentTime` 直接可比」不同。
+  - 門檻 3 部分衝突：`QuotaExceededError` 時自行清後方緩衝重試，再失敗就以 `BUFFER_FULL_ERROR` 縮短 `maxMaxBufferLength`（`base-stream-controller.ts` 約第 1524 行），附錄 F §2 要求的「`LEAD_BYTES` 減半、開新 epoch 重新定位」要繞過它的處理。
+  - 門檻 4 衝突：`gap-controller.ts` 在沒有暫停時會自行把 `currentTime` 跳過緩衝空洞與 nudge（約第 515、646 行），會與附錄 C §2 狀態機的跳轉計時與 `seekLead` 量測互相干擾（設定 `gapController: undefined` 可停用預設控制器，但門檻 2 仍不通過）。
+  - 門檻 5 未進一步驗證（前幾項已不通過）。
 - (d) 是 (c) 沒通過門檻時的做法（附錄 B、C 已寫好規則；資料仍走附錄 F 的請求協定）。
 
 **散布排程與信令自己寫**：現成套件的排程都假設「每人各自播放、彼此不同步、有 HTTP 來源或 tracker」。我們的情況是「全房同步、房主是唯一來源、房主決定配對」，所以排程自己寫（附錄 D §3～§4），但它是純函式、輸入輸出明確，可以完整單元測試。

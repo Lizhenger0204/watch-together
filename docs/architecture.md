@@ -21,7 +21,7 @@ apps/signal（Hono on Cloudflare Workers）
 ```
 
 - **影片不經過 apps/signal**。P2P 模式直連房主；轉發模式經 Cloudflare Realtime。
-- **不需要同步演算法**：所有人看同一條即時串流。房主操作本地 `<video>` 的播放、暫停、拖進度，收看者直接看到結果。
+- **第三層（現行即時編碼）不需要同步演算法**：所有人看同一條即時串流。房主操作本地 `<video>` 的播放、暫停、拖進度，收看者直接看到結果。第一、二層（原片直送，[ADR 0007](decisions/0007-passthrough-streaming.md)）由收看端依房主的播放狀態對時追趕。
 - **收看者不需要 HEVC 解碼**：房主瀏覽器解碼後重新以 H.264 編碼送出。
 
 ## 主要資料流
@@ -51,6 +51,8 @@ apps/
           relay/            WHIP / WHEP 客戶端
           common/           編碼與畫質、ICE 設定取得、狀態事件、連線統計、RTCPeerConnection 介面與 fake
         player/             收看端 <video srcObject>、點擊開始觀看、狀態提示
+        passthrough/        原片直送（ADR 0007，純 TS）：時間軸、片段表、fMP4、分框、對時與追趕、
+                            全房等待、入口估計、預算、請求規劃；transport/ 只提供 DataChannel 掛勾
       lib/                  api client、signal WebSocket client、token 儲存
   signal/                   Hono + Cloudflare Workers + Durable Objects
     src/

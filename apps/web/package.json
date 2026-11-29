@@ -10,6 +10,7 @@
   "dependencies": {
     "@project/shared": "workspace:*",
     "lucide-react": "^1.78.0",
+    "mediabunny": "1.65.2",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "zod": "4.6.7"

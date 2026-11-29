@@ -22,9 +22,11 @@ import { TransportError } from "./common/errors";
 import type { PeerConnectionFactory } from "./common/rtc";
 import type { TransportStats } from "./common/stats";
 import { createP2PHostTransport, createP2PViewerTransport } from "./p2p";
+import type { HostPassthroughHook, ViewerPassthroughHook } from "./peer-link";
 import { createRelayHostTransport, createRelayViewerTransport } from "./relay";
 
 export * from "./common";
+export type * from "./peer-link";
 
 /**
  * 傳輸層需要的最小 signal 介面（不直接依賴 lib/signal.ts 的 SignalClient 類別）。
@@ -184,6 +186,8 @@ export interface HostTransportOptions extends TransportRtcOptions {
   roomId: string;
   /** hostToken（Bearer token），呼叫 /ice 與 WHIP 用。不可寫進 log。 */
   token: string;
+  /** 原片直送掛勾（§9「原片直送掛勾」）；省略 = 不開 DataChannel。只有 P2P 使用。 */
+  passthrough?: HostPassthroughHook;
 }
 
 export interface ViewerTransportOptions extends TransportRtcOptions {
@@ -192,6 +196,8 @@ export interface ViewerTransportOptions extends TransportRtcOptions {
   roomId: string;
   /** memberToken（Bearer token），呼叫 /ice 與 WHEP 用。不可寫進 log。 */
   token: string;
+  /** 原片直送掛勾（§9「原片直送掛勾」）；省略 = 不處理 DataChannel。只有 P2P 使用。 */
+  passthrough?: ViewerPassthroughHook;
 }
 
 export type CreateHostTransport = (

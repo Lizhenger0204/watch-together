@@ -13,6 +13,7 @@
  *
  * 這樣 p2p/、relay/ 拿到的值都能直接送進 `SignalData`（shared 要求 string）。
  */
+import type { RtcDataChannel, RtcDataChannelEvent } from "./data-channel";
 import { TransportError } from "./errors";
 import { waitForIceGathering } from "./ice-gathering";
 
@@ -86,12 +87,24 @@ export interface RtcPeerConnection {
   addIceCandidate(candidate: RtcIceCandidate | null): Promise<void>;
   getStats(): Promise<RTCStatsReport>;
   close(): void;
+  /** 原片直送（ADR 0007）：房主在第一次 offer 前開 `pt-ctl`，之後可再開 `pt-data`。 */
+  createDataChannel(label: string, init?: RTCDataChannelInit): RtcDataChannel;
+  /** SCTP 協商後的單則上限；尚未協商或不支援時為 null。 */
+  readonly sctpMaxMessageSize: number | null;
+  /**
+   * 承載 DataChannel（沒有時是第一個 sender）的 ICE transport 目前選中的 candidate pair 類型
+   * （`host`／`srflx`／`prflx`／`relay`）；讀不到時 null。原片閘門用（ADR 0007 附錄 H）。
+   */
+  selectedCandidatePairTypes(): { local: string; remote: string } | null;
+  /** 選中的 pair 改變時通知；回傳取消函式。transport 尚未建立時先記住，建立後才掛上。 */
+  onSelectedCandidatePairChange(handler: () => void): () => void;
 
   onicecandidate: ((event: RtcIceCandidateEvent) => void) | null;
   onconnectionstatechange: (() => void) | null;
   oniceconnectionstatechange: (() => void) | null;
   onsignalingstatechange: (() => void) | null;
   ontrack: ((event: RtcTrackEvent) => void) | null;
+  ondatachannel: ((event: RtcDataChannelEvent) => void) | null;
 }
 
 /** 建立 RTCPeerConnection 的工廠；測試注入 fake。 */
@@ -190,6 +203,7 @@ class BrowserRtcPeerConnection implements RtcPeerConnection {
   oniceconnectionstatechange: (() => void) | null = null;
   onsignalingstatechange: (() => void) | null = null;
   ontrack: ((event: RtcTrackEvent) => void) | null = null;
+  ondatachannel: ((event: RtcDataChannelEvent) => void) | null = null;
 
   private readonly native: RTCPeerConnection;
   private readonly closed = new AbortController();
@@ -221,6 +235,49 @@ class BrowserRtcPeerConnection implements RtcPeerConnection {
         streams: [...event.streams],
         transceiver,
       });
+    };
+    this.native.ondatachannel = (event) =>
+      this.ondatachannel?.({ channel: event.channel });
+  }
+
+  createDataChannel(label: string, init?: RTCDataChannelInit): RtcDataChannel {
+    return this.native.createDataChannel(label, init);
+  }
+
+  get sctpMaxMessageSize(): number | null {
+    return this.native.sctp?.maxMessageSize ?? null;
+  }
+
+  private iceTransport(): RTCIceTransport | null {
+    return (
+      this.native.sctp?.transport.iceTransport ??
+      this.native.getSenders()[0]?.transport?.iceTransport ??
+      null
+    );
+  }
+
+  selectedCandidatePairTypes(): { local: string; remote: string } | null {
+    const pair = this.iceTransport()?.getSelectedCandidatePair?.();
+    const local = pair?.local?.type;
+    const remote = pair?.remote?.type;
+    return local && remote ? { local, remote } : null;
+  }
+
+  onSelectedCandidatePairChange(handler: () => void): () => void {
+    let transport: RTCIceTransport | null = null;
+    const attach = () => {
+      const next = this.iceTransport();
+      if (!next || next === transport) return;
+      transport?.removeEventListener("selectedcandidatepairchange", handler);
+      transport = next;
+      transport.addEventListener("selectedcandidatepairchange", handler);
+    };
+    attach();
+    // transport 在套用遠端描述後才存在；ICE 狀態改變時補掛。
+    this.native.addEventListener("iceconnectionstatechange", attach);
+    return () => {
+      this.native.removeEventListener("iceconnectionstatechange", attach);
+      transport?.removeEventListener("selectedcandidatepairchange", handler);
     };
   }
 
