@@ -87,7 +87,7 @@ function finish(
   for (const s of video.samples) {
     if (s.pts < minPts) minPts = s.pts;
     // trun v1 的 composition offset 是 32 位元有號數（附錄 B §5）。
-    if (Math.abs(s.pts - s.dts) > 0x7fffffff)
+    if (!fitsInt32(s.pts - s.dts))
       return { ok: false, reason: "cts-offset-range" };
   }
   if (
@@ -103,7 +103,7 @@ function finish(
     ? audioRange(audio.samples, audio.timescale, audio.editStart, audio.editEnd)
     : null;
   // 音軌同樣要放得進 trun v1 的 32 位元有號 composition offset。
-  if (audio?.samples.some((x) => Math.abs(x.pts - x.dts) > 0x7fffffff))
+  if (audio?.samples.some((x) => !fitsInt32(x.pts - x.dts)))
     return { ok: false, reason: "cts-offset-range" };
   const interval = commonInterval(
     vRange,
@@ -202,6 +202,10 @@ export async function analyzeMkv(
   }
   return finish({ timescale: video.timescale, samples: v.samples }, entries, a);
 }
+
+/** trun v1 的 composition offset 是 32 位元有號數：[−2^31, 2^31 − 1]。 */
+const fitsInt32 = (value: number) =>
+  value >= -0x80000000 && value <= 0x7fffffff;
 
 function markEntries(
   samples: TimedSample[],

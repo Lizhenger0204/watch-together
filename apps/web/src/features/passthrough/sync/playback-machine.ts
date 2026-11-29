@@ -84,6 +84,8 @@ interface PendingSeek {
   startedAt: number;
   to: number;
   key: string;
+  /** 發出這次跳轉時的定位世代：失敗次數與 stuck 都只算在這個世代。 */
+  epochKey: string;
 }
 
 export class PlaybackMachine {
@@ -95,6 +97,7 @@ export class PlaybackMachine {
   private intent = "";
   private endedSeekDone = false;
   private stuckEpoch: string | null = null;
+  private failureEpoch = "";
 
   /** 意圖改變（附錄 C §2）：作廢 hold 喚醒。 */
   setIntent(intent: string) {
@@ -122,7 +125,12 @@ export class PlaybackMachine {
   }
 
   private startSeek(input: PlaybackInput, to: number, commands: Command[]) {
-    this.seekInFlight = { startedAt: input.now, to, key: input.seekKey };
+    this.seekInFlight = {
+      startedAt: input.now,
+      to,
+      key: input.seekKey,
+      epochKey: input.epochKey,
+    };
     this.lastSeekAt = input.now;
     commands.push({ type: "seek", to });
   }
@@ -164,9 +172,18 @@ export class PlaybackMachine {
       this.seekInFlight &&
       input.now - this.seekInFlight.startedAt >= SYNC.seekTimeout
     ) {
+      const seek = this.seekInFlight;
       this.seekInFlight = null;
-      this.failures++;
-      if (this.failures >= SYNC.seekFailuresForStuck) {
+      // 舊世代的跳轉逾時不算到新世代（換了 epoch 就重新計數）。
+      if (seek.epochKey !== this.failureEpoch) {
+        this.failureEpoch = seek.epochKey;
+        this.failures = 0;
+      }
+      if (seek.epochKey === input.epochKey) this.failures++;
+      if (
+        seek.epochKey === input.epochKey &&
+        this.failures >= SYNC.seekFailuresForStuck
+      ) {
         // 連續 2 次失敗：回報 stuck 並結束這次評估，等房主 reposition（不再發下一個跳轉）。
         this.failures = 0;
         this.stuckEpoch = input.epochKey;

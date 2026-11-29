@@ -63,6 +63,13 @@ describe("planSegments", () => {
     ).toEqual({ ok: false, reason: "sample-too-large" });
   });
 
+  it("rejects a single frame longer than 2 seconds (cannot be split)", () => {
+    const video = [{ dts: 0, pts: 0, duration: 2500, size: 10, key: true }];
+    expect(
+      planSegments({ samples: video, timescale: 1000, entries: [0] }, null),
+    ).toEqual({ ok: false, reason: "sample-too-long" });
+  });
+
   it("drops samples before the first entry and assigns audio (incl. priming) to the matching slots", () => {
     const video = frames(100, 40, 100, 50); // entries at 0 and 2 s
     const audio = Array.from({ length: 200 }, (_, i) => ({

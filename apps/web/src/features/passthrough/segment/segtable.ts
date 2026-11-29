@@ -70,6 +70,9 @@ export function planSegments(
     const s = video.samples[i]!;
     if (mediaSegmentBytes(1, s.size) > maxBytes)
       return { ok: false, reason: "sample-too-large" };
+    // 單一影格就超過 2 秒時沒辦法再切，不支援（附錄 B §2 影像片段 ≤ 2 秒，沒有例外）。
+    if (s.duration > limitTicks)
+      return { ok: false, reason: "sample-too-long" };
     const count = i - first;
     const cut =
       count > 0 &&

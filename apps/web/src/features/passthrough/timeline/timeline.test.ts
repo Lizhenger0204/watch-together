@@ -413,6 +413,21 @@ describe("analyzeMp4 offset range", () => {
       1000,
     );
     expect(result).toEqual({ ok: false, reason: "cts-offset-range" });
+    // 下限 −2^31 本身是合法的。
+    const lowest = await analyzeMp4(
+      {
+        codec: "avc",
+        lengthSize: 4,
+        timescale: 1000,
+        samples: [{ dts: 2 ** 31, cts: 0, duration: 40, size: 6, key: true }],
+        sampleData: async () => idr,
+        edits: [],
+        movieTimescale: 1000,
+      },
+      null,
+      1000,
+    );
+    expect(lowest.ok || lowest.reason !== "cts-offset-range").toBe(true);
     const audio = await analyzeMp4(
       {
         codec: "avc",

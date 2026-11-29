@@ -90,6 +90,16 @@ describe("PlaybackMachine (appendix C §2)", () => {
     ).toBe("seek");
   });
 
+  it("does not carry an old epoch's seek timeout into a new epoch", () => {
+    const m = new PlaybackMachine();
+    m.evaluate(input({ display: 49 })); // seek #1 (epoch 1:1)
+    m.evaluate(input({ now: 15_000, display: 49 })); // timeout #1, seek #2 in epoch 1:1
+    // 新 epoch：舊的第 2 次跳轉在新世代裡逾時，不應判 stuck。
+    const d = m.evaluate(input({ now: 20_000, display: 49, epochKey: "1:2" }));
+    expect(d.report).toBeNull();
+    expect(d.state).toBe("seek");
+  });
+
   it("measures seekLead from seeking→seeked and aims ahead by seekLead × R", () => {
     const m = new PlaybackMachine();
     m.evaluate(input({ display: 40 }));

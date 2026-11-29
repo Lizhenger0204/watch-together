@@ -133,6 +133,39 @@ it("does not let an older successful pause hide the latest failure (true → fal
   expect(a!.sender.track).toBeNull();
 });
 
+it("handles overlapping true → false → true where only the last one fails", async () => {
+  const h = await hostWithLink();
+  answerHost(h.signal);
+  await flush();
+  h.pc.setIceConnectionState("connected");
+  const [, a] = h.pc.getTransceivers();
+  const link = h.links[0]!;
+  h.host.onError(() => {});
+  const original = a!.sender.setParameters.bind(a!.sender);
+  let calls = 0;
+  const spy = vi
+    .spyOn(a!.sender, "setParameters")
+    .mockImplementation(async (p) => {
+      calls++;
+      if (calls === 3) throw new Error("boom"); // 第三次請求的音訊更新失敗
+      return original(p);
+    });
+  const results = await Promise.allSettled([
+    link.setMediaPaused(true),
+    link.setMediaPaused(false),
+    link.setMediaPaused(true),
+  ]);
+  expect(results.map((r) => r.status)).toEqual([
+    "fulfilled",
+    "fulfilled",
+    "rejected",
+  ]);
+  const before = spy.mock.calls.length;
+  await link.setMediaPaused(true);
+  expect(spy.mock.calls.length).toBeGreaterThan(before);
+  expect(a!.sender.track).toBeNull();
+});
+
 it("reports the path for the passthrough gate: direct only when ICE is connected and neither end is relay", async () => {
   const h = await hostWithLink();
   const link = h.links[0]!;
