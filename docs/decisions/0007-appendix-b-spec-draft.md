@@ -78,7 +78,7 @@
 | `probeResult` | `{ config, video: boolean, audio: boolean }` |
 | `ready` | `{ config, epoch, dataId }` |
 | `fail` | `{ config, reason }` |
-| `status` | `{ config, epoch, dataId, presentedTime, aligned, receivedBytes, appendedBytes, aheadBytes, aheadSeconds, buffered: { video, audio }, state: 'awaitingClick' \| 'buffering' \| 'playing' \| 'paused' \| 'stuck', driftMs, seekId, lagMs, readyWaitId }`；`aligned` 見附錄 C §3，`seekId`、`lagMs`（落後量，≥ 0，沒有有效對時為 null）、`readyWaitId` 見附錄 I；`buffered` 每軌最多 4 段 `[start, end]`（輸出時間） |
+| `status` | `{ config, epoch, dataId, presentedTime, aligned, receivedBytes, appendedBytes, aheadBytes, aheadSeconds, buffered: { video, audio }, state: 'awaitingClick' \| 'buffering' \| 'playing' \| 'paused' \| 'stuck', driftMs, seekId, lagMs, readyWaitId, nextIndex: { video, audio } }`；`aligned` 見附錄 C §3，`seekId`、`lagMs`（落後量，≥ 0，沒有有效對時為 null）、`readyWaitId` 見附錄 I；`nextIndex` 是本 epoch 每一軌下一個待附加的時段序號（無聲片沒有 `audio`；附錄 D §4 全房等待重排用）；`buffered` 每軌最多 4 段 `[start, end]`（輸出時間） |
 | `quota` | `{ config, epoch }` |
 | `streaming` | `{ config, on: boolean, buffered? }` |
 | `retry` | `{ config }` |
