@@ -1,0 +1,266 @@
+/**
+ * 第二層轉碼（ADR 0007 D6）：依片段表一個時段一個時段轉碼影像。
+ *
+ * 管線：原片封包 → `VideoDecoder`（偏好硬體）→ `OffscreenCanvas` 縮放（兼 10-bit 轉 8-bit）→
+ * `VideoEncoder`（H.264、`latencyMode: 'quality'`、`bitrateMode: 'variable'`、`avc: { format: 'avc' }`）。
+ * 時間戳沿用來源（輸出時間軸）。每個時段的第一格強制關鍵影格，所以轉碼後的時段邊界與原片片段表
+ * 相同，音訊直接沿用原片的段。
+ *
+ * 解碼器只能從入口開始：要的時段不是「下一個」時就從它所在或之前的入口重新開始，前面的輸出丟掉。
+ */
+import type { SourceModel } from "../host/source-model";
+import { SegFlag } from "../segment/segtable";
+
+export interface TranscodeTarget {
+  height: number;
+  bitrate: number;
+}
+
+export interface EncodedSlot {
+  /** 每格（呈現順序）：時間戳（微秒）、時長（微秒）、是否關鍵影格、資料。 */
+  frames: {
+    timestamp: number;
+    duration: number;
+    key: boolean;
+    data: Uint8Array;
+  }[];
+  /** 這個時段的轉碼耗時（毫秒）。 */
+  elapsedMs: number;
+}
+
+export interface EncoderOutputConfig {
+  codec: string;
+  description: Uint8Array;
+  width: number;
+  height: number;
+}
+
+/** 測試可注入的 WebCodecs 建構子。 */
+export interface Codecs {
+  VideoDecoder: typeof VideoDecoder;
+  VideoEncoder: typeof VideoEncoder;
+  createCanvas(width: number, height: number): OffscreenCanvas;
+  now(): number;
+}
+
+const browserCodecs = (): Codecs => ({
+  VideoDecoder,
+  VideoEncoder,
+  createCanvas: (w, h) => new OffscreenCanvas(w, h),
+  now: () => performance.now(),
+});
+
+/** 依輸出尺寸挑 H.264 profile／level（High；4K 用 5.1）。 */
+export function encoderCodec(width: number, height: number): string {
+  return width * height > 1920 * 1088 ? "avc1.640033" : "avc1.640028";
+}
+
+export function outputSize(
+  sourceWidth: number,
+  sourceHeight: number,
+  targetHeight: number,
+) {
+  const height = Math.min(targetHeight, sourceHeight) & ~1;
+  const width = Math.round((sourceWidth * height) / sourceHeight / 2) * 2;
+  return { width, height };
+}
+
+export class SlotEncoder {
+  private decoder: VideoDecoder | null = null;
+  private encoder: VideoEncoder | null = null;
+  private canvas: OffscreenCanvas;
+  private ctx: OffscreenCanvasRenderingContext2D;
+  /** 解碼器下一個要餵的 sample（解碼順序）；-1 = 還沒開始。 */
+  private fed = -1;
+  /** 下一個「可以接著轉」的時段。 */
+  private nextSlot = -1;
+  private decoded: VideoFrame[] = [];
+  private encoded: EncodedSlot["frames"] = [];
+  private failure: Error | null = null;
+  private pendingKey = false;
+  config: EncoderOutputConfig | null = null;
+  readonly width: number;
+  readonly height: number;
+
+  constructor(
+    private readonly model: SourceModel,
+    private readonly target: TranscodeTarget,
+    private readonly codecs: Codecs = browserCodecs(),
+  ) {
+    const entry = model.video.entry;
+    if (entry.kind !== "video") throw new Error("沒有影像");
+    const size = outputSize(entry.width, entry.height, target.height);
+    this.width = size.width;
+    this.height = size.height;
+    this.canvas = codecs.createCanvas(this.width, this.height);
+    const ctx = this.canvas.getContext("2d");
+    if (!ctx) throw new Error("無法建立畫布");
+    this.ctx = ctx;
+  }
+
+  private sourceCodec(): string {
+    const m = /codecs="([^"]+)"/.exec(this.model.video.mime);
+    if (!m) throw new Error("片源 codec 字串");
+    return m[1]!;
+  }
+
+  private open() {
+    this.close();
+    const entry = this.model.video.entry;
+    if (entry.kind !== "video") throw new Error("沒有影像");
+    this.decoder = new this.codecs.VideoDecoder({
+      output: (frame) => this.decoded.push(frame),
+      error: (e) =>
+        (this.failure = e instanceof Error ? e : new Error(String(e))),
+    });
+    this.decoder.configure({
+      codec: this.sourceCodec(),
+      description: entry.config,
+      hardwareAcceleration: "prefer-hardware",
+    });
+    this.encoder = new this.codecs.VideoEncoder({
+      output: (chunk, meta) => {
+        const decoderConfig = meta?.decoderConfig;
+        if (decoderConfig?.description) {
+          const description = new Uint8Array(
+            decoderConfig.description as ArrayBuffer,
+          );
+          this.config = {
+            codec: decoderConfig.codec,
+            description,
+            width: this.width,
+            height: this.height,
+          };
+        }
+        const data = new Uint8Array(chunk.byteLength);
+        chunk.copyTo(data);
+        this.encoded.push({
+          timestamp: chunk.timestamp,
+          duration: chunk.duration ?? 0,
+          key: chunk.type === "key",
+          data,
+        });
+      },
+      error: (e) =>
+        (this.failure = e instanceof Error ? e : new Error(String(e))),
+    });
+    this.encoder.configure({
+      codec: encoderCodec(this.width, this.height),
+      width: this.width,
+      height: this.height,
+      bitrate: this.target.bitrate,
+      bitrateMode: "variable",
+      latencyMode: "quality",
+      avc: { format: "avc" },
+      hardwareAcceleration: "prefer-hardware",
+    });
+  }
+
+  /** 解碼器得從 `index` 所在或之前的入口開始。 */
+  private restartAt(index: number) {
+    const rows = this.model.plan.rows;
+    let entry = index;
+    while (entry > 0 && !(rows[entry]![2] & SegFlag.entry)) entry--;
+    this.open();
+    this.fed = this.model.plan.video[entry]!.first;
+    this.nextSlot = entry;
+  }
+
+  private timeOf(seconds: number) {
+    return Math.round(seconds * 1e6);
+  }
+
+  private async feedUntil(sampleEnd: number) {
+    const video = this.model.video;
+    const end = Math.min(sampleEnd, video.samples.length);
+    if (this.fed >= end) return;
+    const data = await video.readSlice(this.fed, end - this.fed);
+    for (let i = this.fed; i < end; i++) {
+      const s = video.samples[i]!;
+      const chunk = new EncodedVideoChunk({
+        type: s.key ? "key" : "delta",
+        timestamp: Math.round((s.pts / video.timescale) * 1e6),
+        duration: Math.round((s.duration / video.timescale) * 1e6),
+        data: data[i - this.fed]!,
+      });
+      this.decoder!.decode(chunk);
+    }
+    this.fed = end;
+  }
+
+  /** 轉碼第 `index` 個時段；回傳這段的輸出。 */
+  async encode(index: number): Promise<EncodedSlot> {
+    const started = this.codecs.now();
+    if (index !== this.nextSlot) this.restartAt(index);
+    const rows = this.model.plan.rows;
+    const slices = this.model.plan.video;
+    for (let slot = this.nextSlot; slot <= index; slot++) {
+      const from = this.timeOf(rows[slot]![0]);
+      const to = this.timeOf(rows[slot]![1]);
+      const last = slot === rows.length - 1;
+      // 餵到下一個時段的結尾，確保這個時段的畫面都已輸出（B 幀重排）；最後一段直接 flush。
+      const next = slices[slot + 1];
+      await this.feedUntil(
+        next ? next.first + next.count : this.model.video.samples.length,
+      );
+      if (last || !next) await this.decoder!.flush();
+      else await this.waitDecodedPast(to);
+      this.pendingKey = true;
+      for (;;) {
+        const frame = this.decoded[0];
+        if (!frame || frame.timestamp >= to) break;
+        this.decoded.shift();
+        if (frame.timestamp < from) {
+          frame.close();
+          continue;
+        }
+        this.ctx.drawImage(frame, 0, 0, this.width, this.height);
+        const scaled = new VideoFrame(this.canvas, {
+          timestamp: frame.timestamp,
+          duration: frame.duration ?? undefined,
+        });
+        frame.close();
+        this.encoder!.encode(scaled, { keyFrame: this.pendingKey });
+        this.pendingKey = false;
+        scaled.close();
+      }
+      await this.encoder!.flush();
+      if (this.failure) throw this.failure;
+      const frames = this.encoded.filter(
+        (f) => f.timestamp >= from && f.timestamp < to,
+      );
+      this.encoded = [];
+      this.nextSlot = slot + 1;
+      if (slot === index)
+        return { frames, elapsedMs: this.codecs.now() - started };
+    }
+    throw new Error("轉碼時段超出範圍");
+  }
+
+  /** 等解碼器吐出時間戳 ≥ `to` 的畫面（或已經吐出），最多等 2 秒。 */
+  private async waitDecodedPast(to: number) {
+    const deadline = this.codecs.now() + 2000;
+    while (
+      !this.decoded.some((f) => f.timestamp >= to) &&
+      this.codecs.now() < deadline
+    ) {
+      if (this.failure) throw this.failure;
+      if (
+        this.decoder!.decodeQueueSize === 0 &&
+        this.decoded.length > 0 &&
+        this.decoded.at(-1)!.timestamp >= to
+      )
+        break;
+      await new Promise((r) => setTimeout(r, 5));
+    }
+  }
+
+  close() {
+    for (const f of this.decoded) f.close();
+    this.decoded = [];
+    if (this.decoder && this.decoder.state !== "closed") this.decoder.close();
+    if (this.encoder && this.encoder.state !== "closed") this.encoder.close();
+    this.decoder = null;
+    this.encoder = null;
+  }
+}

@@ -71,15 +71,20 @@ export class PassthroughViewer {
    * `bitrateKbps` 改取 pt-data 的收到速率。
    */
   report(now = performance.now()): {
-    tier?: "passthrough" | "live";
+    tier?: "passthrough" | "transcode" | "live";
     driftMs?: number;
     bitrateKbps?: number;
   } {
     if (this.tier === "pending") return {};
     if (this.tier === "live") return { tier: "live" };
     const stats = this.session?.stats();
-    const out: { tier: "passthrough"; driftMs?: number; bitrateKbps?: number } =
-      { tier: "passthrough" };
+    const out: {
+      tier: "passthrough" | "transcode";
+      driftMs?: number;
+      bitrateKbps?: number;
+    } = {
+      tier: this.session?.mseTier() ?? "passthrough",
+    };
     if (stats?.driftMs !== null && stats?.driftMs !== undefined)
       out.driftMs = Math.max(
         -600_000,
@@ -99,6 +104,11 @@ export class PassthroughViewer {
       this.lastAt = now;
     }
     return out;
+  }
+
+  /** MSE 模式時是原片還是第二層轉碼。 */
+  mseTier(): "passthrough" | "transcode" {
+    return this.session?.mseTier() ?? "passthrough";
   }
 
   /** 全房等待提示（附錄 I §4）：`self` = 自己在名單上。 */

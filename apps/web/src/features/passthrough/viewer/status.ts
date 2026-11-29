@@ -1,5 +1,7 @@
 /** 收看端 `status`（附錄 B §4、F §4）：每 250 ms 一則，可替換。 */
+import { localChunkLimit, PASSTHROUGH_VERSION } from "../protocol/constants";
 import type { ViewerMessage } from "../protocol/messages";
+import { isTypeSupported, mediaSourceKind } from "./mse-sink";
 import type { MseSink } from "./mse-sink";
 import type { EpochReceiver } from "./receiver";
 import type { SyncResult } from "./sync-driver";
@@ -49,4 +51,27 @@ export function buildStatus(input: {
       ...(sink.tracks.length > 1 ? { audio: receiver.nextToAppend[1] } : {}),
     },
   };
+}
+
+/** `hello`（附錄 B §4、F §3）：版本、自己的 chunk 上限與能力。 */
+export function helloMessage(
+  sctpMaxMessageSize: number | null,
+): Extract<ViewerMessage, { type: "hello" }> {
+  return {
+    type: "hello",
+    version: PASSTHROUGH_VERSION,
+    chunk: localChunkLimit(sctpMaxMessageSize),
+    caps: {
+      mse: mediaSourceKind(),
+      h264: isTypeSupported('video/mp4; codecs="avc1.42E01E"'),
+      platform: navigator.platform.slice(0, 64),
+    },
+  };
+}
+
+export async function sha256Hex(data: Uint8Array<ArrayBuffer>) {
+  const digest = await crypto.subtle.digest("SHA-256", data);
+  return [...new Uint8Array(digest)]
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
 }

@@ -3,19 +3,20 @@ import { expect, type Page } from "@playwright/test";
 import { submitJoin } from "./join-room";
 
 // T-142（ADR 0007 第一層）：房主開「原片直送（實驗）」後，收看端用 MSE 播放原片，並對房主同步。
-const FIXTURE = fileURLToPath(
-  new URL("./fixtures/h264-gop2-30s-aac.mp4", import.meta.url),
-);
+const fixturePath = (name: string) =>
+  fileURLToPath(new URL(`./fixtures/${name}.mp4`, import.meta.url));
 
-export async function hostRoom(host: Page) {
+export async function hostRoom(host: Page, name = "h264-gop2-30s-aac") {
   await host.goto("/");
   await host.getByLabel("你的暱稱").first().fill("房主");
   await host.getByRole("button", { name: "建立房間", exact: true }).click();
   const code = host.getByTestId("invite-code");
   await expect(code).toHaveText(/^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
   await host.getByTestId("passthrough-switch").check();
-  await host.getByLabel("選擇影片").setInputFiles(FIXTURE);
-  await expect(host.getByText("檢查通過，可以播放。")).toBeVisible();
+  await host.getByLabel("選擇影片").setInputFiles(fixturePath(name));
+  await expect(host.getByText("檢查通過，可以播放。")).toBeVisible({
+    timeout: 20_000,
+  });
   await expect(host.getByText("正在分析片源…")).toBeHidden();
   // 30 秒的素材：循環播放，避免在斷言前播完（播完重播時收看端照跳轉處理）。
   await host.locator("video").evaluate((video: HTMLVideoElement) => {
@@ -25,7 +26,7 @@ export async function hostRoom(host: Page) {
   await host.getByRole("button", { name: "開始直播", exact: true }).click();
   await expect(
     host.getByRole("heading", {
-      name: "直播中：h264-gop2-30s-aac",
+      name: `直播中：${name}`,
       exact: true,
     }),
   ).toBeVisible();

@@ -27,7 +27,7 @@ import { entryAfter, entryAtOrBefore } from "../segment/segtable";
 import { estimateEntry } from "../sync/entry-select";
 import { ROOM_WAIT } from "../sync/room-wait";
 import { DataSender, type SenderClock } from "./sender";
-import type { SegmentStore } from "./segment-store";
+import type { PeerStore } from "./segment-store";
 import type { SourceModel } from "./source-model";
 
 export const HOST_TIMEOUTS = {
@@ -42,7 +42,10 @@ export const HOST_TIMEOUTS = {
 export interface PeerSource {
   config: number;
   model: SourceModel;
-  store: SegmentStore;
+  store: PeerStore;
+  /** 第二層（只轉碼畫面）時為 `transcode`，影像 MIME 改用轉碼輸出的（ADR 0007 D6）。 */
+  tier?: "passthrough" | "transcode";
+  videoMime?: string;
 }
 
 export interface PeerEnv {
@@ -53,7 +56,13 @@ export interface PeerEnv {
   hostClock(): number;
   /** 目前的 `state`（給新 epoch 選入口與定位用）。 */
   state(): StateMessage | null;
-  onTier(memberId: string, tier: "passthrough" | "live", reason?: string): void;
+  onTier(
+    memberId: string,
+    tier: "passthrough" | "transcode" | "live",
+    reason?: string,
+  ): void;
+  /** 收看端解不了目前的來源時，換下一個（例如原片 → 第二層）；沒有就 null（第三層）。 */
+  nextSource?(session: HostPeerSession, current: PeerSource): PeerSource | null;
   /**
    * 房間預算（附錄 C §5）：這位收看者此刻的配速（bit/s）；`null` = 放不下原片，改第三層。
    * 省略時用預設配速（單元測試）。
@@ -111,12 +120,17 @@ export class HostPeerSession {
     link.closed.addEventListener("abort", () => this.close(), { once: true });
   }
 
-  get tier(): "passthrough" | "live" | "pending" {
-    return this.phase === "live"
-      ? "live"
-      : this.phase === "serving"
-        ? "passthrough"
-        : "pending";
+  get tier(): "passthrough" | "transcode" | "live" | "pending" {
+    if (this.phase === "live") return "live";
+    if (this.phase !== "serving") return "pending";
+    return this.source?.tier ?? "passthrough";
+  }
+
+  /** 收看端回報能解 H.264（`hello.caps.h264`），第二層的前提。 */
+  h264 = false;
+
+  get currentSource(): PeerSource | null {
+    return this.source;
   }
 
   /** 換片或開始原片直送：新的 config 從 `probe` 重新開始。null = 不送原片。 */
@@ -221,6 +235,7 @@ export class HostPeerSession {
           m.chunk,
         );
         if (this.chunk <= 64) return this.fallback("chunk");
+        this.h264 = m.caps.h264;
         if (this.source === null) return this.fallback("no-source");
         if (this.source === undefined) {
           this.disarm();
@@ -230,8 +245,12 @@ export class HostPeerSession {
         return this.probe();
       case "probeResult":
         if (this.phase !== "probe" || m.config !== this.source?.config) return;
-        if (!m.video || (this.source.model.audio && !m.audio))
-          return this.fallback("codec");
+        if (!m.video || (this.source.model.audio && !m.audio)) {
+          const next = this.env.nextSource?.(this, this.source);
+          if (!next) return this.fallback("codec");
+          this.source = next;
+          return this.probe();
+        }
         this.phase = "path";
         return this.checkPath();
       case "ready":
@@ -285,7 +304,7 @@ export class HostPeerSession {
     this.send({
       type: "probe",
       config: source.config,
-      video: source.model.video.mime,
+      video: source.videoMime ?? source.model.video.mime,
       ...(source.model.audio ? { audio: source.model.audio.mime } : {}),
     });
     this.arm(HOST_TIMEOUTS.probe, "probe");
@@ -329,9 +348,9 @@ export class HostPeerSession {
     this.send({
       type: "config",
       config: source.config,
-      tier: "passthrough",
+      tier: source.tier ?? "passthrough",
       chunk: this.chunk,
-      video: conf(0, model.video.mime),
+      video: conf(0, source.videoMime ?? model.video.mime),
       ...(model.audio ? { audio: conf(1, model.audio.mime) } : {}),
       offset: model.timeline.offset,
       start: interval.start,
@@ -454,7 +473,7 @@ export class HostPeerSession {
     if (this.phase === "ready") {
       this.phase = "serving";
       void this.link.setMediaPaused(true).catch(() => this.fallback("pause"));
-      this.env.onTier(this.link.memberId, "passthrough");
+      this.env.onTier(this.link.memberId, source.tier ?? "passthrough");
     }
     this.heard();
   }

@@ -10,13 +10,14 @@ import type { HostPassthroughHook, HostPeerLink } from "../../transport";
 import { allocateBudget } from "../budget/allocate";
 import type { StateMessage } from "../protocol/messages";
 import { RoomWaitController, type WaitAction } from "../sync/room-wait";
+import { TranscodeManager } from "../transcode/manager";
 import { HostStateTracker, type HostStateEnv } from "./host-state";
 import { HostPeerSession, type PeerSource } from "./peer-session";
 import { SegmentStore } from "./segment-store";
 import { openSource } from "./source-model";
-import { belowSource, type RoomTarget } from "./source-quality";
+import type { RoomTarget } from "./source-quality";
 
-export type MemberTier = "pending" | "passthrough" | "live";
+export type MemberTier = "pending" | "passthrough" | "transcode" | "live";
 
 export interface PassthroughHostView {
   /** 片源分析中。 */
@@ -73,11 +74,39 @@ export class PassthroughHost {
   private selfAction = 0;
   /** 第三層的現行 P2P maxBitrate（房間畫質解析後）。 */
   private liveBitrate = 8_000_000;
-  private roomTarget: RoomTarget | null = null;
   private rebalancing = false;
+  /** 第二層（ADR 0007 D6）：一種畫質只轉一份。 */
+  private transcode = new TranscodeManager(() => ++this.config);
   private listeners = new Set<() => void>();
 
-  constructor(private readonly env = realEnv()) {}
+  constructor(private readonly env = realEnv()) {
+    this.transcode.onChange = () => this.applySource();
+    this.transcode.onSlow = () => {
+      for (const s of this.sessions.values())
+        if (s.tier === "transcode") s.fallback("transcode-slow");
+    };
+  }
+
+  /** 房間畫質（已解析的編碼目標）；低於片源時全房改第二層（D8）。 */
+  setRoomTarget(target: RoomTarget) {
+    this.liveBitrate = target.maxBitrate;
+    this.transcode.setTarget(target);
+    if (!this.transcode.pending) this.rebalance();
+  }
+
+  /** 這位收看者此刻該用哪個來源：畫質低於片源時只能第二層；否則原片優先。 */
+  private preferred(): PeerSource | null {
+    if (this.transcode.required()) return this.transcode.source;
+    return this.source;
+  }
+
+  private nextSource(
+    session: HostPeerSession,
+    current: PeerSource,
+  ): PeerSource | null {
+    const t = this.transcode.source;
+    return current.tier !== "transcode" && session.h264 && t ? t : null;
+  }
 
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
@@ -109,12 +138,13 @@ export class PassthroughHost {
   async setFile(file: Blob | null) {
     const token = ++this.fileToken;
     this.source = null;
+    // 分析中不要把收看者推到第三層（applySource 在分析中遇到 null 會略過）。
+    this.update({ analyzing: !!file, sourceIssue: null, audioNotice: null });
+    this.transcode.setSource(null, null);
     if (!file) {
-      this.update({ analyzing: false, sourceIssue: null, audioNotice: null });
       this.applySource();
       return;
     }
-    this.update({ analyzing: true, sourceIssue: null, audioNotice: null });
     const resolved = await resolvePassthroughSource(file);
     const opened = await openSource(resolved.blob);
     if (token !== this.fileToken) return;
@@ -125,11 +155,14 @@ export class PassthroughHost {
       return;
     }
     this.config++;
+    const store = new SegmentStore(opened.model);
     this.source = {
       config: this.config,
       model: opened.model,
-      store: new SegmentStore(opened.model),
+      store,
+      tier: "passthrough",
     };
+    this.transcode.setSource(opened.model, store);
     if (this.tracker) this.tracker.config = this.config;
     this.update({ analyzing: false, audioNotice: opened.model.audioNotice });
     this.applySource();
@@ -137,16 +170,19 @@ export class PassthroughHost {
 
   private applySource() {
     const preferred = this.preferred();
-    for (const session of this.sessions.values()) session.setSource(preferred);
-  }
-
-  private preferred(): PeerSource | null {
-    const source = this.source;
-    return source &&
-      this.roomTarget &&
-      belowSource(source.model, this.roomTarget)
-      ? null
-      : source;
+    if (!preferred && (this.view.analyzing || this.transcode.pending)) return;
+    const transcoded = this.transcode.source;
+    for (const session of this.sessions.values()) {
+      const current = session.currentSource;
+      if (current?.tier === "transcode") {
+        // 第二層的人：重新產生（新 config）時跟著換；第二層不能用了就照偏好重來。
+        if (transcoded && current.config !== transcoded.config)
+          session.setSource(transcoded);
+        else if (!transcoded) session.setSource(preferred);
+        continue;
+      }
+      if (current !== preferred) session.setSource(preferred);
+    }
   }
 
   private state(): StateMessage | null {
@@ -176,15 +212,6 @@ export class PassthroughHost {
     this.rebalance();
   }
 
-  /** 房間畫質改變時（第三層預留用）。 */
-  setRoomTarget(target: RoomTarget) {
-    const before = this.preferred();
-    this.roomTarget = target;
-    this.liveBitrate = target.maxBitrate;
-    if (!this.view.analyzing && this.preferred() !== before) this.applySource();
-    this.rebalance();
-  }
-
   /** 附錄 C §5：依加入順序分配；回傳這位收看者的配速，放不下原片時 null。 */
   private budget(session: HostPeerSession, catchingUp: boolean): number | null {
     const model = this.source?.model;
@@ -193,17 +220,29 @@ export class PassthroughHost {
     const result = allocateBudget({
       uploadBps: this.view.uploadBps,
       sourceBps: model.bitrate,
-      transcodeBps: null, // 第二層在 T-144
+      transcodeBps: this.transcode.bitrate,
       liveMaxBitrate: this.liveBitrate,
       viewers: sessions.map((s) => ({
         id: s.link.memberId,
-        candidate: s.tier === "live" || !s.capable ? 3 : 1,
+        candidate:
+          s.tier === "live" || !s.capable
+            ? 3
+            : s.currentSource?.tier === "transcode"
+              ? 2
+              : 1,
         catchingUp: s === session ? catchingUp : s.catchingUp,
         relayed: s.link.path() === "relay",
       })),
     });
     const seat = result.seats[sessions.indexOf(session)];
-    return seat?.tier === 1 ? seat.rateBps : null;
+    const mine = session.currentSource?.tier === "transcode" ? 2 : 1;
+    if (seat?.tier === 2 && mine === 1 && this.transcode.source) {
+      // 原片放不下、轉碼放得下：降到第二層（D8），換來源重新握手。
+      const t = this.transcode.source;
+      queueMicrotask(() => session.setSource(t));
+      return null;
+    }
+    return seat?.tier === mine ? seat.rateBps : null;
   }
 
   private rebalance() {
@@ -229,6 +268,7 @@ export class PassthroughHost {
         if (tier === "live") this.applyWait(this.wait.remove(memberId));
       },
       budget: (s, catchingUp) => this.budget(s, catchingUp),
+      nextSource: (s, current) => this.nextSource(s, current),
       onChange: () => this.rebalance(),
       onStatus: (s, m) => {
         const state = this.state();
@@ -256,7 +296,7 @@ export class PassthroughHost {
     });
     this.sessions.set(link, session);
     this.setTier(link.memberId, "pending");
-    if (!this.view.analyzing) session.setSource(this.preferred());
+    session.setSource(this.preferred());
     link.closed.addEventListener(
       "abort",
       () => {
@@ -357,6 +397,7 @@ export class PassthroughHost {
   }
 
   destroy() {
+    this.transcode.close();
     this.env.clearInterval(this.waitTimer);
     this.detachManual?.();
     this.fileToken++;

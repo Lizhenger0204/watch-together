@@ -12,8 +12,6 @@ import {
   LEAD_BYTES_DEFAULT,
   LEAD_BYTES_MIN,
   leadSeconds,
-  localChunkLimit,
-  PASSTHROUGH_VERSION,
 } from "../protocol/constants";
 import { PieceAssembler } from "../protocol/frame";
 import { sha256Hex } from "../protocol/piece-hash";
@@ -28,14 +26,9 @@ import {
 } from "../protocol/messages";
 import type { TrackId } from "../request/plan";
 import type { SegRow } from "../segment/segtable";
-import {
-  isTypeSupported,
-  mediaSourceKind,
-  MseSink,
-  QuotaError,
-} from "./mse-sink";
+import { isTypeSupported, MseSink, QuotaError } from "./mse-sink";
 import { EpochReceiver, type SegInfo } from "./receiver";
-import { buildStatus } from "./status";
+import { buildStatus, helloMessage, sha256Hex } from "./status";
 import { canResumeStreaming } from "./streaming-position";
 import { entryReady, logSync, outsideEpoch } from "./epoch-rules";
 import { WaitDriver } from "./wait-driver";
@@ -114,17 +107,7 @@ export class ViewerLinkSession {
       channel.onclose = () => this.goLive("ctl-closed");
       channel.onbufferedamountlow = () => this.flushCtl();
       channel.bufferedAmountLowThreshold = 16 * 1024;
-      const hello = () =>
-        this.send({
-          type: "hello",
-          version: PASSTHROUGH_VERSION,
-          chunk: localChunkLimit(this.link.sctpMaxMessageSize),
-          caps: {
-            mse: mediaSourceKind(),
-            h264: isTypeSupported('video/mp4; codecs="avc1.42E01E"'),
-            platform: navigator.platform.slice(0, 64),
-          },
-        });
+      const hello = () => this.send(helloMessage(this.link.sctpMaxMessageSize));
       if (channel.readyState === "open") hello();
       else channel.onopen = hello;
       return;
@@ -403,6 +386,11 @@ export class ViewerLinkSession {
   }
 
   private entryLatch = { epoch: -1 };
+
+  /** MSE 模式時是原片還是第二層轉碼（ADR 0007 D6）。 */
+  mseTier(): "passthrough" | "transcode" {
+    return this.config?.tier === "transcode" ? "transcode" : "passthrough";
+  }
 
   /** 全房等待中（給播放器顯示）。 */
   waitNotice(): "self" | "others" | null {

@@ -7,6 +7,14 @@ import { PIECE_BYTES } from "../protocol/constants";
 import { packageSlice, pieceHashes } from "../segment/package";
 import type { SourceModel, SourceTrack } from "./source-model";
 
+/** 房主協定 session 用的片段來源（原片 `SegmentStore` 或第二層 `TranscodeStore`）。 */
+export interface PeerStore {
+  tracks(): (0 | 1)[];
+  size(track: 0 | 1, index: number): number;
+  init(track: 0 | 1): Promise<PackagedSegment>;
+  segment(track: 0 | 1, index: number): Promise<PackagedSegment>;
+}
+
 export interface PackagedSegment {
   bytes: Uint8Array<ArrayBuffer>;
   pieces: string[];
