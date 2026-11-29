@@ -103,7 +103,7 @@
 | | `revoke` | `{ grantId }` |
 | | `position` | `{ config, epoch, entry, until, rateHint }`：回應 `ready`；`until` 是追趕範圍的終點 |
 | | `rate` | `{ config, epoch, hostRateBps, edges: [{ from, edgeRateBps }] }`：給接收端的配額更新 |
-| | `state` | B §4 的欄位，以 `seekId` 取代 `epoch`；另加 `seekTarget`（本 `seekId` 的固定落點）與 `waitingFor: memberId[]`（全房等待名單，空陣列 = 沒有等待；附錄 I） |
+| | `state` | B §4 的欄位，以 `seekId` 取代 `epoch`；另加 `seekTarget`（本 `seekId` 的固定落點）、`waitId`（等待代號，沒有等待時為 null）與 `waitingFor: memberId[]`（全房等待名單，空陣列 = 沒有等待；附錄 I） |
 | | `dataSwitch` | `{ dataId }` |
 | | `drop` | `{ peer }`：不要再向他拿 |
 | | `audit` | `{ auditId, config, index, track, piece }`（附錄 D §5） |

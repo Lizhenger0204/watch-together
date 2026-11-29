@@ -143,11 +143,11 @@ W3C 規格對 `latencyMode: 'quality'` 只說「SHOULD optimize for encoding qua
 
 ## §7 Windows 實測（GPT，2026-11-27，RTX 3080、Chrome 158）
 
-完整數據、方法與 HEVC 片庫掃描見 [Windows 實測](assets/0007/windows-findings.md)，原始結果在 `assets/0007/results/windows-*.json`。五支本機片（1080P 30 fps、1080P 60 fps 錄影（全片只有 19.1 秒）、4K 兩支、8K 一支），WebCodecs 每組轉 30 秒、WebRTC 每組連線 40 秒。
+完整數據、方法與 HEVC 片庫掃描見 [Windows 實測](assets/0007/windows-findings.md)，原始結果在 `assets/0007/results/windows-*.json`。五支本機片（1080P 30 fps、1080P 60 fps 錄影（全片只有 19.1 秒）、4K 兩支、8K 一支），WebCodecs 每組最多轉 30 秒（短錄影取全片）、WebRTC 每組連線 40 秒。
 
 **結論**：
 
-1. **NVENC 的 VBR／CBR 都用不滿目標。** 以下範圍不計《鏡之孤城》（片頭畫面簡單，軟硬體都只需約 1 Mbps）：轉 1080P／8M 時實送 3.88～7.02 Mbps，目標拉到 15M 也只有 4.13～11.06 Mbps；4K（《FX 戰士》OP，37.7 Mbps 片源）轉 2160P／25M 只有 5.19 Mbps、平均 QP 35.2。VBR 與 CBR 最多差 59 kbps。同一個硬體路徑用固定 QP 22 能輸出 8.70～30.31 Mbps：同一硬體在固定 QP 下能輸出更多位元，自動速率控制留下了餘額；Chrome／驅動內部採用的策略（例如 VBR 是否回退到 CBR）無法從 API 確認。
+1. **NVENC 的 VBR／CBR 都用不滿目標。** 以下範圍不計《鏡之孤城》（片頭畫面簡單，軟硬體都只需約 1 Mbps）：轉 1080P／8M 時實送 3.88～7.02 Mbps，目標拉到 15M 也只有 4.13～11.06 Mbps（含《鏡之孤城》時 8M 為 0.73～7.02、15M 為 0.73～11.06）；4K（《FX 戰士》OP，37.7 Mbps 片源）轉 2160P／25M 只有 5.19 Mbps、平均 QP 35.2。VBR 與 CBR 最多差 59 kbps。同一個硬體路徑用固定 QP 22 能輸出 8.70～30.31 Mbps：同一硬體在固定 QP 下能輸出更多位元，自動速率控制留下了餘額；Chrome／驅動內部採用的策略（例如 VBR 是否回退到 CBR）無法從 API 確認。
 2. **boost（`maxBitrate` × 1.5）仍未達 8 Mbps。** WebRTC 42001f（D3D12 硬體）1080P／8M 穩態 2.89～6.07 Mbps（含《鏡之孤城》為 0.90～6.07），boost 後 2.77～6.59 Mbps（含為 1.06～6.59），全部 < 8 Mbps；多組被降到 1280×720 或 960×540，`op78` 在 boost 下從 720P 升到 1080P 但仍只有 5.88 Mbps。→ D12 不做（使用者 2026-11-29）。
 3. **軟體 4K 掉幀。** 42e01f（OpenH264）1080P 位元率較接近目標（15M 實送 10.53～13.57 Mbps，含《鏡之孤城》為 1.61～13.57），但 4K／25M 只送出 9.75 Mbps、**18.2 fps**（片源 23.98），8K 轉 1080P 約 22 fps。WebCodecs 的軟體編碼不受即時限制，4K／25M 可實送 22.01 Mbps、QP 19.1。
 4. **HEVC 入口**：本機 27 部 HEVC 共 4,869 個 IDR、0 個 CRA，帶前導畫面的 0／27，D5 的入口限制不會排除這批片源（`scan-hevc-gop.mjs`；x265 open-GOP 測試片驗證了正例）。

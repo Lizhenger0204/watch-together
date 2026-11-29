@@ -78,7 +78,7 @@
 | `probeResult` | `{ config, video: boolean, audio: boolean }` |
 | `ready` | `{ config, epoch, dataId }` |
 | `fail` | `{ config, reason }` |
-| `status` | `{ config, epoch, dataId, presentedTime, aligned, receivedBytes, appendedBytes, aheadBytes, aheadSeconds, buffered: { video, audio }, state: 'awaitingClick' \| 'buffering' \| 'playing' \| 'paused' \| 'stuck', driftMs, seekId, lagMs, ready }`；`aligned` 見附錄 C §3，`seekId`、`lagMs`（落後量，≥ 0，沒有有效對時為 null）、`ready` 見附錄 I；`buffered` 每軌最多 4 段 `[start, end]`（輸出時間） |
+| `status` | `{ config, epoch, dataId, presentedTime, aligned, receivedBytes, appendedBytes, aheadBytes, aheadSeconds, buffered: { video, audio }, state: 'awaitingClick' \| 'buffering' \| 'playing' \| 'paused' \| 'stuck', driftMs, seekId, lagMs, readyWaitId }`；`aligned` 見附錄 C §3，`seekId`、`lagMs`（落後量，≥ 0，沒有有效對時為 null）、`readyWaitId` 見附錄 I；`buffered` 每軌最多 4 段 `[start, end]`（輸出時間） |
 | `quota` | `{ config, epoch }` |
 | `streaming` | `{ config, on: boolean, buffered? }` |
 | `retry` | `{ config }` |
@@ -138,7 +138,7 @@
 | 握手任一步逾期、`fail` | 降一層 |
 | 版本不符、協定錯誤（§2、§4、附錄 C §4 的累計值檢查） | 關閉 `pt-ctl` 與 `pt-data`，第三層；同一連線不再嘗試 |
 | 送出 `position` 後 10 秒仍未對齊（不計房主暫停與 `awaitingClick`，附錄 F §2） | 降一層（附錄 C §3） |
-| 收看者被踢、離開、連線結束 | 房主關閉連線與頻道，丟棄該收看者的所有狀態 |
+| 收看者被踢、離開、連線結束 | 房主關閉連線與頻道，丟棄該收看者的**連線狀態**；以 `memberId` 計的次數（附錄 I §7、D8 的降層紀錄）保留到本次直播結束 |
 
 ## §8 `protocol.md` 變動（各任務搬入）
 
