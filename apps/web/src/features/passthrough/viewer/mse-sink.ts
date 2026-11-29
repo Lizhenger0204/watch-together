@@ -1,3 +1,4 @@
+import { ptLog } from "../protocol/debug";
 /**
  * 收看端的 MSE 管理（自寫，ADR 0007 附錄 B §3～§4、C §1、F §2；hls.js 未通過門檻）。
  *
@@ -75,6 +76,7 @@ export class MseSink {
   private ended = false;
   private generation = 0;
   private destroyed = false;
+  private trimming = false;
   onStreaming: ((on: boolean) => void) | null = null;
 
   constructor(private readonly config: SinkConfig) {
@@ -140,7 +142,8 @@ export class MseSink {
     if (track === 1 && this.config.audioStart !== undefined) {
       // 先放寬再設定，避免 start > 舊 end 時丟出例外。
       b.appendWindowEnd = Infinity;
-      b.appendWindowStart = this.config.audioStart;
+      // append window 不可為負（輸出時間軸在 0 之前的 AAC priming 本來就要丟掉）。
+      b.appendWindowStart = Math.max(0, this.config.audioStart);
       b.appendWindowEnd = this.config.audioEnd ?? Infinity;
     } else {
       b.appendWindowStart = 0;
@@ -238,7 +241,13 @@ export class MseSink {
       this.mediaSource.addEventListener("sourceclose", done);
       try {
         lane.buffer.remove(start, end);
-      } catch {
+      } catch (error) {
+        ptLog(
+          "sink remove failed",
+          start,
+          end,
+          error instanceof Error ? error.message : String(error),
+        );
         done();
       }
     });
@@ -266,9 +275,21 @@ export class MseSink {
 
   /** 清已播緩衝：`before` 之前的範圍。 */
   async trim(before: number) {
-    const generation = this.generation;
-    for (const lane of this.lanes.values())
-      if (before > 0) await this.removeRange(lane, 0, before, generation);
+    // 不重入、只在真的有舊資料時清；重設（新 epoch）會作廢排隊中的清除，
+    // 否則舊的清除會在新 epoch 附加之後才執行，把剛附加的入口段刪掉。
+    if (this.trimming || !(before > 0)) return;
+    const gen = this.generation;
+    this.trimming = true;
+    try {
+      for (const lane of this.lanes.values()) {
+        if (gen !== this.generation) return;
+        const ranges = lane.buffer.buffered;
+        if (ranges.length === 0 || ranges.start(0) >= before) continue;
+        await this.removeRange(lane, 0, before, gen);
+      }
+    } finally {
+      this.trimming = false;
+    }
   }
 
   buffered(track: Track): [number, number][] {

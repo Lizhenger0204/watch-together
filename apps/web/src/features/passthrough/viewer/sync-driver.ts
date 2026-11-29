@@ -33,6 +33,8 @@ export interface SyncResult {
   lagMs: number | null;
   aligned: boolean;
   playing: boolean;
+  /** 狀態機此刻的狀態（診斷用）。 */
+  state: string;
   /** 狀態機此刻等待的範圍（`waitData`）。 */
   waitRange: { from: number; to: number } | null;
 }
@@ -162,6 +164,7 @@ export class SyncDriver {
       aligned,
       playing: !v.paused,
       waitRange: decision.waitRange,
+      state: decision.state,
     };
   }
 

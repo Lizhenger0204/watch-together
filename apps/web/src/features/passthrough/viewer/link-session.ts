@@ -37,7 +37,7 @@ import {
 import { EpochReceiver, type SegInfo } from "./receiver";
 import { buildStatus } from "./status";
 import { canResumeStreaming } from "./streaming-position";
-import { outsideEpoch } from "./epoch-rules";
+import { entryReady, logSync, outsideEpoch } from "./epoch-rules";
 import { WaitDriver } from "./wait-driver";
 import { SyncDriver, type SyncResult } from "./sync-driver";
 
@@ -89,6 +89,7 @@ export class ViewerLinkSession {
   private streamingOff = false;
   private lastEpochAt = 0;
   private lastDriftMs: number | null = null;
+  private lastDiag = "";
   private wait = new WaitDriver(
     () => this.state,
     () => this.env.selfId(),
@@ -311,12 +312,12 @@ export class ViewerLinkSession {
     this.lastEpochAt = now();
     const epoch = this.epoch;
     this.readyTries = 0;
-    this.sendReady(config.config, epoch);
     const sink = this.sink;
     const reset = sink.reset().catch(() => {
       if (this.sink === sink && this.epoch === epoch) this.fail("mse");
     });
     this.resetting = reset;
+    this.sendReady(config.config, epoch);
     await reset;
     if (this.resetting === reset) this.resetting = null;
   }
@@ -410,24 +411,7 @@ export class ViewerLinkSession {
     void this.newEpoch();
   }
 
-  private entryEpoch = -1;
-
-  private entryReady(
-    receiver: EpochReceiver | null,
-    sink: MseSink,
-    entryTime: number,
-  ) {
-    if (!receiver) return false;
-    if (this.entryEpoch === receiver.epoch) return true;
-    if (
-      receiver.appendedBytes > 0 &&
-      sink.covers(entryTime, entryTime + 0.05)
-    ) {
-      this.entryEpoch = receiver.epoch;
-      return true;
-    }
-    return false;
-  }
+  private entryLatch = { epoch: -1 };
 
   /** 全房等待中（給播放器顯示）。 */
   waitNotice(): "self" | "others" | null {
@@ -487,7 +471,7 @@ export class ViewerLinkSession {
       offset: estimate?.offset ?? null,
       localClock: clock(),
       // 入口資料到齊後在這個 epoch 內一直有效（之後清已播緩衝會裁掉入口段）。
-      hasEntryData: this.entryReady(receiver, sink, entryTime),
+      hasEntryData: entryReady(this.entryLatch, receiver, sink, entryTime),
       entryTime,
       hasBuffer: (at, seconds) => {
         const to = Math.min(at + seconds, end);
@@ -500,6 +484,12 @@ export class ViewerLinkSession {
       frame: config.frame ?? 1 / 30,
       lastFrame: config.lastFrame ?? end - (config.frame ?? 1 / 30),
       epochKey: `${config.config}:${this.epoch}`,
+    });
+    this.lastDiag = logSync(this.lastDiag, result, this.epoch, now(), {
+      t: this.env.video()?.currentTime ?? 0,
+      receiver,
+      sink,
+      entryTime,
     });
     if (
       receiver &&
