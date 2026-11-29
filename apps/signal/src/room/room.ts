@@ -44,6 +44,25 @@ export type RoomState = {
   hostDisconnectedAt?: number | null;
   /** 加入冪等鍵的紀錄（join-key.ts）。舊房間沒有此欄位。 */
   joinKeys?: JoinKeyRecord[];
+  /** 最近一次配發的直播世代（只增不減，swarm-signaling.md §3）。舊房間沒有此欄位，視為 0。 */
+  liveSeq?: number;
+  /** 收看者之間的配對（swarm-signaling.md §4）。舊房間沒有此欄位。 */
+  swarm?: SwarmState;
+};
+
+export type SwarmPair = {
+  pairId: number;
+  a: string;
+  aConn: string;
+  b: string;
+  bConn: string;
+  liveId: number;
+};
+
+export type SwarmState = {
+  on: boolean;
+  nextPairId: number;
+  pairs: SwarmPair[];
 };
 
 export type Online = ReadonlySet<string>;

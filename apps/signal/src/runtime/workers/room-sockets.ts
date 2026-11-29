@@ -4,6 +4,10 @@ export type Attachment = {
   memberId: string | null;
   authDeadline: number;
   lastActivityAt?: number;
+  /** 驗證成功時配發的連線 ID（swarm-signaling.md §2）。 */
+  connId?: string;
+  /** 這條連線宣告的 `swarm:hello` 版本；沒宣告時不存在。 */
+  swarm?: number;
 };
 
 export function attachmentOf(ws: WebSocket): Attachment | null {
@@ -18,7 +22,7 @@ export function socketsOf(ctx: DurableObjectState, memberId: string) {
 
 const WS_OPEN = 1;
 
-function isOpenSocket(ws: WebSocket) {
+export function isOpenSocket(ws: WebSocket) {
   return ws.readyState === undefined || ws.readyState === WS_OPEN;
 }
 
@@ -43,6 +47,7 @@ export function acceptMember(
   ws: WebSocket,
   memberId: string,
   now = Date.now(),
+  connId?: string,
 ) {
   for (const other of socketsOf(ctx, memberId)) {
     other.serializeAttachment({
@@ -55,6 +60,7 @@ export function acceptMember(
     memberId,
     authDeadline: 0,
     lastActivityAt: now,
+    ...(connId !== undefined ? { connId } : {}),
   } satisfies Attachment);
 }
 

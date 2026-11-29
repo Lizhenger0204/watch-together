@@ -111,6 +111,8 @@ export async function connect(roomId: string) {
         }),
       ),
     next,
+    /** 目前收件匣裡有沒有這種訊息（不取出）。 */
+    has: (type: ServerMessage["type"]) => inbox.some((m) => m.type === type),
     closedWith,
     close: () => ws.close(1000),
   };

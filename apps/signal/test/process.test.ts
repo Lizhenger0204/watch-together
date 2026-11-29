@@ -288,6 +288,14 @@ describe("房主操作", () => {
       live: true,
       title: "電影",
       startedAt: T0 + 10,
+      liveId: 1,
+    });
+    expect(outcome.state.liveSeq).toBe(1);
+    expect(sentTo(outcome.effects, "host")).toContainEqual({
+      type: "ack",
+      reqId: "1",
+      ok: true,
+      liveId: 1,
     });
     expect(typesTo(outcome.effects, "a")).toEqual(["stream:status"]);
     expect(sentTo(outcome.effects, "host")).toEqual(

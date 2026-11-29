@@ -3,6 +3,7 @@ import {
   CHAT_RATE_LIMIT_WINDOW_MS,
   PROTOCOL_VERSION,
   parseClientMessage,
+  type ServerMessage,
 } from "@project/shared";
 import { DurableObject } from "cloudflare:workers";
 import type { RoomMember } from "../../app";
@@ -39,6 +40,13 @@ import {
   type Effect,
 } from "../../signaling/process";
 import { ChatRateLimiter } from "../../signaling/chat-rate-limit";
+import { membersForHost, reconcileSwarm } from "../../signaling/swarm";
+import {
+  connsOf,
+  generateConnId,
+  markSwarm,
+  socketsOfConn,
+} from "./room-swarm";
 import { INVITE_DIRECTORY_NAME, type Env } from "./env";
 import { roomClosedSocket } from "./room-closed-socket";
 
@@ -103,6 +111,15 @@ export class RoomDO extends DurableObject<Env> {
     void ctx.blockConcurrencyWhile(async () => {
       this.room = (await ctx.storage.get<RoomState>(STATE_KEY)) ?? null;
       this.closing = (await ctx.storage.get<Closing>(CLOSING_KEY)) ?? null;
+      // 喚醒後用休眠連線的 attachment 重新確認配對（swarm-signaling.md §4）。
+      if (this.room?.swarm) {
+        const woke = reconcileSwarm(this.room, connsOf(ctx));
+        if (woke.state !== this.room) {
+          await ctx.storage.put(STATE_KEY, woke.state);
+          this.room = woke.state;
+          this.apply(woke.effects, null);
+        }
+      }
       await ctx.storage.transaction(async (txn) => {
         const saved = await txn.get<Retry>(RETRY_KEY);
         if (saved?.at === null) return;
@@ -543,11 +560,13 @@ export class RoomDO extends DurableObject<Env> {
         authNow,
       );
       if (outcome.accepted) {
+        const connId = generateConnId();
         await this.saveTransition(outcome.state, {
           accepted: ws,
+          acceptedConn: { memberId: outcome.memberId, connId },
           acceptedHeartbeatAt: authNow + this.config.heartbeatTimeoutMs,
         });
-        acceptMember(this.ctx, ws, outcome.memberId, authNow);
+        acceptMember(this.ctx, ws, outcome.memberId, authNow, connId);
       }
       this.apply(outcome.effects, ws);
       return;
@@ -568,7 +587,12 @@ export class RoomDO extends DurableObject<Env> {
       message,
       this.online(),
       now,
-      { generateId, chatLimiter: this.chatLimiter },
+      {
+        generateId,
+        chatLimiter: this.chatLimiter,
+        conns: connsOf(this.ctx),
+        senderConn: attachment.connId,
+      },
     );
     if (outcome.state !== before) await this.saveTransition(outcome.state);
     this.apply(outcome.effects, ws);
@@ -860,17 +884,39 @@ export class RoomDO extends DurableObject<Env> {
 
   private apply(effects: Effect[], conn: WebSocket | null) {
     for (const effect of effects) {
+      const to = effect.to;
       const targets =
-        "conn" in effect.to
+        "conn" in to
           ? conn
             ? [conn]
             : []
-          : socketsOf(this.ctx, effect.to.memberId);
+          : "connId" in to
+            ? socketsOfConn(this.ctx, to.connId)
+            : socketsOf(this.ctx, to.memberId);
       for (const ws of targets) {
-        if (effect.kind === "send") this.sendTo(ws, effect.message);
+        if (effect.kind === "send") {
+          const isHost =
+            "memberId" in to &&
+            this.room !== null &&
+            findMember(this.room, to.memberId)?.role === "host";
+          this.sendTo(
+            ws,
+            isHost ? this.forHost(effect.message) : effect.message,
+          );
+        } else if (effect.kind === "markSwarm") markSwarm(ws, effect.version);
         else closeSocket(ws, effect.code, effect.reason);
       }
     }
+  }
+
+  /** 給房主的成員資訊附上收看者目前的連線（swarm-signaling.md §2）。 */
+  private forHost(message: ServerMessage): ServerMessage {
+    if (message.type !== "room:members" && message.type !== "room:snapshot")
+      return message;
+    return {
+      ...message,
+      members: membersForHost(message.members, connsOf(this.ctx)),
+    };
   }
 
   private async saveTransition(
@@ -878,15 +924,29 @@ export class RoomDO extends DurableObject<Env> {
     {
       departed,
       accepted,
+      acceptedConn,
       closingSocket,
       acceptedHeartbeatAt,
     }: {
       departed?: string;
       accepted?: WebSocket;
+      acceptedConn?: { memberId: string; connId: string };
       closingSocket?: WebSocket;
       acceptedHeartbeatAt?: number;
     } = {},
   ) {
+    // 配對與觸發的變更同一筆交易撤銷（swarm-signaling.md §4）。
+    const swarm = reconcileSwarm(
+      next,
+      connsOf(this.ctx, {
+        exclude: closingSocket,
+        accepted:
+          accepted && acceptedConn
+            ? { ws: accepted, ...acceptedConn }
+            : undefined,
+      }),
+    );
+    next = swarm.state;
     const before = this.room;
     const retired = await this.ctx.storage.transaction(async (txn) => {
       const targets = before
@@ -912,6 +972,7 @@ export class RoomDO extends DurableObject<Env> {
       return targets;
     });
     this.room = next;
+    this.apply(swarm.effects, null);
     this.closeRetired(retired);
   }
 
