@@ -1,3 +1,4 @@
+import { PassthroughViewer } from "../passthrough/viewer/engine";
 import {
   MEMBER_STATUS_INTERVAL_MS,
   type ClientMessageOf,
@@ -104,6 +105,8 @@ export class ViewerSession {
   };
   private readonly listeners = new Set<() => void>();
   private readonly createTransport: CreateViewerTransport;
+  /** 原片直送（ADR 0007）：P2P 連線一律接上；房主沒開時不會送 probe，維持第三層。 */
+  readonly passthrough = new PassthroughViewer();
   private readonly timers: SessionTimers;
 
   constructor(private readonly options: ViewerSessionOptions) {
@@ -170,6 +173,7 @@ export class ViewerSession {
     this.detachClient = undefined;
     this.resetSocket();
     this.destroyed = true;
+    this.passthrough.destroy();
     this.listeners.clear();
   }
 
@@ -193,6 +197,7 @@ export class ViewerSession {
         this.teardown();
         this.awaitingSnapshot = false;
         this.member = message.you.role === "member";
+        this.passthrough.selfId = message.you.memberId;
         this.mode = message.room.mode;
         this.live = message.stream.live;
         this.lastReported = null;
@@ -259,6 +264,7 @@ export class ViewerSession {
         mode: this.mode,
         roomId: this.options.roomId,
         token: this.options.token,
+        passthrough: this.mode === "p2p" ? this.passthrough.hook : undefined,
       });
     } catch (error) {
       this.fail(error);
@@ -402,6 +408,9 @@ export class ViewerSession {
       if (this.stats.packetLoss !== undefined)
         status.packetLoss = this.stats.packetLoss;
     }
+    // 原片直送（ADR 0007）：tier、driftMs；第一層的 bitrateKbps 取 pt-data 收到速率。
+    const passthrough = this.passthrough.report();
+    Object.assign(status, passthrough);
     this.lastReported = state;
     this.options.client.send({ type: "member:status", ...status });
   }

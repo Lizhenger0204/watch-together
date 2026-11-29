@@ -1,0 +1,185 @@
+/**
+ * 房主端對一位收看者的資料送出（附錄 C §4 條件 1、2；附錄 F §2、§3）。
+ *
+ * - 每次只送一塊；送完一塊重新挑下一塊（依片段開始時間，INIT 最優先），不在小塊中間插入。
+ * - 配速：`vt` 不超前現在 15 ms 以上；每塊送出後 `vt += bytes × 8 / rate`；`vt` 最多落後現在 50 ms。
+ * - 背壓：`bufferedAmount > 1 MiB` 時等 `bufferedamountlow`（門檻 256 KiB）。
+ * - `cancel` 在下一個小塊邊界生效；閘門關著時不送任何原片資料（附錄 H）。
+ */
+import type { RtcDataChannel } from "../../transport";
+import {
+  INIT_INDEX,
+  KiB,
+  MiB,
+  PIECE_BYTES,
+  pieceCount,
+} from "../protocol/constants";
+import { FrameKind, framePiece, type Track } from "../protocol/frame";
+import type { PackagedSegment } from "./segment-store";
+
+export interface SendRequest {
+  reqId: number;
+  config: number;
+  track: Track;
+  /** null = INIT。 */
+  index: number | null;
+  pieces: [number, number];
+  /** 片段開始時間（秒），INIT 為 -Infinity。 */
+  start: number;
+  load: () => Promise<PackagedSegment>;
+}
+
+export interface SenderClock {
+  now(): number;
+  sleep(ms: number): Promise<void>;
+}
+
+const HIGH_WATER = 1 * MiB;
+const LOW_WATER = 256 * KiB;
+
+export class DataSender {
+  private queue: SendRequest[] = [];
+  private nextPiece = new Map<number, number>();
+  private running = false;
+  private stopped = false;
+  private vt = 0;
+  private gateOpen = true;
+  sentBytes = 0;
+  rateBps = 8_000_000;
+
+  constructor(
+    private channel: RtcDataChannel,
+    private chunk: number,
+    private readonly clock: SenderClock,
+  ) {
+    channel.bufferedAmountLowThreshold = LOW_WATER;
+  }
+
+  /** 換新的 `pt-data`（`dataSwitch`）：舊頻道上的請求由呼叫端取消。 */
+  setChannel(channel: RtcDataChannel) {
+    this.channel = channel;
+    channel.bufferedAmountLowThreshold = LOW_WATER;
+  }
+
+  setGate(open: boolean) {
+    this.gateOpen = open;
+    if (!open) {
+      this.queue = [];
+      this.nextPiece.clear();
+    } else this.pump();
+  }
+
+  /** 目前排隊中、尚未送出的位元組（附錄 F §2 房主端檢查「在途 ≤ 16 MiB」）。 */
+  queuedBytes(sizeOf: (r: SendRequest) => number): number {
+    return this.queue.reduce((sum, r) => sum + sizeOf(r), 0);
+  }
+
+  has(reqId: number) {
+    return this.queue.some((r) => r.reqId === reqId);
+  }
+
+  enqueue(request: SendRequest) {
+    if (this.stopped || !this.gateOpen) return;
+    this.queue.push(request);
+    this.nextPiece.set(request.reqId, request.pieces[0]);
+    this.pump();
+  }
+
+  cancel(reqId: number) {
+    this.queue = this.queue.filter((r) => r.reqId !== reqId);
+    this.nextPiece.delete(reqId);
+  }
+
+  /** 取消符合條件的請求（換 config／epoch、換頻道）。 */
+  cancelWhere(predicate: (r: SendRequest) => boolean) {
+    for (const r of this.queue.filter(predicate)) this.cancel(r.reqId);
+  }
+
+  stop() {
+    this.stopped = true;
+    this.queue = [];
+  }
+
+  private pick(): SendRequest | undefined {
+    let best: SendRequest | undefined;
+    for (const r of this.queue) if (!best || r.start < best.start) best = r;
+    return best;
+  }
+
+  private pump() {
+    if (this.running || this.stopped) return;
+    this.running = true;
+    void this.run().finally(() => {
+      this.running = false;
+      if (this.queue.length > 0 && !this.stopped && this.gateOpen) this.pump();
+    });
+  }
+
+  private async waitDrain() {
+    while (this.channel.bufferedAmount > HIGH_WATER && !this.stopped) {
+      const channel = this.channel;
+      await new Promise<void>((resolve) => {
+        const done = () => {
+          if (channel.onbufferedamountlow === done)
+            channel.onbufferedamountlow = null;
+          resolve();
+        };
+        channel.onbufferedamountlow = done;
+        // 頻道關閉時不會再有 bufferedamountlow。
+        void this.clock.sleep(1000).then(done);
+      });
+    }
+  }
+
+  private async pace(bytes: number) {
+    const now = this.clock.now();
+    this.vt = Math.max(this.vt, now - 50);
+    if (this.vt > now + 15) await this.clock.sleep(this.vt - now - 15);
+    this.vt += ((bytes * 8) / this.rateBps) * 1000;
+  }
+
+  private async run() {
+    for (;;) {
+      if (this.stopped || !this.gateOpen) return;
+      const request = this.pick();
+      if (!request) return;
+      let segment: PackagedSegment;
+      try {
+        segment = await request.load();
+      } catch {
+        this.cancel(request.reqId);
+        continue;
+      }
+      if (!this.queue.includes(request) || !this.gateOpen) continue;
+      const piece = this.nextPiece.get(request.reqId)!;
+      const total = pieceCount(segment.bytes.byteLength);
+      if (piece >= Math.min(request.pieces[1], total)) {
+        this.cancel(request.reqId);
+        continue;
+      }
+      const bytes = segment.bytes.subarray(
+        piece * PIECE_BYTES,
+        Math.min(segment.bytes.byteLength, (piece + 1) * PIECE_BYTES),
+      );
+      await this.pace(bytes.byteLength);
+      await this.waitDrain();
+      if (this.stopped || !this.gateOpen || this.channel.readyState !== "open")
+        return;
+      if (!this.queue.includes(request)) continue;
+      const header = {
+        kind: request.index === null ? FrameKind.init : FrameKind.segment,
+        track: request.track,
+        piece,
+        config: request.config,
+        index: request.index ?? INIT_INDEX,
+        reqId: request.reqId,
+      };
+      for (const frame of framePiece(header, bytes, this.chunk))
+        this.channel.send(frame);
+      this.sentBytes += bytes.byteLength;
+      this.nextPiece.set(request.reqId, piece + 1);
+      if (piece + 1 >= Math.min(request.pieces[1], total))
+        this.cancel(request.reqId);
+    }
+  }
+}

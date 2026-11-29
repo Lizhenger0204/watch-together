@@ -5,6 +5,8 @@ import {
   type Quality,
 } from "@project/shared";
 import { SignalTimeoutError } from "../../lib/signal";
+import { passthroughPreference } from "../../lib/storage";
+import { PassthroughHost } from "../passthrough/host/engine";
 import {
   type CreateHostTransport,
   type HostTransport,
@@ -59,6 +61,9 @@ export abstract class HostSessionBase {
   protected abstract transport: HostTransport | null;
   /** Safari 模式（streaming.md §2）：只在房主本機，建立傳輸時帶入，切換時套用到現有傳輸。 */
   protected safariMode = false;
+  /** 原片直送引擎（docs/specs/passthrough.md）；房間頁把房主 `<video>` 與片源檔交給它。 */
+  readonly passthrough = new PassthroughHost();
+  protected passthroughOn = passthroughPreference.get();
 
   protected abstract publish(): void;
   protected abstract resetEncoderHealth(): void;
@@ -77,6 +82,17 @@ export abstract class HostSessionBase {
     this.safariMode = on;
     this.resetEncoderHealth();
     this.transport?.setSafariMode(on);
+    this.publish();
+  }
+
+  /**
+   * 原片直送（實驗）開關：pt-ctl 要在第一次 offer 前建立，所以只在沒有直播傳輸時切換，
+   * 下一次開播（或切模式重建傳輸）才生效。
+   */
+  setPassthrough(on: boolean): void {
+    if (this.destroyed || this.transport || this.passthroughOn === on) return;
+    this.passthroughOn = on;
+    passthroughPreference.set(on);
     this.publish();
   }
 
@@ -167,9 +183,14 @@ export abstract class HostSessionBase {
       mode: this.mode,
       quality: (this.appliedTarget = this.encodingTarget()),
       safariMode: this.safariMode,
+      passthrough:
+        this.mode === "p2p" && this.passthroughOn
+          ? this.passthrough.hook
+          : undefined,
       roomId: this.options.roomId,
       token: this.options.token,
     });
+    this.passthrough.setRoomTarget(this.appliedTarget);
     transport.onStats((stats) => {
       if (current()) this.handleStats(stats);
     });

@@ -27,14 +27,18 @@ export type AudioEntry =
       format: "opus";
       channels: number;
       sampleRate: number;
-      opusHead: Uint8Array;
+      /** WebM／Ogg 的 OpusHead（MKV），或 MP4 已有的 dOps 內容（二擇一）。 */
+      opusHead?: Uint8Array;
+      dops?: Uint8Array;
     }
   | {
       kind: "audio";
       format: "flac";
       channels: number;
       sampleRate: number;
-      streamInfo: Uint8Array;
+      /** "fLaC"＋metadata blocks（MKV），或 MP4 已有的 dfLa 內容（含 version／flags，二擇一）。 */
+      streamInfo?: Uint8Array;
+      dfla?: Uint8Array;
     };
 
 export type TrackEntry = VideoEntry | AudioEntry;
@@ -164,13 +168,17 @@ function audioSampleEntry(entry: AudioEntry): Bytes {
       return box(
         "Opus",
         audioSampleEntryHeader(entry.channels, 48000),
-        opusHeadToDops(entry.opusHead),
+        entry.dops
+          ? box("dOps", entry.dops)
+          : opusHeadToDops(entry.opusHead ?? new Uint8Array()),
       );
     case "flac":
       return box(
         "fLaC",
         audioSampleEntryHeader(entry.channels, entry.sampleRate),
-        flacToDfla(entry.streamInfo),
+        entry.dfla
+          ? box("dfLa", entry.dfla)
+          : flacToDfla(entry.streamInfo ?? new Uint8Array()),
       );
   }
 }

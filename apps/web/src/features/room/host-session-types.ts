@@ -48,6 +48,8 @@ export type HostSessionView = {
   encoderLagging: boolean;
   /** Safari 模式（streaming.md §2）：只在房主本機生效，預設關閉。 */
   safariMode: boolean;
+  /** 原片直送（實驗，ADR 0007）：房主本機開關，預設關閉，只能在沒有直播傳輸時切換。 */
+  passthrough: boolean;
 };
 
 /** 兩份畫面狀態的每個欄位都相同（欄位都是基本值或同一個物件參照）。 */

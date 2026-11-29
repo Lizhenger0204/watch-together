@@ -16,90 +16,27 @@ import {
   SidebarTabs,
   StreamSettings,
   qualityButtonLabel,
+  usePassthroughHost,
   useRoom,
   useUnreadChat,
 } from "../features/room";
-import type { HostPhase } from "../features/room/host-session-types";
 import {
   forgetRoomIdentity,
   formatMbps,
   roomExit,
   uploadHint,
-  type RoomView,
 } from "../features/room/room-state";
 import { useLeaveRoom } from "../features/room/use-leave-room";
-import { ApiError } from "../lib/api";
 import { navigate } from "../lib/router";
-import type { ConnectionState } from "../lib/signal";
 import { liveIntent, roomToken } from "../lib/storage";
+import {
+  closedMessage,
+  ConnectionNotice,
+  hostTitle,
+  useActionError,
+} from "./room-page-parts";
 
 type Room = ReturnType<typeof useRoom>;
-
-/** 留在房間頁顯示的結束畫面（4000、驗證後的 4400）。要回首頁的情況見 roomExit。 */
-function closedMessage(
-  view: RoomView,
-): { title: string; detail: string } | null {
-  const c = view.connection;
-  if (c.status !== "closed") return null;
-  switch (c.reason) {
-    case "replaced":
-      return {
-        title: "你在另一個分頁開了這個房間",
-        detail: "同一個人只能在一個分頁使用。要在這裡繼續，請重新整理。",
-      };
-    case "bad_request":
-      return {
-        title: "網頁版本已更新",
-        detail: "請重新整理頁面。",
-      };
-    default:
-      return null;
-  }
-}
-
-function ConnectionNotice({ connection }: { connection: ConnectionState }) {
-  if (connection.status === "connecting") return <Notice>連線中…</Notice>;
-  if (connection.status === "reconnecting") {
-    return (
-      <Notice tone="warning">
-        連線中斷，正在重新連線（第 {connection.attempt} 次）…
-      </Notice>
-    );
-  }
-  return null;
-}
-
-function useActionError() {
-  const [error, setError] = useState("");
-  const run = (promise: Promise<unknown> | undefined) => {
-    setError("");
-    promise?.catch((e: unknown) =>
-      setError(e instanceof ApiError ? e.message : "操作失敗，請稍後再試。"),
-    );
-  };
-  return { error, run, clear: () => setError("") };
-}
-
-function hostTitle(
-  phase: HostPhase,
-  liveTitle: string | null,
-  localTitle: string,
-) {
-  switch (phase) {
-    case "live":
-      return `直播中：${liveTitle ?? ""}`;
-    case "starting":
-      return "開播中…";
-    case "stopping":
-      return "停止直播中…";
-    case "switching":
-      return "切換中…";
-    case "waiting":
-      return "直播暫停中";
-    default:
-      return localTitle || "選擇要播放的影片";
-  }
-}
 
 /**
  * 房主畫面。開播、停播、換片、切模式與重新驗證後恢復直播都交給 HostSession
@@ -152,6 +89,13 @@ function HostView({
   ).length;
   const hostMember = view.members.find((m) => m.role === "host");
   const { phase } = session;
+  const passthrough = usePassthroughHost(
+    host,
+    source,
+    session.passthrough,
+    phase === "idle",
+    view.members,
+  );
   const busy =
     phase === "starting" || phase === "stopping" || phase === "switching";
   const bitrate = view.room
@@ -317,6 +261,7 @@ function HostView({
               youId={youId}
               isHost
               memberStatus={view.memberStatus}
+              tierLabels={passthrough.tierLabels}
               onKick={(memberId) => run(actions.kick(memberId))}
             />
             {view.room && (
@@ -327,6 +272,7 @@ function HostView({
                 busy={busy || !online}
                 onModeChange={(mode) => host.setMode(mode)}
                 onLockedChange={(locked) => run(actions.updateRoom({ locked }))}
+                passthrough={passthrough.switchProps}
               />
             )}
           </div>

@@ -26,8 +26,11 @@ export function MemberList({
   youId,
   isHost,
   memberStatus,
+  tierLabels,
   onKick,
 }: {
+  /** 房主本機的原片直送層級標籤（ADR 0007 D8），依 memberId。 */
+  tierLabels?: Readonly<Record<string, string>>;
   members: Member[];
   youId: string;
   isHost: boolean;
@@ -42,10 +45,15 @@ export function MemberList({
       </h3>
       <ul className="divide-y divide-zinc-100 lg:max-h-40 lg:overflow-y-auto">
         {members.map((member) => {
-          const status =
+          const base =
             member.role === "member" && member.online
               ? quality(memberStatus[member.memberId])
               : null;
+          const tier = member.online
+            ? tierLabels?.[member.memberId]
+            : undefined;
+          const status =
+            base && tier ? `${tier}・${base}` : (base ?? tier ?? null);
           return (
             <li
               key={member.memberId}

@@ -33,3 +33,45 @@
 - **入口間距**：只要求「開頭 10 秒內有入口」（附錄 B §3「片源在 10 秒內找不到可用入口」）。之後入口之間的間距不擋片源，由附錄 C §3 的估計（> 10 秒降層）處理，避免 x264 預設（keyint 250、23.976 fps ≈ 10.4 秒）整支片被停用。
 - **封裝位移 O** 取整數秒，兩軌共用，任何 timescale 都能精確表示。
 - **時段邊界** `b_i` = 第 i 段起所有影像 sample 的最小 PTS；音訊依 PTS 放進 `[b_i, b_{i+1})`。
+
+## 5. `pt-ctl` 訊息（T-142 起實作；zod schema 在 `features/passthrough/protocol/messages.ts`）
+
+欄位以附錄 B §4、F §4、I 為準，下面列出 T-142 實作的子集與實作上的定案。所有訊息單則 ≤ 16 KiB；`status`、`state`、`ping` 是可替換訊息（控制頻道 `bufferedAmount` > 16 KiB 時只保留最新一份）。
+
+| 方向 | type | 實作上的定案 |
+| --- | --- | --- |
+| 收看者 → 房主 | `hello` | `{ version, chunk, caps: { mse, h264, platform } }`；`chunk = min(64 KiB, 自己的 sctp.maxMessageSize)` |
+| | `probeResult` | `{ config, video, audio }`；有音軌但 `audio = false` 時房主改第三層 |
+| | `ready` | `{ config, epoch }`；`epoch` 由收看端配發、遞增；開新 epoch 時**先**送再清緩衝 |
+| | `req`／`cancel` | `index = null` 表示 INIT；`pieces = [a, b)`；`reqId` 在同一條連線內遞增 |
+| | `status` | 附錄 B §4 欄位；`nextIndex: { video, audio? }`；T-142 的 `readyWaitId` 一律 null（全房等待在 T-143） |
+| | `fail` | `reason`：`mse`、`append`、`quota`、`position`（T-144 前第二層不可用，全部改第三層） |
+| | `quota`、`streaming`、`ping` | 同附錄 |
+| 房主 → 收看者 | `probe` | `{ config, video: MIME, audio?: MIME }` |
+| | `config` | `tier: 'passthrough'` 時帶 `chunk`、`video`／`audio`（`mime`、`init: { size, pieces }`）、`offset`（整數秒 O）、`start`、`end`、`audioStart`／`audioEnd`、`bitrate`、`frame`、`lastFrame`、`segments`；`tier: 'live'` 時只有 `reason` |
+| | `segtable` | `{ config, page, first, segs: [[start, end, flags], …], last }`，每頁最多 300 列 |
+| | `seg` | `{ config, index, tracks: [{ track, size, pieces: [sha256…] }] }`；T-142 沒有 `sources`（來源只有房主） |
+| | `position` | `{ config, epoch, entry, until, rateHint }`；`entry` 是入口段的**時段序號** |
+| | `state` | `{ config, seekId, playing, ended, mediaTime, hostClock, rate, seekTarget, waitId, waitingFor }` |
+| | `nack`、`reposition`、`pong` | 同附錄 |
+
+## 6. 第一層的流程與退路（T-142）
+
+- 房主開關「原片直送（實驗）」在 `StreamSettings`，只在 P2P、沒有直播傳輸時可切換；開啟時提示收看者會拿到原片壓縮資料。
+- 房主：`HostSession.passthrough`（`PassthroughHost`）分析片源（`resolvePassthroughSource` → `openSource`），每次換片配發新 `config`；每條連線一個 `HostPeerSession`。
+- 收看端：`ViewerSession.passthrough`（`PassthroughViewer`）一律接上 P2P 連線；房主沒開時不會送 `probe`，維持第三層。`tier = 'passthrough'` 時播放器不綁 `srcObject`，`<video>` 交給 MSE。
+- 退回第三層（房主清媒體暫停旗標、送 `config { tier: 'live' }`）：hello 5 秒、probe 3 秒、路徑 5 秒、ready 5 秒、定位 10 秒（不計房主暫停與等點擊）逾期；`fail`；協定錯誤；`pt-ctl` 關閉；5 秒沒有 `status`／`ping`；路徑為 `relay`。收看端在 `pt-ctl` 關閉或 5 秒沒有 `state`／`pong` 時自己改回 `srcObject`。
+- 速率（T-143 前沒有房間預算）：未對齊時 `max(8 Mbps, 6 b)`，對齊後 `max(8 Mbps, 1.5 b)`。
+
+## 7. 選層、層級回報與全房等待（T-143）
+
+- **開關預設開啟**：房主「原片直送（實驗）」記住上次的選擇（`localStorage` 的 `passthrough`），沒存過時開啟。散布（T-147）仍預設關閉。
+- **上傳頻寬**：開關下方由房主自選（20／50／100／200／500／1000 Mbps，預設 100）。房間預算 = × 0.7，依附錄 C §5 依加入順序分配；放不下原片的人改第三層（原因 `budget`）。經 TURN 的人先扣預留（附錄 H）。換上傳頻寬、有人加入／離開／對齊／改層時重新分配。第二層在 T-144 前不可用。
+- **層級回報**：收看端每 5 秒的 `member:status` 帶 `tier`（`passthrough`／`live`）與 `driftMs`（protocol.md `MemberStatus`）；第一層的 `bitrateKbps` 取 pt-data 的收到速率。伺服器逐欄轉給房主。
+- **房主成員列表**：在房主本機依引擎的層級顯示「原片直送」「即時轉播」「中繼・即時轉播」（經 TURN）。中繼的判斷只在本機，不送伺服器。
+- **收看端提示**：右上角顯示「原片直送」；從原片降到即時轉播時顯示「已改用即時轉播」5 秒。
+- **全房等待**（附錄 I）：
+  - 房主：`RoomWaitController` 收每則合格 `status`，參與者 = 第一層、本次直播對齊過、不在「點擊開始觀看」。開始等待時引擎暫停房主 `<video>`，`state` 帶 `waitId`／`waitingFor`；準備好後自動播放。逾時或第 3 次觸發的人改第三層（原因 `wait-wait-timeout`／`wait-repeat`）。
+  - 房主操作：開關區塊顯示「等待 XXX 緩衝中…」與「略過並繼續」「保持暫停」；等待中房主按播放＝略過，跳轉＝取消等待且完成後繼續播放。
+  - 收看端：名單上的人急件範圍改為 `[E, min(E + 2 秒, end))`；`readyWaitId` 依附錄 I §4 判定（`presentationTime` 晚於界線、每一軌已附加、同位置跳轉的 `seeked` 後備）。畫面左上角顯示「緩衝中，其他人正在等你」或「等待其他人緩衝」。
+- **尚未實作**：「重試原片」（D8，同一人 5 分鐘一次）。

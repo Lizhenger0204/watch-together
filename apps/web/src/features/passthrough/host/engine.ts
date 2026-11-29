@@ -1,0 +1,368 @@
+/**
+ * 房主端原片直送引擎：把傳輸層的 link、片源與房主 `<video>` 接起來（docs/specs/passthrough.md）。
+ *
+ * 房間層在「原片直送（實驗）」開啟時，把 `hook` 交給 `createHostTransport({ passthrough })`；
+ * 關閉時不交（傳輸層行為完全不變）。每次換片配發新的 `config`。
+ */
+import { ptLog } from "../protocol/debug";
+import { resolvePassthroughSource } from "../../source/passthrough-source";
+import type { HostPassthroughHook, HostPeerLink } from "../../transport";
+import { allocateBudget } from "../budget/allocate";
+import type { StateMessage } from "../protocol/messages";
+import { RoomWaitController, type WaitAction } from "../sync/room-wait";
+import { HostStateTracker, type HostStateEnv } from "./host-state";
+import { HostPeerSession, type PeerSource } from "./peer-session";
+import { SegmentStore } from "./segment-store";
+import { openSource } from "./source-model";
+import { belowSource, type RoomTarget } from "./source-quality";
+
+export type MemberTier = "pending" | "passthrough" | "live";
+
+export interface PassthroughHostView {
+  /** 片源分析中。 */
+  analyzing: boolean;
+  /** 片源不能原片直送的原因（全房走第三層）；null = 可以或沒有片源。 */
+  sourceIssue: string | null;
+  /** 有音軌但不支援，只送影像（ADR D5）。 */
+  audioNotice: string | null;
+  /** 每位收看者目前的層級（只在房主本機顯示）。 */
+  tiers: Readonly<Record<string, MemberTier>>;
+  /** 每位收看者改第三層的原因（budget、relay、codec……），只在房主本機顯示。 */
+  reasons: Readonly<Record<string, string>>;
+  /** 房主選的上傳頻寬（bit/s，ADR 0007 D4：第一版由房主自選）。 */
+  uploadBps: number;
+  /** 全房等待中的名單（附錄 I）；沒有等待時 null。 */
+  waiting: readonly string[] | null;
+}
+
+const realEnv = (): HostStateEnv & {
+  setTimeout(fn: () => void, ms: number): unknown;
+  clearTimeout(id: unknown): void;
+  sleep(ms: number): Promise<void>;
+} => ({
+  now: () => performance.now(),
+  hostClock: () => performance.timeOrigin + performance.now(),
+  setInterval: (fn, ms) => setInterval(fn, ms),
+  clearInterval: (id) => clearInterval(id as ReturnType<typeof setInterval>),
+  setTimeout: (fn, ms) => setTimeout(fn, ms),
+  clearTimeout: (id) => clearTimeout(id as ReturnType<typeof setTimeout>),
+  sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+});
+
+export class PassthroughHost {
+  readonly hook: HostPassthroughHook = {
+    onPeerLink: (link) => this.addLink(link),
+  };
+  private sessions = new Map<HostPeerLink, HostPeerSession>();
+  private source: PeerSource | null = null;
+  private config = 0;
+  private tracker: HostStateTracker | null = null;
+  private fileToken = 0;
+  private view: PassthroughHostView = {
+    analyzing: false,
+    sourceIssue: null,
+    audioNotice: null,
+    tiers: {},
+    reasons: {},
+    uploadBps: 100e6,
+    waiting: null,
+  };
+  private wait = new RoomWaitController();
+  private waitTimer: unknown = null;
+  /** 引擎自己對房主 `<video>` 下的 play／pause（不當成房主手動操作）。 */
+  private selfAction = 0;
+  /** 第三層的現行 P2P maxBitrate（房間畫質解析後）。 */
+  private liveBitrate = 8_000_000;
+  private roomTarget: RoomTarget | null = null;
+  private rebalancing = false;
+  private listeners = new Set<() => void>();
+
+  constructor(private readonly env = realEnv()) {}
+
+  subscribe = (listener: () => void) => {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  };
+  getView = () => this.view;
+
+  private update(patch: Partial<PassthroughHostView>) {
+    this.view = { ...this.view, ...patch };
+    for (const listener of [...this.listeners]) listener();
+  }
+
+  attachVideo(video: HTMLVideoElement | null) {
+    this.tracker?.destroy();
+    this.detachManual?.();
+    this.detachManual = video ? this.watchManual(video) : null;
+    if (!this.waitTimer)
+      this.waitTimer = this.env.setInterval(
+        () => this.applyWait(this.wait.tick(this.env.now())),
+        1000,
+      );
+    this.tracker = video
+      ? new HostStateTracker(video, this.env, (state) => this.broadcast(state))
+      : null;
+    if (this.tracker) this.tracker.config = this.source?.config ?? 0;
+  }
+
+  /** 換片（或清除）。分析失敗時全房第三層，原因顯示給房主。 */
+  async setFile(file: Blob | null) {
+    const token = ++this.fileToken;
+    this.source = null;
+    if (!file) {
+      this.update({ analyzing: false, sourceIssue: null, audioNotice: null });
+      this.applySource();
+      return;
+    }
+    this.update({ analyzing: true, sourceIssue: null, audioNotice: null });
+    const resolved = await resolvePassthroughSource(file);
+    const opened = await openSource(resolved.blob);
+    if (token !== this.fileToken) return;
+    ptLog("host source", opened.ok ? "ok" : opened.reason);
+    if (!opened.ok) {
+      this.update({ analyzing: false, sourceIssue: opened.reason });
+      this.applySource();
+      return;
+    }
+    this.config++;
+    this.source = {
+      config: this.config,
+      model: opened.model,
+      store: new SegmentStore(opened.model),
+    };
+    if (this.tracker) this.tracker.config = this.config;
+    this.update({ analyzing: false, audioNotice: opened.model.audioNotice });
+    this.applySource();
+  }
+
+  private applySource() {
+    const preferred = this.preferred();
+    for (const session of this.sessions.values()) session.setSource(preferred);
+  }
+
+  private preferred(): PeerSource | null {
+    const source = this.source;
+    return source &&
+      this.roomTarget &&
+      belowSource(source.model, this.roomTarget)
+      ? null
+      : source;
+  }
+
+  private state(): StateMessage | null {
+    return this.tracker?.state() ?? null;
+  }
+
+  private broadcast(state: StateMessage) {
+    for (const session of this.sessions.values()) session.sendState(state);
+  }
+
+  private setTier(memberId: string, tier: MemberTier, reason?: string) {
+    if (
+      this.view.tiers[memberId] === tier &&
+      this.view.reasons[memberId] === reason
+    )
+      return;
+    const reasons = { ...this.view.reasons };
+    if (reason) reasons[memberId] = reason;
+    else delete reasons[memberId];
+    this.update({ tiers: { ...this.view.tiers, [memberId]: tier }, reasons });
+  }
+
+  /** 房主在畫質面板選的上傳頻寬；改了就重新分配。 */
+  setUploadBps(bps: number) {
+    if (!(bps > 0) || bps === this.view.uploadBps) return;
+    this.update({ uploadBps: bps });
+    this.rebalance();
+  }
+
+  /** 房間畫質改變時（第三層預留用）。 */
+  setRoomTarget(target: RoomTarget) {
+    const before = this.preferred();
+    this.roomTarget = target;
+    this.liveBitrate = target.maxBitrate;
+    if (!this.view.analyzing && this.preferred() !== before) this.applySource();
+    this.rebalance();
+  }
+
+  /** 附錄 C §5：依加入順序分配；回傳這位收看者的配速，放不下原片時 null。 */
+  private budget(session: HostPeerSession, catchingUp: boolean): number | null {
+    const model = this.source?.model;
+    if (!model) return null;
+    const sessions = [...this.sessions.values()];
+    const result = allocateBudget({
+      uploadBps: this.view.uploadBps,
+      sourceBps: model.bitrate,
+      transcodeBps: null, // 第二層在 T-144
+      liveMaxBitrate: this.liveBitrate,
+      viewers: sessions.map((s) => ({
+        id: s.link.memberId,
+        candidate: s.tier === "live" || !s.capable ? 3 : 1,
+        catchingUp: s === session ? catchingUp : s.catchingUp,
+        relayed: s.link.path() === "relay",
+      })),
+    });
+    const seat = result.seats[sessions.indexOf(session)];
+    return seat?.tier === 1 ? seat.rateBps : null;
+  }
+
+  private rebalance() {
+    if (this.rebalancing) return;
+    this.rebalancing = true;
+    try {
+      for (const session of this.sessions.values()) session.applyBudget();
+    } finally {
+      this.rebalancing = false;
+    }
+  }
+
+  private addLink(link: HostPeerLink) {
+    ptLog("host link", link.memberId, !!this.source, this.view.sourceIssue);
+    const session = new HostPeerSession(link, {
+      clock: { now: this.env.now, sleep: this.env.sleep },
+      setTimeout: this.env.setTimeout,
+      clearTimeout: this.env.clearTimeout,
+      hostClock: this.env.hostClock,
+      state: () => this.state(),
+      onTier: (memberId, tier, reason) => {
+        this.setTier(memberId, tier, reason);
+        if (tier === "live") this.applyWait(this.wait.remove(memberId));
+      },
+      budget: (s, catchingUp) => this.budget(s, catchingUp),
+      onChange: () => this.rebalance(),
+      onStatus: (s, m) => {
+        const state = this.state();
+        this.applyWait(
+          this.wait.status(
+            this.env.now(),
+            s.link.memberId,
+            {
+              epoch: m.epoch,
+              seekId: m.seekId,
+              lagMs: m.lagMs,
+              readyWaitId: m.readyWaitId,
+            },
+            {
+              hostPlaying: state?.playing ?? false,
+              ended: state?.ended ?? false,
+              seekId: state?.seekId ?? 0,
+              participant:
+                s.tier === "passthrough" && s.everAligned && !s.awaitingClick,
+            },
+          ),
+        );
+      },
+      onNewEpoch: (s, epoch) => this.wait.newEpoch(s.link.memberId, epoch),
+    });
+    this.sessions.set(link, session);
+    this.setTier(link.memberId, "pending");
+    if (!this.view.analyzing) session.setSource(this.preferred());
+    link.closed.addEventListener(
+      "abort",
+      () => {
+        this.sessions.delete(link);
+        this.applyWait(this.wait.remove(link.memberId));
+        this.rebalance();
+        if (
+          ![...this.sessions.keys()].some((l) => l.memberId === link.memberId)
+        ) {
+          const { [link.memberId]: _gone, ...rest } = this.view.tiers;
+          const { [link.memberId]: _why, ...reasons } = this.view.reasons;
+          void _gone;
+          void _why;
+          this.update({ tiers: rest, reasons });
+        }
+      },
+      { once: true },
+    );
+  }
+
+  // ── 全房等待（附錄 I）────────────────────────────────
+
+  private detachManual: (() => void) | null = null;
+
+  private videoCall(fn: (v: HTMLVideoElement) => unknown) {
+    const video = this.tracker?.element;
+    if (!video) return;
+    this.selfAction++;
+    try {
+      const result = fn(video);
+      if (result instanceof Promise) result.catch(() => {});
+    } finally {
+      queueMicrotask(() => this.selfAction--);
+    }
+  }
+
+  private applyWait(actions: WaitAction[]) {
+    for (const action of actions) {
+      const tracker = this.tracker;
+      switch (action.type) {
+        case "startWait":
+        case "updateWait":
+          if (action.type === "startWait") this.videoCall((v) => v.pause());
+          if (tracker) {
+            tracker.waitId = action.waitId;
+            tracker.waitingFor = action.waitingFor;
+          }
+          this.update({ waiting: action.waitingFor });
+          break;
+        case "resume":
+        case "endWait":
+          if (tracker) {
+            tracker.waitId = null;
+            tracker.waitingFor = [];
+          }
+          this.update({ waiting: null });
+          if (action.type === "resume") this.videoCall((v) => v.play());
+          break;
+        case "degrade":
+          for (const s of this.sessions.values())
+            if (s.link.memberId === action.memberId)
+              s.fallback(`wait-${action.reason}`);
+          break;
+      }
+      tracker?.emitNow();
+    }
+  }
+
+  /** 等待中房主手動按播放 = 略過；跳轉 = 取消等待、完成後繼續播放（附錄 I §6）。 */
+  private watchManual(video: HTMLVideoElement) {
+    const onPlay = () => {
+      if (this.selfAction === 0 && this.view.waiting)
+        this.applyWait(this.wait.skip(this.env.now()));
+    };
+    const onSeeking = () => {
+      if (this.selfAction > 0 || !this.view.waiting) return;
+      this.applyWait(this.wait.hostSeek());
+      video.addEventListener("seeked", () => this.videoCall((v) => v.play()), {
+        once: true,
+      });
+    };
+    video.addEventListener("play", onPlay);
+    video.addEventListener("seeking", onSeeking);
+    return () => {
+      video.removeEventListener("play", onPlay);
+      video.removeEventListener("seeking", onSeeking);
+    };
+  }
+
+  /** 房主按「略過並繼續」。 */
+  skipWait() {
+    this.applyWait(this.wait.skip(this.env.now()));
+  }
+
+  /** 房主按「保持暫停」。 */
+  keepPaused() {
+    this.applyWait(this.wait.keepPaused());
+  }
+
+  destroy() {
+    this.env.clearInterval(this.waitTimer);
+    this.detachManual?.();
+    this.fileToken++;
+    this.tracker?.destroy();
+    for (const session of this.sessions.values()) session.close();
+    this.sessions.clear();
+    this.listeners.clear();
+  }
+}

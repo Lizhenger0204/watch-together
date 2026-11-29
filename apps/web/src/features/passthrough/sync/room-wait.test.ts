@@ -132,6 +132,22 @@ describe("RoomWaitController (appendix I)", () => {
     ]);
   });
 
+  it("resumes if the only unready viewer returns to the start-watching screen", () => {
+    const w = new RoomWaitController();
+    const paused = { ...ctx, hostPlaying: false };
+    started(w, "a");
+    w.status(300, "b", lag(7000), paused);
+    w.status(550, "b", lag(7000), paused);
+    w.status(1000, "a", lag(0, { readyWaitId: 1 }), paused);
+    expect(
+      w.status(1100, "b", lag(null), { ...paused, participant: false }),
+    ).toEqual([
+      { type: "updateWait", waitId: 1, waitingFor: ["a"] },
+      { type: "resume", waitId: 1 },
+    ]);
+    expect(w.waiting).toBeNull();
+  });
+
   it("gives the timeout priority over a ready report arriving at exactly 15 s", () => {
     const w = new RoomWaitController();
     started(w); // a joins at 250

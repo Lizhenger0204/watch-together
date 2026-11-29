@@ -1,5 +1,9 @@
 import type { Mode, RoomInfo } from "@project/shared";
 import { Notice, Segmented } from "../../components/ui";
+import {
+  PassthroughSwitch,
+  type PassthroughSwitchProps,
+} from "./PassthroughSwitch";
 import { formatMbps, uploadHint } from "./room-state";
 
 const MODE_OPTIONS: { value: Mode; label: string }[] = [
@@ -14,7 +18,10 @@ export function StreamSettings({
   busy = false,
   onModeChange,
   onLockedChange,
+  passthrough,
 }: {
+  /** 原片直送（實驗）開關；只在 P2P 模式顯示。 */
+  passthrough?: PassthroughSwitchProps;
   room: RoomInfo;
   viewers: number;
   /** 每位收看者的實際位元率（bps，已依片源解析「原片」）。 */
@@ -43,6 +50,9 @@ export function StreamSettings({
             {viewers} 位收看者，預估上傳 {formatMbps(upload.total)}。
             {upload.warn && "超過 60 Mbps，建議調低位元率或改用「轉發」模式。"}
           </Notice>
+        )}
+        {passthrough && room.mode === "p2p" && (
+          <PassthroughSwitch {...passthrough} />
         )}
         <label className="flex cursor-pointer items-center justify-between gap-3 border-t border-zinc-100 pt-3 text-sm text-zinc-800">
           <span>

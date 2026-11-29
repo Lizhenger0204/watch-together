@@ -151,6 +151,16 @@ describe("PlaybackMachine (appendix C §2)", () => {
           paused: true,
           hasBuffer: () => false,
         }),
+      ).waitRange,
+    ).toEqual({ from: 50, to: 50.5 });
+    expect(
+      m2.evaluate(
+        input({
+          hostPlaying: false,
+          display: 50.2,
+          paused: true,
+          hasBuffer: () => false,
+        }),
       ).commands,
     ).toEqual([]);
   });

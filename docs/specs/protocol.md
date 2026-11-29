@@ -142,6 +142,9 @@ type MemberStatus = {
   bitrateKbps?: number;
   rttMs?: number;
   packetLoss?: number; // 0–1
+  // 原片直送（ADR 0007，T-143）：收看端目前的層級與相對房主的偏差。選填，舊版略過，不升版。
+  tier?: 'passthrough' | 'transcode' | 'live';
+  driftMs?: number; // 正值＝收看端超前房主；|driftMs| ≤ 600000
 };
 type ChatMessage = {
   id: string;
