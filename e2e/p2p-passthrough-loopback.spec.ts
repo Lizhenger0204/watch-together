@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 
 // 不經 ICE 的原片直送整合測試：同一頁面裡用 fake DataChannel 把房主引擎與收看端引擎接起來，
 // 收看端用真的 MSE 播放（ADR 0007 T-142）。驗證時間軸、封裝、請求、附加與同步，與網路無關。
@@ -10,6 +10,8 @@ declare global {
     pt: {
       drift(): number;
       viewerTier(): string;
+      viewerHeight(): number;
+      viewerTime(): number;
       seekHost(t: number): void;
       hostTime(): number;
     };
@@ -22,22 +24,13 @@ const fixture = (name: string) => [
   ),
 ];
 
-test.beforeEach(async ({ page }) => {
-  await page.goto("/");
-});
-
-for (const name of [
-  "h264-gop2-30s-aac.mp4",
-  "passthrough/h264-vfr-bframes-aac.mkv",
-]) {
-  test(`loopback：${name} 以 MSE 播放並與房主同步，往前／往回跳轉都恢復`, async ({
-    page,
-  }) => {
-    test.setTimeout(90_000);
-    page.on("console", (m) => {
-      if (m.text().startsWith("[pt]")) console.log(m.text());
-    });
-    await page.evaluate(async (bytes) => {
+async function setup(
+  page: Page,
+  bytes: number[],
+  target?: { targetHeight: number; maxBitrate: number },
+) {
+  await page.evaluate(
+    async ({ bytes, target }) => {
       (globalThis as { __PT_DEBUG__?: boolean }).__PT_DEBUG__ = true;
       // 由 vite 開發伺服器直接提供原始碼模組。
       const load = (path: string) => import(/* @vite-ignore */ path);
@@ -59,6 +52,7 @@ for (const name of [
       hostVideo.src = URL.createObjectURL(blob);
       await hostVideo.play();
       const host = new PassthroughHost();
+      if (target) host.setRoomTarget(target);
       host.attachVideo(hostVideo);
       await host.setFile(blob);
       const viewer = new PassthroughViewer();
@@ -115,12 +109,34 @@ for (const name of [
       window.pt = {
         drift: () => Math.abs(viewerVideo.currentTime - hostVideo.currentTime),
         viewerTier: () => viewer.getTier(),
+        viewerHeight: () => viewerVideo.videoHeight,
+        viewerTime: () => viewerVideo.currentTime,
         seekHost: (t) => {
           hostVideo.currentTime = t;
         },
         hostTime: () => hostVideo.currentTime,
       };
-    }, fixture(name));
+    },
+    { bytes, target },
+  );
+}
+
+test.beforeEach(async ({ page }) => {
+  await page.goto("/");
+});
+
+for (const name of [
+  "h264-gop2-30s-aac.mp4",
+  "passthrough/h264-vfr-bframes-aac.mkv",
+]) {
+  test(`loopback：${name} 以 MSE 播放並與房主同步，往前／往回跳轉都恢復`, async ({
+    page,
+  }) => {
+    test.setTimeout(90_000);
+    page.on("console", (m) => {
+      if (m.text().startsWith("[pt]")) console.log(m.text());
+    });
+    await setup(page, fixture(name));
     await expect
       .poll(() => page.evaluate(() => window.pt.viewerTier()), {
         timeout: 15_000,
@@ -150,3 +166,38 @@ for (const name of [
       .toBeLessThan(0.1);
   });
 }
+
+test("loopback 第二層：4K 片源、房間畫質 1080P → 收看端轉碼播放（videoHeight 1080）並同步", async ({
+  page,
+}) => {
+  test.setTimeout(90_000);
+  page.on("console", (m) => {
+    if (m.text().startsWith("[pt]")) console.log(m.text());
+  });
+  await setup(page, fixture("passthrough/h264-2160p-8s-aac.mp4"), {
+    targetHeight: 1080,
+    maxBitrate: 8_000_000,
+  });
+  await expect
+    .poll(() => page.evaluate(() => window.pt.viewerTier()), {
+      timeout: 20_000,
+    })
+    .toBe("passthrough");
+  await expect
+    .poll(() => page.evaluate(() => window.pt.viewerHeight()), {
+      timeout: 20_000,
+    })
+    .toBe(1080);
+  await expect
+    .poll(
+      () =>
+        page.evaluate(
+          () => window.pt.viewerTime() > 5.5 && window.pt.drift() < 0.1,
+        ),
+      {
+        timeout: 20_000,
+        intervals: [250],
+      },
+    )
+    .toBe(true);
+});

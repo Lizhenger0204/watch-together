@@ -76,7 +76,7 @@ export function ViewerPlayer({
   const [fullscreenError, setFullscreenError] = useState("");
   const { remoteStream, state } = view;
   // 原片直送時 <video> 交給 MSE（ADR 0007），不綁 srcObject。
-  const { passthrough, waitNotice, degraded } = usePassthroughPlayback(
+  const { passthrough, waitNotice, degraded, label } = usePassthroughPlayback(
     viewer.passthrough,
     videoRef,
     armed,
@@ -180,7 +180,7 @@ export function ViewerPlayer({
             className="absolute top-2 right-2 z-10 rounded bg-black/60 px-2 py-0.5 text-xs"
             data-testid="viewer-tier"
           >
-            {passthrough ? "原片直送" : "已改用即時轉播"}
+            {passthrough ? label : "已改用即時轉播"}
           </p>
         )}
         {waitNotice && (

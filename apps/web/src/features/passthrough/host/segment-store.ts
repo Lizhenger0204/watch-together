@@ -7,6 +7,23 @@ import { PIECE_BYTES } from "../protocol/constants";
 import { packageSlice, pieceHashes } from "../segment/package";
 import type { SourceModel, SourceTrack } from "./source-model";
 
+/** 房主協定 session 用的片段來源（原片 `SegmentStore` 或第二層 `TranscodeStore`）。 */
+export interface PeerStore {
+  tracks(): (0 | 1)[];
+  size(track: 0 | 1, index: number): number;
+  init(track: 0 | 1): Promise<PackagedSegment>;
+  /** `prefetch`：公布前的預轉，可以排在實際請求之後（第二層）。 */
+  segment(
+    track: 0 | 1,
+    index: number,
+    opts?: { prefetch?: boolean },
+  ): Promise<PackagedSegment>;
+  /** 已公布的段拿不回原本的位元組時處理（第二層開新 config），回傳 true = 已處理。 */
+  lost?(track: 0 | 1, index: number): boolean;
+  /** 收看端的新位置（定位、跳轉）：之後的預轉從這裡往後排（第二層）。 */
+  focus?(index: number): void;
+}
+
 export interface PackagedSegment {
   bytes: Uint8Array<ArrayBuffer>;
   pieces: string[];

@@ -26,9 +26,10 @@ import {
 import { entryAfter, entryAtOrBefore } from "../segment/segtable";
 import { estimateEntry } from "../sync/entry-select";
 import { ROOM_WAIT } from "../sync/room-wait";
-import { DataSender, type SenderClock } from "./sender";
-import type { SegmentStore } from "./segment-store";
-import type { SourceModel } from "./source-model";
+import { DataSender } from "./sender";
+import { announceAround, announceRange, packageSeg } from "./announce";
+import type { PeerEnv, PeerSource } from "./peer-session-types";
+export type { PeerEnv, PeerSource } from "./peer-session-types";
 
 export const HOST_TIMEOUTS = {
   hello: 5_000,
@@ -37,38 +38,12 @@ export const HOST_TIMEOUTS = {
   ready: 5_000,
   silence: 5_000,
   position: 10_000,
+  /** 等第二層試轉（引擎稍後 setSource 或 fallback）。 */
+  transcode: 15_000,
 } as const;
 
-export interface PeerSource {
-  config: number;
-  model: SourceModel;
-  store: SegmentStore;
-}
-
-export interface PeerEnv {
-  clock: SenderClock;
-  setTimeout(fn: () => void, ms: number): unknown;
-  clearTimeout(id: unknown): void;
-  /** 房主時鐘（毫秒，`performance.timeOrigin + performance.now()`）。 */
-  hostClock(): number;
-  /** 目前的 `state`（給新 epoch 選入口與定位用）。 */
-  state(): StateMessage | null;
-  onTier(memberId: string, tier: "passthrough" | "live", reason?: string): void;
-  /**
-   * 房間預算（附錄 C §5）：這位收看者此刻的配速（bit/s）；`null` = 放不下原片，改第三層。
-   * 省略時用預設配速（單元測試）。
-   */
-  budget?(session: HostPeerSession, catchingUp: boolean): number | null;
-  /** 這位收看者的層級、能力或對齊狀態改變了，請重新分配（附錄 C §5「加入、離開……時重算」）。 */
-  onChange?(): void;
-  /** 合格的 `status`（全房等待，附錄 I）。 */
-  onStatus?(
-    session: HostPeerSession,
-    status: Extract<ViewerMessage, { type: "status" }>,
-  ): void;
-  /** 這位收看者開了新 epoch（收到 ready 或送出 reposition，附錄 F §2）。 */
-  onNewEpoch?(session: HostPeerSession, epoch: number): void;
-}
+/** 收看端 `fail` 裡可以先降到第二層的原因（附錄 B §4 第 6 步）。 */
+const DEMOTABLE = new Set(["mse", "append", "quota"]);
 
 type Phase =
   "hello" | "probe" | "path" | "ready" | "serving" | "live" | "closed";
@@ -89,7 +64,6 @@ export class HostPeerSession {
   private pending = new Map<string, HostMessage>();
   private maxReqId = -1;
   private aligned = false;
-  private positionedAt = 0;
   private quotas = 0;
   private readonly unsubscribePath: () => void;
 
@@ -111,12 +85,17 @@ export class HostPeerSession {
     link.closed.addEventListener("abort", () => this.close(), { once: true });
   }
 
-  get tier(): "passthrough" | "live" | "pending" {
-    return this.phase === "live"
-      ? "live"
-      : this.phase === "serving"
-        ? "passthrough"
-        : "pending";
+  get tier(): "passthrough" | "transcode" | "live" | "pending" {
+    if (this.phase === "live") return "live";
+    if (this.phase !== "serving") return "pending";
+    return this.source?.tier ?? "passthrough";
+  }
+
+  /** 收看端回報能解 H.264（`hello.caps.h264`），第二層的前提。 */
+  h264 = false;
+
+  get currentSource(): PeerSource | null | undefined {
+    return this.source;
   }
 
   /** 換片或開始原片直送：新的 config 從 `probe` 重新開始。null = 不送原片。 */
@@ -133,6 +112,9 @@ export class HostPeerSession {
     this.position = null;
     this.announced.clear();
     this.aligned = false;
+    // 換 config：quota 次數（附錄 F §2「同一 config 第 3 次」）與能力判斷重新來過。
+    this.quotas = 0;
+    this.capable = false;
     if (!source) {
       this.fallback("no-source");
       return;
@@ -141,7 +123,12 @@ export class HostPeerSession {
   }
 
   sendState(state: StateMessage) {
-    if (this.phase === "serving" || this.phase === "ready") this.send(state);
+    const config = this.source?.config;
+    if (
+      config !== undefined &&
+      (this.phase === "serving" || this.phase === "ready")
+    )
+      this.send({ ...state, config });
   }
 
   close() {
@@ -174,7 +161,10 @@ export class HostPeerSession {
   private arm(ms: number, reason: string) {
     this.env.clearTimeout(this.timer);
     this.timer = this.env.setTimeout(
-      () => this.fallback(`timeout-${reason}`),
+      () =>
+        reason === "position"
+          ? this.demote("timeout-position")
+          : this.fallback(`timeout-${reason}`),
       ms,
     );
   }
@@ -221,6 +211,7 @@ export class HostPeerSession {
           m.chunk,
         );
         if (this.chunk <= 64) return this.fallback("chunk");
+        this.h264 = m.caps.h264;
         if (this.source === null) return this.fallback("no-source");
         if (this.source === undefined) {
           this.disarm();
@@ -230,8 +221,14 @@ export class HostPeerSession {
         return this.probe();
       case "probeResult":
         if (this.phase !== "probe" || m.config !== this.source?.config) return;
-        if (!m.video || (this.source.model.audio && !m.audio))
-          return this.fallback("codec");
+        if (!m.video || (this.source.model.audio && !m.audio)) {
+          const next = this.env.nextSource?.(this, this.source);
+          if (next === "wait")
+            return this.arm(HOST_TIMEOUTS.transcode, "transcode");
+          if (!next) return this.fallback("codec");
+          this.source = next;
+          return this.probe();
+        }
         this.phase = "path";
         return this.checkPath();
       case "ready":
@@ -265,11 +262,12 @@ export class HostPeerSession {
         this.announce(m.presentedTime);
         return;
       case "quota":
-        if (++this.quotas >= 3) return this.fallback("quota");
+        if (++this.quotas >= 3) return this.demote("quota");
         return;
       case "fail":
-        // 第二層在 T-144 前不可用：mse／append／quota 的「降一層」也是第三層（附錄 B §4 第 6 步）。
-        return this.fallback(`fail-${m.reason}`);
+        return DEMOTABLE.has(m.reason)
+          ? this.demote(`fail-${m.reason}`)
+          : this.fallback(`fail-${m.reason}`);
       case "dataReady":
       case "streaming":
         this.heard();
@@ -285,7 +283,7 @@ export class HostPeerSession {
     this.send({
       type: "probe",
       config: source.config,
-      video: source.model.video.mime,
+      video: source.videoMime ?? source.model.video.mime,
       ...(source.model.audio ? { audio: source.model.audio.mime } : {}),
     });
     this.arm(HOST_TIMEOUTS.probe, "probe");
@@ -298,7 +296,7 @@ export class HostPeerSession {
     if (path === "relay") return this.fallback("relay");
     if (path === "direct") {
       this.capable = true;
-      if (this.rate(true) === null) return this.fallback("budget");
+      if (this.rate(true) === null) return;
       return void this.sendConfig();
     }
     this.arm(HOST_TIMEOUTS.path, "path");
@@ -329,9 +327,9 @@ export class HostPeerSession {
     this.send({
       type: "config",
       config: source.config,
-      tier: "passthrough",
+      tier: source.tier ?? "passthrough",
       chunk: this.chunk,
-      video: conf(0, model.video.mime),
+      video: conf(0, source.videoMime ?? model.video.mime),
       ...(model.audio ? { audio: conf(1, model.audio.mime) } : {}),
       offset: model.timeline.offset,
       start: interval.start,
@@ -339,7 +337,7 @@ export class HostPeerSession {
       ...(interval.audioStart !== undefined
         ? { audioStart: interval.audioStart, audioEnd: interval.audioEnd }
         : {}),
-      bitrate: model.bitrate,
+      bitrate: source.bitrate,
       frame: model.video.frameSeconds,
       lastFrame: model.video.lastFrameSeconds,
       segments: model.plan.rows.length,
@@ -369,16 +367,28 @@ export class HostPeerSession {
   /** 預算分配的輸入：能解原片且路徑直連（第一層候選）、還在追趕（尚未對齊）。 */
   capable = false;
   /** 這次直播已對齊過一次（附錄 I §2 的參與者條件）。 */
-  everAligned = false;
+  private everAligned = false;
   /** 最近一則 status 是「點擊開始觀看」。 */
-  awaitingClick = false;
+  private awaitingClick = false;
+
+  get waitParticipant(): boolean {
+    return this.phase === "serving" && this.everAligned && !this.awaitingClick;
+  }
   get catchingUp() {
     return !this.aligned;
   }
 
   private rate(catchingUp: boolean): number | null {
-    if (this.env.budget) return this.env.budget(this, catchingUp);
-    const b = this.source?.model.bitrate ?? 8_000_000;
+    if (this.env.budget) {
+      const choice = this.env.budget(this, catchingUp);
+      if (typeof choice === "number") return choice;
+      if (choice === null) this.fallback("budget");
+      else if (choice === "wait")
+        this.arm(HOST_TIMEOUTS.transcode, "transcode");
+      else this.setSource(choice);
+      return null;
+    }
+    const b = this.source?.bitrate ?? 8_000_000;
     return Math.max(8_000_000, (catchingUp ? 6 : 1.5) * b);
   }
 
@@ -386,7 +396,7 @@ export class HostPeerSession {
   applyBudget() {
     if (this.phase !== "serving" && this.phase !== "ready") return;
     const rate = this.rate(this.catchingUp);
-    if (rate === null) return this.fallback("budget");
+    if (rate === null) return;
     if (this.sender) this.sender.rateBps = rate;
   }
 
@@ -411,20 +421,20 @@ export class HostPeerSession {
     const kpIndex = entryAtOrBefore(rows, t) ?? 0;
     const knIndex = entryAfter(rows, t);
     const budgeted = this.rate(true);
-    if (budgeted === null) return this.fallback("budget");
+    if (budgeted === null) return;
     const r = budgeted;
     const end = source.model.timeline.interval.end;
     const estimate = estimateEntry({
       t,
       rho,
-      b: source.model.bitrate,
+      b: source.bitrate,
       r,
       end,
       kp: rows[kpIndex]![0],
       kn: knIndex === null ? null : rows[knIndex]![0],
       waitExempt,
     });
-    if (estimate.entry === null) return this.fallback("entry");
+    if (estimate.entry === null) return this.demote("entry");
     const entry = estimate.entry === rows[kpIndex]![0] ? kpIndex : knIndex!;
     const until = waitExempt
       ? Math.min(t + ROOM_WAIT.bufferSeconds, end)
@@ -449,62 +459,42 @@ export class HostPeerSession {
     };
     this.send(this.position);
     this.announceFrom(entry, until);
-    this.positionedAt = this.env.clock.now();
     this.arm(HOST_TIMEOUTS.position, "position");
     if (this.phase === "ready") {
       this.phase = "serving";
       void this.link.setMediaPaused(true).catch(() => this.fallback("pause"));
-      this.env.onTier(this.link.memberId, "passthrough");
+      this.env.onTier(this.link.memberId, source.tier ?? "passthrough");
     }
     this.heard();
   }
 
   private announceFrom(entry: number, until: number) {
+    // 冷跳轉時收看端還沒送出新位置的 req：先讓第二層的預轉改從新入口往後排。
+    this.source!.store.focus?.(entry);
     const rows = this.source!.model.plan.rows;
-    let k = entry;
-    while (k < rows.length && (k === entry || rows[k]![0] < until + 4))
-      this.announceIndex(k++);
+    for (const k of announceRange(rows, entry, until)) this.announceIndex(k);
   }
 
-  /** 公布到「畫面時間 + LEAD_S + 4 秒」為止的片段（收看端要知道大小與雜湊才能要）。 */
   private announce(presented: number) {
     const source = this.source;
     if (!source || this.epoch < 0) return;
-    const rows = source.model.plan.rows;
-    const lead = Math.min(
-      20,
-      (80 * 1024 * 1024 * 8) / Math.max(1, source.model.bitrate),
-    );
-    for (
-      let k = 0;
-      k < rows.length && rows[k]![0] < presented + lead + 4;
-      k++
-    ) {
-      if (rows[k]![1] < presented - 10) continue;
+    const { rows } = source.model.plan;
+    const entry = this.position?.entry ?? 0;
+    for (const k of announceAround(rows, source.bitrate, presented, entry))
       this.announceIndex(k);
-    }
   }
 
   private announceIndex(index: number) {
     if (this.announced.has(index)) return;
     this.announced.add(index);
     const source = this.source!;
-    const store = source.store;
-    void Promise.all(
-      store
-        .tracks()
-        .filter((t) => store.size(t, index) > 0)
-        .map(async (t) => ({
-          track: t,
-          size: store.size(t, index),
-          pieces: (await store.segment(t, index)).pieces,
-        })),
-    ).then(
-      (tracks) => {
-        if (this.source === source)
-          this.send({ type: "seg", config: source.config, index, tracks });
+    void packageSeg(source, index).then(
+      (seg) => {
+        if (this.source === source) this.send(seg);
       },
-      () => this.announced.delete(index),
+      () => {
+        if (this.source === source) this.announced.delete(index);
+      },
     );
   }
 
@@ -521,6 +511,9 @@ export class HostPeerSession {
     const tracks = store.tracks();
     if (!tracks.includes(m.track)) return this.fallback("protocol");
     const size = m.index === null ? null : store.size(m.track, m.index);
+    // 第二層已公布的段被清出快取：房主開新 config（附錄 F §2），這次回 nack。
+    if (m.index !== null && !size && store.lost?.(m.track, m.index))
+      return this.send({ type: "nack", reqId: m.reqId });
     if (m.index !== null && (m.index >= model.plan.rows.length || !size))
       return this.fallback("protocol");
     const load =
@@ -549,6 +542,23 @@ export class HostPeerSession {
     });
   }
 
+  /**
+   * 降一層（附錄 B §4 第 6 步、C §3、I）：第一層 → 可用的第二層 → 第三層。
+   * 第二層試轉中時先等（引擎稍後 setSource，或逾時改第三層）。
+   */
+  demote(reason: string) {
+    if (this.phase === "live" || this.phase === "closed") return;
+    const current = this.source;
+    const next = current ? this.env.nextSource?.(this, current) : null;
+    ptLog("host demote", reason, next === "wait" ? "wait" : !!next);
+    if (next === "wait") {
+      this.sender?.cancelWhere(() => true);
+      return this.arm(HOST_TIMEOUTS.transcode, "transcode");
+    }
+    if (next) return this.setSource(next);
+    this.fallback(reason);
+  }
+
   /** 改第三層：RTP 恢復、通知收看端用 srcObject（附錄 F §2、B §7）。 */
   fallback(reason: string) {
     if (this.phase === "live" || this.phase === "closed") return;
@@ -566,6 +576,5 @@ export class HostPeerSession {
     });
     this.env.onTier(this.link.memberId, "live", reason);
     this.env.onChange?.();
-    void this.positionedAt;
   }
 }

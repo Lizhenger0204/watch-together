@@ -20,6 +20,8 @@ export function usePassthroughPlayback(
   waitNotice: "self" | "others" | null;
   /** 剛從原片直送降到即時轉播（ADR 0007 D8：降層時提示一次，5 秒後收起）。 */
   degraded: boolean;
+  /** MSE 模式時的標籤：原片直送或轉碼。 */
+  label: string;
 } {
   const tier = useSyncExternalStore(engine.subscribe, engine.getTier);
   const passthrough = tier === "passthrough";
@@ -57,5 +59,7 @@ export function usePassthroughPlayback(
     const timer = setTimeout(() => setDegraded(false), 5000);
     return () => clearTimeout(timer);
   }, [degraded]);
-  return { passthrough, waitNotice, degraded };
+  const mse = useSyncExternalStore(engine.subscribe, engine.getMseTier);
+  const label = mse === "transcode" ? "轉碼" : "原片直送";
+  return { passthrough, waitNotice, degraded, label };
 }

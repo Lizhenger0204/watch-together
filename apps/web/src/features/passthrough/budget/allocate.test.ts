@@ -170,6 +170,20 @@ describe("allocateBudget (appendix C §5)", () => {
     expect(paced).toBeLessThanOrEqual(r.budgetBps + 1);
   });
 
+  it("uses the delivered transcode bitrate for both pacing caps", () => {
+    const { seats } = allocateBudget({
+      ...base,
+      uploadBps: 400 * M,
+      sourceBps: 0.5 * M,
+      transcodeBps: 8 * M,
+      viewers: [
+        { id: "steady", candidate: 2, catchingUp: false },
+        { id: "joining", candidate: 2, catchingUp: true },
+      ],
+    });
+    expect(seats.map((s) => s.rateBps)).toEqual([8.8 * M, 48 * M]);
+  });
+
   it("puts a TURN viewer on tier 3 when tier 2 is unavailable or R_T does not fit", () => {
     const viewers = [
       { id: "turn", candidate: 1 as const, catchingUp: false, relayed: true },

@@ -31,6 +31,7 @@ export function usePassthroughHost(
   if (enabled) {
     for (const [memberId, tier] of Object.entries(view.tiers)) {
       if (tier === "passthrough") tierLabels[memberId] = "原片直送";
+      else if (tier === "transcode") tierLabels[memberId] = "轉碼";
       else if (tier === "live")
         tierLabels[memberId] =
           view.reasons[memberId] === "relay" ? "中繼・即時轉播" : "即時轉播";

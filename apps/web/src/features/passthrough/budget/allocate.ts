@@ -120,7 +120,6 @@ export function allocateBudget(input: BudgetInput): BudgetResult {
   const catching = paced.filter((v) => v.catchingUp);
   const sharers = new Set(catching.length > 0 ? catching : paced);
   const share = sharers.size > 0 ? spare / sharers.size : 0;
-  const b = input.sourceBps;
   const seats = input.viewers.map((viewer): BudgetSeat => {
     const { tier, reserve, relayed } = placed.get(viewer)!;
     if (tier === 3)
@@ -129,6 +128,7 @@ export function allocateBudget(input: BudgetInput): BudgetResult {
     // 也不分追趕餘額，所以全部配速合計不會超過 B。
     if (relayed)
       return { id: viewer.id, tier, reserveBps: reserve, rateBps: reserve };
+    const b = tier === 1 ? input.sourceBps : input.transcodeBps!;
     const ceiling = reserve + (sharers.has(viewer) ? share : 0);
     let rate = viewer.catchingUp
       ? Math.min(ceiling, BUDGET.paceCatchup * b)

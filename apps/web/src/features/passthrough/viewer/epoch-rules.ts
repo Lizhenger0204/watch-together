@@ -11,11 +11,16 @@ import type { SyncResult } from "./sync-driver";
  */
 export function outsideEpoch(
   rows: readonly SegRow[],
-  receiver: EpochReceiver,
-  sink: MseSink,
-  waitRange: { from: number; to: number } | null,
+  receiver: Pick<EpochReceiver, "entry" | "nextToAppend">,
+  sink: Pick<MseSink, "covers" | "tracks">,
+  {
+    waitRange,
+    aligned,
+    seekChanged,
+  }: Pick<SyncResult, "waitRange" | "aligned"> & { seekChanged: boolean },
 ): boolean {
-  if (!waitRange) return false;
+  // 定位中房主可能選了未來的入口。原播放意圖下要等房主走到入口。
+  if (!waitRange || (!aligned && !seekChanged)) return false;
   if (sink.covers(waitRange.from, waitRange.from + 0.05)) return false;
   let index = rows.findIndex(
     ([start, end]) => start <= waitRange.from && end > waitRange.from,
