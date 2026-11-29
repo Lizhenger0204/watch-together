@@ -122,6 +122,33 @@ describe("planRequests (appendix F §2)", () => {
     expect(big.map((r) => r.index)).toEqual([10]);
   });
 
+  it("counts the existing overage from earlier exceptions toward the 4 MiB + INIT cap", () => {
+    const base = {
+      rows: Array.from({ length: 60 }, (_, i) => [i, i + 1, 1] as SegRow),
+      size: () => 3 * MiB,
+      tracks: [0] as TrackId[],
+      entryIndex: 10,
+      nextToAppend: { 0: 10, 1: 10 },
+      lead: { from: 10, seconds: 20, bytes: 80 * MiB },
+      urgent: { from: 10, to: 13 },
+    };
+    // 第一次：已在上限，放行 3 MiB。
+    expect(
+      planRequests(input({ ...base, aheadBytes: 80 * MiB })).map(
+        (r) => r.index,
+      ),
+    ).toEqual([10]);
+    // 第二次：先前的 3 MiB 已超額，再放 3 MiB 會到 6 MiB > 4 MiB。
+    expect(
+      planRequests(
+        input(
+          { ...base, aheadBytes: 80 * MiB, reservedBytes: 3 * MiB },
+          { "0:10": "requested" },
+        ),
+      ),
+    ).toEqual([]);
+  });
+
   it("host serve check: nack on stale config or closed gate, drop stale epoch, flag > 16 MiB in flight", () => {
     const current = {
       config: 3,

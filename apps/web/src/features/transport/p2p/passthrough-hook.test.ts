@@ -78,6 +78,51 @@ it("keeps both senders at null while media is paused, through track changes and 
   expect(a!.sender.track).toBe(h.audio);
 });
 
+it("retries both senders after a partial failure and shares one result between repeated calls", async () => {
+  const h = await hostWithLink();
+  answerHost(h.signal);
+  await flush();
+  h.pc.setIceConnectionState("connected");
+  const [v, a] = h.pc.getTransceivers();
+  const errors = vi.fn();
+  h.host.onError(errors);
+  const replace = vi
+    .spyOn(v!.sender, "replaceTrack")
+    .mockRejectedValueOnce(new Error("boom"));
+  const first = h.links[0]!.setMediaPaused(true);
+  const again = h.links[0]!.setMediaPaused(true);
+  await expect(first).rejects.toBeTruthy();
+  await expect(again).rejects.toBeTruthy();
+  expect(errors).toHaveBeenCalledWith(
+    expect.objectContaining({ code: "TRACK_ERROR" }),
+  );
+  expect(a!.sender.track).toBeNull(); // 音訊照樣停送
+  expect(v!.sender.track).toBe(h.video);
+  replace.mockRestore();
+  await h.links[0]!.setMediaPaused(true);
+  expect(v!.sender.track).toBeNull();
+  expect(a!.sender.track).toBeNull();
+});
+
+it("reports the path for the passthrough gate: direct only when ICE is connected and neither end is relay", async () => {
+  const h = await hostWithLink();
+  const link = h.links[0]!;
+  const changes = vi.fn();
+  link.onPathChange(changes);
+  expect(link.path()).toBe("unknown");
+  answerHost(h.signal);
+  await flush();
+  h.pc.selectedPair = { local: "host", remote: "srflx" };
+  h.pc.setIceConnectionState("connected");
+  expect(link.path()).toBe("direct");
+  h.pc.fireSelectedCandidatePairChange({ local: "relay", remote: "host" });
+  expect(link.path()).toBe("relay");
+  expect(changes).toHaveBeenCalled();
+  h.pc.fireSelectedCandidatePairChange({ local: "host", remote: "host" });
+  h.pc.setIceConnectionState("failed"); // 房主發起 ICE restart：建立 offer 的那一刻就關
+  expect(link.path()).toBe("unknown");
+});
+
 it("keeps the same link across an ICE restart and aborts it when the peer is replaced", async () => {
   const h = await hostWithLink();
   answerHost(h.signal);

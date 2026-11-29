@@ -23,8 +23,12 @@ export interface HostPeerLink {
   readonly mediaPaused: boolean;
   /** SCTP 協商後的單則上限；尚未協商時為 null。 */
   readonly sctpMaxMessageSize: number | null;
-  /** 原片閘門（附錄 H）讀 selected candidate pair 用。 */
+  /** 原片閘門（附錄 H）的記錄用；判斷一律用 `path`。 */
   getStats(): Promise<RTCStatsReport>;
+  /** 目前的路徑（附錄 H）：ICE 連通且選中的 pair 兩端都不是 relay ⇒ `direct`；其他（含讀不到）⇒ `unknown`／`relay`。 */
+  path(): "direct" | "relay" | "unknown";
+  /** ICE 狀態改變、選中的 pair 改變、房主發起 ICE restart（建立 restart offer 的那一刻）時通知。 */
+  onPathChange(handler: () => void): Unsubscribe;
   /** 這條連線被關閉或被新連線取代時 abort；之後 link 的方法都不再有效。 */
   readonly closed: AbortSignal;
 }

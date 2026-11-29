@@ -520,13 +520,14 @@ createViewerTransport({ ..., passthrough?: { onPeerLink(link: ViewerPeerLink): v
 | --- | --- |
 | `HostPeerLink.memberId`、`control` | 每條 `RTCPeerConnection` 一個 link；`control` 是**第一次 offer 前**建立的 `pt-ctl`（可靠有序），所以 SDP 帶 `m=application` |
 | `HostPeerLink.openData()` | 在同一連線上開新的 `pt-data`（可靠有序、`binaryType = 'arraybuffer'`），換頻道不必重新協商 |
-| `HostPeerLink.setMediaPaused(paused)`、`mediaPaused` | 媒體暫停旗標（ADR 0007 附錄 C §5）：`true` 時兩個 sender `replaceTrack(null)`；之後換片、播完重播、`setQuality`、ICE restart、Safari 模式重新協商都維持 null；`false` 時恢復當下的 track 與編碼參數。不重新協商。失敗時 reject 並走 `onError`（`TRACK_ERROR`） |
+| `HostPeerLink.setMediaPaused(paused)`、`mediaPaused` | 媒體暫停旗標（ADR 0007 附錄 C §5）：`true` 時兩個 sender `replaceTrack(null)`；之後換片、播完重播、`setQuality`、ICE restart、Safari 模式重新協商都維持 null；`false` 時恢復當下的 track 與編碼參數。不重新協商。兩軌在同一次操作裡更新，同一個值的重複呼叫等同一次結果；任一軌失敗時 reject 並走 `onError`（`TRACK_ERROR`），旗標保持新值但記為未套用，再以同一個值呼叫會重試 |
 | `ViewerPeerLink.hostId`、`onDataChannel(handler)` | 收看端每條連線一個 link；`onDataChannel` 先重播已收到的頻道，再通知新到的（頻道 `binaryType` 已設為 `arraybuffer`） |
-| `sctpMaxMessageSize`、`getStats()` | 兩端都有：SCTP 單則上限（尚未協商為 null）、原片閘門讀 selected candidate pair（附錄 H） |
+| `sctpMaxMessageSize`、`getStats()` | 兩端都有：SCTP 單則上限（尚未協商為 null）；`getStats()` 只用來記錄 |
+| `HostPeerLink.path()`、`onPathChange(handler)` | 原片閘門（附錄 H）：讀承載 DataChannel 的 ICE transport 的 `getSelectedCandidatePair()`；ICE 連通且兩端都不是 `relay` ⇒ `direct`，讀不到或 ICE restart 中 ⇒ `unknown`。ICE 狀態改變、`selectedcandidatepairchange`、房主建立 restart offer 時通知 |
 | `closed: AbortSignal` | 連線關閉或被新連線取代時 abort。ICE restart、Safari 模式重新協商沿用同一個 link |
 
 - 新連線的 `mediaPaused` 一律從 `false` 開始（第三層有畫面），由原片直送層在握手成功後才設 `true`；`pt-ctl` 斷線或逾時時原片直送層設回 `false`（附錄 F §2）。
-- `RtcPeerConnection` 介面因此多了 `createDataChannel`、`ondatachannel`、`sctpMaxMessageSize`；fake 在 `common/data-channel-fake.ts`（`FakeRtcDataChannel`、`linkFakeChannels`）與 `rtc-fake.ts`（`dataChannels`、`fireDataChannel`）。
+- `RtcPeerConnection` 介面因此多了 `createDataChannel`、`ondatachannel`、`sctpMaxMessageSize`、`selectedCandidatePairTypes()`、`onSelectedCandidatePairChange()`；fake 在 `common/data-channel-fake.ts`（`FakeRtcDataChannel`、`linkFakeChannels`）與 `rtc-fake.ts`（`dataChannels`、`fireDataChannel`）。
 
 ### 匯出位置（p2p/ 與 relay/ 的交付）
 

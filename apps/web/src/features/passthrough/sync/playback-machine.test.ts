@@ -19,6 +19,7 @@ function input(over: Partial<PlaybackInput> = {}): PlaybackInput {
     playbackRate: 1,
     end: 100,
     frame: 0.04,
+    lastFrame: 99.96,
     hasBuffer: () => true,
     endReached: false,
     seekKey: "1:1:0",
@@ -33,11 +34,13 @@ describe("PlaybackMachine (appendix C §2)", () => {
       state: "notReady",
       commands: [{ type: "pause" }],
       report: "buffering",
+      waitRange: null,
     });
     expect(m.evaluate(input({ clockValid: false, paused: true }))).toEqual({
       state: "notReady",
       commands: [],
       report: "buffering",
+      waitRange: null,
     });
   });
 
@@ -56,7 +59,12 @@ describe("PlaybackMachine (appendix C §2)", () => {
     expect(first.report).toBeNull();
     expect(first.state).toBe("seek"); // re-evaluated and seeks again
     const second = m.evaluate(input({ now: 20_000, display: 49 }));
-    expect(second.report).toBe("stuck");
+    expect(second).toEqual({
+      state: "seekTimeout",
+      commands: [{ type: "pause" }],
+      report: "stuck",
+      waitRange: null,
+    });
   });
 
   it("measures seekLead from seeking→seeked and aims ahead by seekLead × R", () => {
@@ -81,6 +89,7 @@ describe("PlaybackMachine (appendix C §2)", () => {
       state: "ended",
       commands: [],
       report: null,
+      waitRange: null,
     });
     const d = m.evaluate(
       input({ hostEnded: true, endReached: true, display: 90 }),
@@ -120,6 +129,7 @@ describe("PlaybackMachine (appendix C §2)", () => {
       state: "waitData",
       commands: [{ type: "pause" }],
       report: "buffering",
+      waitRange: { from: 50, to: 50.5 },
     });
   });
 
@@ -158,6 +168,7 @@ describe("PlaybackMachine (appendix C §2)", () => {
       state: "hold",
       commands: [{ type: "pause" }, { type: "wake", at: 10_500 }],
       report: null,
+      waitRange: null,
     });
     expect(
       m.evaluate(input({ now: 10_100, display: 50.5, paused: true })).commands,
@@ -181,6 +192,52 @@ describe("PlaybackMachine (appendix C §2)", () => {
       m.evaluate(input({ display: 50.04, rate: 2, playbackRate: 2 * 0.98 }))
         .commands,
     ).toEqual([]);
+  });
+
+  it("6. reports the seek landing range when S is not buffered so the planner can request it", () => {
+    const m = new PlaybackMachine();
+    m.evaluate(input({ display: 40 }));
+    m.seeked(10_900, "1:1:0"); // seekLead = 0.95
+    const d = m.evaluate(
+      input({ now: 12_000, display: 40, hasBuffer: (at) => at < 50.5 }),
+    );
+    expect(d.waitRange?.from).toBeCloseTo(50.95, 9);
+    expect(d.waitRange?.to).toBeCloseTo(51.45, 9);
+  });
+
+  it("clamps a seek 0.15 s before the end to the last valid frame and still plays from there", () => {
+    const m = new PlaybackMachine();
+    const d = m.evaluate(
+      input({ expected: 99.85, display: 99, end: 100, lastFrame: 99.96 }),
+    );
+    expect(d.commands).toEqual([{ type: "seek", to: 99.85 }]);
+    const late = new PlaybackMachine();
+    late.seeked(0, "");
+    const near = late.evaluate(
+      input({ expected: 99.99, display: 99, lastFrame: 99.96 }),
+    );
+    expect(near.commands).toEqual([{ type: "seek", to: 99.96 }]);
+  });
+
+  it("4a. keeps waiting at the end while the last segment arrives late, without seeking", () => {
+    const m = new PlaybackMachine();
+    for (const now of [10_000, 11_000, 12_000]) {
+      expect(
+        m.evaluate(
+          input({ now, hostEnded: true, endReached: false, display: 99.5 }),
+        ).commands,
+      ).toEqual([]);
+    }
+    expect(
+      m.evaluate(
+        input({
+          now: 13_000,
+          hostEnded: true,
+          endReached: true,
+          display: 99.5,
+        }),
+      ).commands,
+    ).toEqual([{ type: "pause" }, { type: "seek", to: 99.96 }]);
   });
 
   it("isAligned requires a presented frame at or after the entry within 100 ms of E", () => {

@@ -71,10 +71,19 @@ describe("parseEditList", () => {
     expect(parseEditList([{ ...m, mediaRate: 2 }], 1000, 1000)).toMatchObject({
       reason: "edit-rate",
     });
+    // 空白段要平移時間戳，必須是整數 tick；段長可以不是（44.1 kHz 的 1001 ms）。
     expect(
-      parseEditList([{ ...m, segmentDuration: 1 }], 600, 1000),
-    ).toMatchObject({
-      reason: "edit-length-not-integer",
+      parseEditList(
+        [{ segmentDuration: 1, mediaTime: -1, mediaRate: 1 }, m],
+        600,
+        1000,
+      ),
+    ).toMatchObject({ reason: "edit-empty-not-integer" });
+    expect(
+      parseEditList([{ ...m, segmentDuration: 1001 }], 1000, 44100),
+    ).toEqual({
+      ok: true,
+      edit: { empty: 0, mediaTime: 0, length: 44144.1 },
     });
   });
 });

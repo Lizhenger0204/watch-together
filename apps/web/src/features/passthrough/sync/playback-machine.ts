@@ -59,6 +59,8 @@ export interface PlaybackInput {
   /** 共同有效區間終點與一格的長度（秒）。 */
   end: number;
   frame: number;
+  /** 最後一個有效影格的呈現時間（秒，由片段表與樣本表算出）；跳轉落點與片尾都以它為上限。 */
+  lastFrame: number;
   /** 從 `at` 起需要的緩衝（門檻 `seconds`，依 C §1「片尾」截到 end，位置本身要有兩軌資料）是否已齊。 */
   hasBuffer(at: number, seconds: number): boolean;
   /** F §2「片尾」：本 epoch 從入口到最後一段每一軌都已附加。 */
@@ -72,6 +74,8 @@ export interface Decision {
   commands: Command[];
   /** 本次評估回報給房主的狀態（`status.state` 的一部分）。 */
   report: "buffering" | "stuck" | null;
+  /** `waitData` 時狀態機此刻等待的範圍（`[E, E + 0.5)` 或跳轉落點 `[S, S + 0.5)`），給請求規劃（附錄 F §2）。 */
+  waitRange: { from: number; to: number } | null;
 }
 
 interface PendingSeek {
@@ -127,12 +131,17 @@ export class PlaybackMachine {
     };
     const R = input.rate;
     const drift = input.display - input.expected;
-    let report: Decision["report"] = null;
+    const report: Decision["report"] = null;
 
     // 1. notReady
     if (!input.hasEntryData || !input.clockValid) {
       pause();
-      return { state: "notReady", commands, report: "buffering" };
+      return {
+        state: "notReady",
+        commands,
+        report: "buffering",
+        waitRange: null,
+      };
     }
     // 2. seekTimeout
     if (
@@ -142,26 +151,34 @@ export class PlaybackMachine {
       this.seekInFlight = null;
       this.failures++;
       if (this.failures >= SYNC.seekFailuresForStuck) {
+        // 連續 2 次失敗：回報 stuck 並結束這次評估，等房主 reposition（不再發下一個跳轉）。
         this.failures = 0;
-        report = "stuck";
+        pause();
+        return {
+          state: "seekTimeout",
+          commands,
+          report: "stuck",
+          waitRange: null,
+        };
       }
     }
     // 3. seeking
-    if (this.seekInFlight) return { state: "seeking", commands, report };
+    if (this.seekInFlight)
+      return { state: "seeking", commands, report, waitRange: null };
     // 4a. ended
     if (input.hostEnded) {
       if (input.endReached) {
         pause();
-        const last = Math.max(0, input.end - input.frame);
+        const last = Math.max(0, input.lastFrame);
         if (
           !this.endedSeekDone &&
-          Math.abs(input.display - last) > SYNC.hostPausedTolerance
+          Math.abs(input.display - last) > input.frame / 2
         ) {
           this.endedSeekDone = true;
           this.startSeek(input, last, commands);
         }
       }
-      return { state: "ended", commands, report };
+      return { state: "ended", commands, report, waitRange: null };
     }
     // 4. hostPaused
     if (!input.hostPlaying) {
@@ -171,12 +188,20 @@ export class PlaybackMachine {
         input.hasBuffer(input.expected, 0)
       )
         this.startSeek(input, input.expected, commands);
-      return { state: "hostPaused", commands, report };
+      return { state: "hostPaused", commands, report, waitRange: null };
     }
     // 5. waitData
     if (!input.hasBuffer(input.expected, SYNC.needBuffer)) {
       pause();
-      return { state: "waitData", commands, report: report ?? "buffering" };
+      return {
+        state: "waitData",
+        commands,
+        report: report ?? "buffering",
+        waitRange: {
+          from: input.expected,
+          to: input.expected + SYNC.needBuffer,
+        },
+      };
     }
     // 6. seek
     if (
@@ -185,14 +210,19 @@ export class PlaybackMachine {
     ) {
       const target = Math.min(
         input.expected + this.seekLead * R,
-        input.end - input.frame,
+        input.lastFrame,
       );
       if (!input.hasBuffer(target, SYNC.needBuffer)) {
         pause();
-        return { state: "waitData", commands, report: report ?? "buffering" };
+        return {
+          state: "waitData",
+          commands,
+          report: report ?? "buffering",
+          waitRange: { from: target, to: target + SYNC.needBuffer },
+        };
       }
       this.startSeek(input, target, commands);
-      return { state: "seek", commands, report };
+      return { state: "seek", commands, report, waitRange: null };
     }
     // 7. hold
     if (drift >= SYNC.holdMin && drift < SYNC.leadSeek) {
@@ -208,7 +238,7 @@ export class PlaybackMachine {
         };
         commands.push({ type: "wake", at: this.holdWake.at });
       }
-      return { state: "hold", commands, report };
+      return { state: "hold", commands, report, waitRange: null };
     }
     // 8. play
     this.holdWake = null;
@@ -222,7 +252,7 @@ export class PlaybackMachine {
               Math.min(SYNC.rateLimit, SYNC.rateGain * Math.abs(drift)));
     if (Math.abs(target - input.playbackRate) > 1e-9)
       commands.push({ type: "rate", value: target });
-    return { state: "play", commands, report };
+    return { state: "play", commands, report, waitRange: null };
   }
 }
 

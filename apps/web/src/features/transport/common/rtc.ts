@@ -91,6 +91,13 @@ export interface RtcPeerConnection {
   createDataChannel(label: string, init?: RTCDataChannelInit): RtcDataChannel;
   /** SCTP 協商後的單則上限；尚未協商或不支援時為 null。 */
   readonly sctpMaxMessageSize: number | null;
+  /**
+   * 承載 DataChannel（沒有時是第一個 sender）的 ICE transport 目前選中的 candidate pair 類型
+   * （`host`／`srflx`／`prflx`／`relay`）；讀不到時 null。原片閘門用（ADR 0007 附錄 H）。
+   */
+  selectedCandidatePairTypes(): { local: string; remote: string } | null;
+  /** 選中的 pair 改變時通知；回傳取消函式。transport 尚未建立時先記住，建立後才掛上。 */
+  onSelectedCandidatePairChange(handler: () => void): () => void;
 
   onicecandidate: ((event: RtcIceCandidateEvent) => void) | null;
   onconnectionstatechange: (() => void) | null;
@@ -239,6 +246,39 @@ class BrowserRtcPeerConnection implements RtcPeerConnection {
 
   get sctpMaxMessageSize(): number | null {
     return this.native.sctp?.maxMessageSize ?? null;
+  }
+
+  private iceTransport(): RTCIceTransport | null {
+    return (
+      this.native.sctp?.transport.iceTransport ??
+      this.native.getSenders()[0]?.transport?.iceTransport ??
+      null
+    );
+  }
+
+  selectedCandidatePairTypes(): { local: string; remote: string } | null {
+    const pair = this.iceTransport()?.getSelectedCandidatePair?.();
+    const local = pair?.local?.type;
+    const remote = pair?.remote?.type;
+    return local && remote ? { local, remote } : null;
+  }
+
+  onSelectedCandidatePairChange(handler: () => void): () => void {
+    let transport: RTCIceTransport | null = null;
+    const attach = () => {
+      const next = this.iceTransport();
+      if (!next || next === transport) return;
+      transport?.removeEventListener("selectedcandidatepairchange", handler);
+      transport = next;
+      transport.addEventListener("selectedcandidatepairchange", handler);
+    };
+    attach();
+    // transport 在套用遠端描述後才存在；ICE 狀態改變時補掛。
+    this.native.addEventListener("iceconnectionstatechange", attach);
+    return () => {
+      this.native.removeEventListener("iceconnectionstatechange", attach);
+      transport?.removeEventListener("selectedcandidatepairchange", handler);
+    };
   }
 
   get connectionState(): RTCPeerConnectionState {

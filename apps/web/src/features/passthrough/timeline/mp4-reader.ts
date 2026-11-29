@@ -173,6 +173,8 @@ function readSamples(view: DataView, stbl: Box): Mp4SampleRef[] {
   } else {
     const stz2 = need("stz2");
     const field = view.getUint8(stz2.body + 7);
+    if (field !== 4 && field !== 8 && field !== 16)
+      throw new RangeError("stz2 欄寬不合法");
     const count = view.getUint32(stz2.body + 8);
     for (let i = 0; i < count; i++) {
       const p = stz2.body + 12;
@@ -195,14 +197,17 @@ function readSamples(view: DataView, stbl: Box): Mp4SampleRef[] {
     for (let k = 0; k < c; k++) durations.push(d);
   }
   if (durations.length !== n) throw new RangeError("stts 與 stsz 數量不符");
-  // ctts（version 0 也當有號數讀，常見寫入器如此）
+  // ctts：version 0 是無號數，version 1 是有號數（ISO/IEC 14496-12）。
   const offsets = new Array<number>(n).fill(0);
   const ctts = find(view, stbl, "ctts");
   if (ctts) {
+    const signed = view.getUint8(ctts.body) === 1;
     let k = 0;
     for (let i = 0, count = view.getUint32(ctts.body + 4); i < count; i++) {
       const c = view.getUint32(ctts.body + 8 + i * 8);
-      const o = view.getInt32(ctts.body + 12 + i * 8);
+      const o = signed
+        ? view.getInt32(ctts.body + 12 + i * 8)
+        : view.getUint32(ctts.body + 12 + i * 8);
       for (let j = 0; j < c && k < n; j++) offsets[k++] = o;
     }
   }
@@ -218,19 +223,25 @@ function readSamples(view: DataView, stbl: Box): Mp4SampleRef[] {
   const co64 = find(view, stbl, "co64");
   const stco = co64 ?? need("stco");
   const chunkOffsets: number[] = [];
-  for (let i = 0, count = view.getUint32(stco.body + 4); i < count; i++)
-    chunkOffsets.push(
-      co64
-        ? Number(view.getBigUint64(stco.body + 8 + i * 8))
-        : view.getUint32(stco.body + 8 + i * 4),
-    );
+  for (let i = 0, count = view.getUint32(stco.body + 4); i < count; i++) {
+    if (co64) {
+      const big = view.getBigUint64(stco.body + 8 + i * 8);
+      if (big > BigInt(Number.MAX_SAFE_INTEGER))
+        throw new RangeError("co64 超出範圍");
+      chunkOffsets.push(Number(big));
+    } else chunkOffsets.push(view.getUint32(stco.body + 8 + i * 4));
+  }
   const stsc = need("stsc");
   const runs: { firstChunk: number; perChunk: number }[] = [];
-  for (let i = 0, count = view.getUint32(stsc.body + 4); i < count; i++)
+  for (let i = 0, count = view.getUint32(stsc.body + 4); i < count; i++) {
+    // 只支援單一 sample entry；中途切換 sample description 的片源不支援。
+    if (view.getUint32(stsc.body + 16 + i * 12) !== 1)
+      throw new RangeError("不支援多個 sample entry");
     runs.push({
       firstChunk: view.getUint32(stsc.body + 8 + i * 12) - 1,
       perChunk: view.getUint32(stsc.body + 12 + i * 12),
     });
+  }
   const fileOffsets: number[] = [];
   let sample = 0;
   for (let r = 0; r < runs.length && sample < n; r++) {

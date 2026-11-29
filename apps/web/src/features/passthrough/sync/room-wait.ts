@@ -56,6 +56,8 @@ interface Listed {
 export class RoomWaitController {
   private members = new Map<string, MemberTrack>();
   private list = new Map<string, Listed>();
+  /** 本輪等待加入過的人：移出後在同一個 `waitId` 內不能再加入（不會拿到新的期限）。 */
+  private joined = new Set<string>();
   private waitId = 0;
   private active = false;
 
@@ -86,7 +88,8 @@ export class RoomWaitController {
     report: WaitStatus,
     ctx: WaitContext,
   ): WaitAction[] {
-    const actions: WaitAction[] = [];
+    // 同一時刻成立時逾時優先於就緒（附錄 I §5）：先處理到期的人。
+    const actions: WaitAction[] = this.tick(now);
     const m = this.member(memberId);
     // 舊 seekId 的回報不算；seekId、epoch 改變或沒有對時就清掉連續計數。
     if (report.seekId !== ctx.seekId) {
@@ -116,6 +119,7 @@ export class RoomWaitController {
       return actions;
     }
     if (!this.active && (!ctx.hostPlaying || ctx.ended)) return actions;
+    if (this.active && this.joined.has(memberId)) return actions;
     m.over = 0;
     m.triggers = m.triggers.filter((t) => now - t < ROOM_WAIT.repeatWindowMs);
     m.triggers.push(now);
@@ -123,14 +127,19 @@ export class RoomWaitController {
       actions.push({ type: "degrade", memberId, reason: "repeat" });
       return actions;
     }
+    const started = !this.active;
+    if (started) {
+      this.active = true;
+      this.waitId++;
+      this.joined.clear();
+    }
+    this.joined.add(memberId);
     this.list.set(memberId, {
       addedAt: now,
       ready: false,
       epoch: report.epoch,
     });
-    if (!this.active) {
-      this.active = true;
-      this.waitId++;
+    if (started) {
       actions.push({
         type: "startWait",
         waitId: this.waitId,

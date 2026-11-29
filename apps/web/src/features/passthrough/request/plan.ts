@@ -76,7 +76,8 @@ export function planRequests(input: PlanInput): PlannedRequest[] {
   let otherUsed = Math.max(0, used - zoneHeld);
   const otherLimit = RECEIVE_LIMIT_BYTES - zone;
   const exceptionCap = MAX_SEGMENT_BYTES + initTotal;
-  let exceptionUsed = 0;
+  // 先前放行的例外（已附加、已預留、已收到未附加）已經超過 LEAD_BYTES 的部分也算在上限裡。
+  let exceptionUsed = Math.max(0, leadUsed - input.lead.bytes);
 
   // 1. INIT（保留區，永遠可送）。
   for (const track of input.tracks) {

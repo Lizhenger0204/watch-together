@@ -132,6 +132,30 @@ describe("RoomWaitController (appendix I)", () => {
     ]);
   });
 
+  it("gives the timeout priority over a ready report arriving at exactly 15 s", () => {
+    const w = new RoomWaitController();
+    started(w); // a joins at 250
+    const paused = { ...ctx, hostPlaying: false };
+    expect(
+      w.status(15_250, "a", lag(9000, { readyWaitId: 1 }), paused),
+    ).toEqual([
+      { type: "degrade", memberId: "a", reason: "wait-timeout" },
+      { type: "resume", waitId: 1 },
+    ]);
+  });
+
+  it("does not let a removed member rejoin the same wait with a fresh deadline", () => {
+    const w = new RoomWaitController();
+    const paused = { ...ctx, hostPlaying: false };
+    started(w, "a");
+    w.status(300, "b", lag(7000), paused);
+    w.status(550, "b", lag(7000), paused);
+    w.remove("a");
+    w.status(1000, "a", lag(9000), paused);
+    expect(w.status(1250, "a", lag(9000), paused)).toEqual([]);
+    expect(w.waiting?.waitingFor).toEqual(["b"]);
+  });
+
   it("skip resumes immediately and blocks re-triggering for 60 s", () => {
     const w = new RoomWaitController();
     started(w);

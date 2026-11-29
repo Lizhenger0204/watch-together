@@ -25,6 +25,8 @@ export interface BudgetViewer {
   candidate: Tier;
   /** 尚未開播，或超前 < 5 秒。 */
   catchingUp: boolean;
+  /** 經 TURN（原片閘門關著，附錄 H）：不收原片，先扣第二層預留 `R_T`，放不下就第三層。 */
+  relayed?: boolean;
 }
 
 export interface BudgetInput {
@@ -35,6 +37,8 @@ export interface BudgetInput {
   transcodeBps: number | null;
   /** 第三層現行 P2P 的 maxBitrate。 */
   liveMaxBitrate: number;
+  /** 原音軌位元率（經 TURN 的第二層：影像上限 8 Mbps＋音軌，附錄 H）；省略為 0。 */
+  audioBps?: number;
   /** 依加入順序。 */
   viewers: readonly BudgetViewer[];
 }
@@ -61,18 +65,41 @@ export function reserveFor(tier: Tier, input: BudgetInput): number {
   return BUDGET.overhead * (input.liveMaxBitrate + BUDGET.liveAudioBps);
 }
 
+/** 經 TURN 的第二層影像上限（附錄 H）。 */
+export const RELAY_VIDEO_BPS = 8_000_000;
+
+function relayTranscodeBps(input: BudgetInput): number | null {
+  if (input.transcodeBps === null) return null;
+  return Math.min(input.transcodeBps, RELAY_VIDEO_BPS + (input.audioBps ?? 0));
+}
+
 export function allocateBudget(input: BudgetInput): BudgetResult {
   const budgetBps = input.uploadBps * BUDGET.uploadShare;
   const limit = BUDGET.placeShare * budgetBps;
   let total = 0;
-  const placed: { viewer: BudgetViewer; tier: Tier; reserve: number }[] = [];
+  const placed = new Map<
+    BudgetViewer,
+    { tier: Tier; reserve: number; relayed: boolean }
+  >();
+  // 1. 先扣經 TURN 收看者的固定預留 R_T（附錄 H）：第二層放得下就第二層，否則第三層。
+  const relayBps = relayTranscodeBps(input);
   for (const viewer of input.viewers) {
+    if (!viewer.relayed) continue;
+    const t2 = relayBps === null ? null : BUDGET.overhead * relayBps;
+    const tier: Tier = t2 !== null && total + t2 <= limit ? 2 : 3;
+    const reserve = tier === 2 ? t2! : reserveFor(3, input);
+    placed.set(viewer, { tier, reserve, relayed: true });
+    total += reserve;
+  }
+  // 2. 其他人依加入順序放進候選層。
+  for (const viewer of input.viewers) {
+    if (viewer.relayed) continue;
     let tier = viewer.candidate;
     for (;;) {
       if (tier === 2 && input.transcodeBps === null) tier = 3;
       const reserve = reserveFor(tier, input);
       if (tier === 3 || total + reserve <= limit) {
-        placed.push({ viewer, tier, reserve });
+        placed.set(viewer, { tier, reserve, relayed: false });
         total += reserve;
         break;
       }
@@ -80,17 +107,26 @@ export function allocateBudget(input: BudgetInput): BudgetResult {
     }
   }
   const spare = Math.max(0, budgetBps - total);
-  const paced = placed.filter((p) => p.tier !== 3);
-  const catching = paced.filter((p) => p.viewer.catchingUp);
-  const sharers = catching.length > 0 ? catching : paced;
-  const share = sharers.length > 0 ? spare / sharers.length : 0;
-  const seats = placed.map(({ viewer, tier, reserve }): BudgetSeat => {
+  const paced = [...placed]
+    .filter(([, p]) => p.tier !== 3 && !p.relayed)
+    .map(([v]) => v);
+  const catching = paced.filter((v) => v.catchingUp);
+  const sharers = new Set(catching.length > 0 ? catching : paced);
+  const share = sharers.size > 0 ? spare / sharers.size : 0;
+  const b = input.sourceBps;
+  const seats = input.viewers.map((viewer): BudgetSeat => {
+    const { tier, reserve, relayed } = placed.get(viewer)!;
     if (tier === 3)
       return { id: viewer.id, tier, reserveBps: reserve, rateBps: null };
-    const ceiling =
-      reserve +
-      (sharers.includes(placed.find((p) => p.viewer === viewer)!) ? share : 0);
-    const b = input.sourceBps;
+    // 經 TURN 的第二層：配速上限 1.2 ×（影像目標＋音軌），不給追趕倍數。
+    if (relayed)
+      return {
+        id: viewer.id,
+        tier,
+        reserveBps: reserve,
+        rateBps: 1.2 * relayBps!,
+      };
+    const ceiling = reserve + (sharers.has(viewer) ? share : 0);
     let rate = viewer.catchingUp
       ? Math.min(ceiling, BUDGET.paceCatchup * b)
       : Math.min(BUDGET.paceSteady * b, ceiling);

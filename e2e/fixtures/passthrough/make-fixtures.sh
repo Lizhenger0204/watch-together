@@ -31,6 +31,10 @@ $FF $(src 3) $(tone 2) -map 0:v -map 1:a -c:v libx264 -g 30 -crf 30 -c:a aac -b:
 $FF $(src 3) -itsoffset 0.5 $(tone 2.5) -map 0:v -map 1:a -c:v libx264 -g 30 -crf 30 -c:a aac -b:a 64k \
   h264-audio-delayed.mp4
 
+# 5b. 可接受的音訊起始空白（ffmpeg 先抵掉 21 ms priming，剩約 9 ms 的空白段，小於一個 AAC frame）：音訊 append window 從 E 開始。
+$FF $(src 3) -itsoffset 0.03 $(tone 2.97) -map 0:v -map 1:a -c:v libx264 -g 30 -crf 30 -c:a aac -b:a 64k \
+  h264-audio-empty-edit.mp4
+
 # 6. MKV 的 VFR＋B 幀 H.264（DTS 由 PTS 推導）。160×90 低畫質，讓檔案 < 20 KB（pre-commit 只略過 .mp4 等副檔名）。
 $FF -f lavfi -i testsrc2=size=160x90:rate=30:duration=3 $(tone 3.17) \
   -vf "setpts='if(lt(N,25),N*0.04,1+(N-25)/30)/TB'" -fps_mode vfr \

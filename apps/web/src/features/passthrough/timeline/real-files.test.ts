@@ -136,6 +136,14 @@ describe("MP4 timeline on real files", () => {
     });
   });
 
+  it("accepts an audio empty edit shorter than one frame and starts audio at E", async () => {
+    const { result } = await analyzeMp4File(load("h264-audio-empty-edit.mp4"));
+    if (!result.ok) throw new Error(result.reason);
+    expect(result.timeline.interval.audioStart).toBeGreaterThan(0);
+    expect(result.timeline.interval.audioStart).toBeLessThan(0.0214);
+    expect(result.timeline.interval.start).toBeCloseTo(0, 6);
+  });
+
   it("disables passthrough when audio ends earlier than video beyond one frame", async () => {
     const { result } = await analyzeMp4File(load("h264-audio-short.mp4"));
     expect(result).toMatchObject({

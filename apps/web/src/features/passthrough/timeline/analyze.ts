@@ -82,7 +82,9 @@ function finish(
   } | null,
 ): TimelineResult<{ timeline: Timeline }> {
   if (entries.length === 0) return { ok: false, reason: "no-entry" };
-  const minPts = Math.min(...video.samples.map((s) => s.pts));
+  // 長片有幾十萬個 sample：用迴圈，不用展開參數（會超過呼叫堆疊）。
+  let minPts = Infinity;
+  for (const s of video.samples) if (s.pts < minPts) minPts = s.pts;
   if (
     !firstEntryInTime(
       entries.map((i) => video.samples[i]!.pts),
@@ -107,7 +109,13 @@ function finish(
   return {
     ok: true,
     timeline: {
-      video: { ...video, entries },
+      // 封裝的同步旗標以驗證過的入口為準（容器沒標成 key 的無前導 CRA 也是入口；
+      // 帶前導畫面的 IRAP 不是）。
+      video: {
+        ...video,
+        samples: markEntries(video.samples, entries),
+        entries,
+      },
       audio: audio
         ? { timescale: audio.timescale, samples: audio.samples }
         : null,
@@ -185,6 +193,16 @@ export async function analyzeMkv(
     };
   }
   return finish({ timescale: video.timescale, samples: v.samples }, entries, a);
+}
+
+function markEntries(
+  samples: TimedSample[],
+  entries: readonly number[],
+): TimedSample[] {
+  const set = new Set(entries);
+  return samples.map((s, i) =>
+    s.key === set.has(i) ? s : { ...s, key: set.has(i) },
+  );
 }
 
 /** avcC／hvcC 的 NAL 長度欄位位元組數。 */

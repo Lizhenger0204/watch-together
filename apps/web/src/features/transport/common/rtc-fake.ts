@@ -143,6 +143,27 @@ export class FakeRtcPeerConnection
   /** 本機 `createDataChannel` 建立的頻道（依建立順序）。 */
   readonly dataChannels: FakeRtcDataChannel[] = [];
   sctpMaxMessageSize: number | null = 262144;
+  /** 測試設定選中的 candidate pair 類型；改變時呼叫 `fireSelectedCandidatePairChange()`。 */
+  selectedPair: { local: string; remote: string } | null = null;
+  private readonly pairHandlers = new Set<() => void>();
+
+  selectedCandidatePairTypes() {
+    return this.selectedPair ? { ...this.selectedPair } : null;
+  }
+
+  onSelectedCandidatePairChange(handler: () => void) {
+    this.pairHandlers.add(handler);
+    return () => {
+      this.pairHandlers.delete(handler);
+    };
+  }
+
+  fireSelectedCandidatePairChange(
+    pair: { local: string; remote: string } | null = this.selectedPair,
+  ) {
+    this.selectedPair = pair;
+    for (const handler of [...this.pairHandlers]) handler();
+  }
 
   private readonly sessionId = ++nextSessionId;
   private sessionVersion = 0;

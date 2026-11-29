@@ -146,6 +146,37 @@ describe("allocateBudget (appendix C §5)", () => {
     expect(joining!.rateBps).toBeCloseTo(60 * M, 0);
   });
 
+  it("reserves R_T for a late-joining TURN viewer before placing the others (appendix H)", () => {
+    const r = allocateBudget({
+      ...base,
+      audioBps: 0.19 * M,
+      viewers: [
+        { id: "v1", candidate: 1, catchingUp: false },
+        { id: "v2", candidate: 1, catchingUp: false },
+        { id: "turn", candidate: 1, catchingUp: false, relayed: true },
+      ],
+    });
+    // R_T = 1.1 × 8.19 ≈ 9.0 先扣；v1 第一層 44 → 53.0；v2 第一層會到 97 > 61.6、第二層 62.0 > 61.6 → 第三層。
+    expect(r.seats.map((s) => [s.id, s.tier])).toEqual([
+      ["v1", 1],
+      ["v2", 3],
+      ["turn", 2],
+    ]);
+    expect(r.seats[2]!.rateBps).toBeCloseTo(1.2 * 8.19 * M, 0);
+  });
+
+  it("puts a TURN viewer on tier 3 when tier 2 is unavailable or R_T does not fit", () => {
+    const viewers = [
+      { id: "turn", candidate: 1 as const, catchingUp: false, relayed: true },
+    ];
+    expect(
+      allocateBudget({ ...base, transcodeBps: null, viewers }).seats[0]!.tier,
+    ).toBe(3);
+    expect(
+      allocateBudget({ ...base, uploadBps: 10 * M, viewers }).seats[0]!.tier,
+    ).toBe(3);
+  });
+
   it("applies the 8 Mbps minimum pace only when it fits in reserve + share", () => {
     const low = allocateBudget({
       ...base,

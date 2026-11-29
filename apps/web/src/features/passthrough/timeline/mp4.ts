@@ -63,15 +63,10 @@ export function parseEditList(
   if (media.mediaTime < 0) return { ok: false, reason: "edit-empty-middle" };
   if (media.mediaRate !== 1) return { ok: false, reason: "edit-rate" };
   let length: number | null = null;
-  if (media.segmentDuration > 0) {
-    length = toTrackTicks(
-      media.segmentDuration,
-      movieTimescale,
-      trackTimescale,
-    );
-    if (length === null)
-      return { ok: false, reason: "edit-length-not-integer" };
-  }
+  // 段長只用來比較邊界與算終點，可以不是整數 tick（例如 44.1 kHz 的 1001 ms）；
+  // 起點空白段要拿來平移時間戳，必須是整數 tick。
+  if (media.segmentDuration > 0)
+    length = (media.segmentDuration * trackTimescale) / movieTimescale;
   return { ok: true, edit: { empty, mediaTime: media.mediaTime, length } };
 }
 
