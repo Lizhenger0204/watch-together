@@ -44,7 +44,7 @@
 
 **原型踩到、已寫進 ADR 規則的問題**（每一項都有修正前後的量測紀錄）：
 
-1. 收看端第一次換 epoch 時把還在佇列的 init segment 一起清掉 → 一位收看者永遠收不到畫面。原型的修法是依 config 保留 init；正式草稿也改為收看端依 config 快取 init、每次重設後自己重新附加（附錄 F §2）。
+1. 收看端第一次換 epoch 時把還在佇列的 init segment 一起清掉 → 一位收看者永遠收不到畫面。原型的修法是依 config 保留 init；正式規則也改為收看端依 config 快取 init、每次重設後自己重新附加（附錄 F §2）。
 2. 爆量送出 → SCTP 停滯 2～30 秒以上（§2）。改為配速。
 3. 用收看者回報的 `currentTime` 算超前量 → 跳轉後誤用慢速配速，加入要 11 秒。改用房主媒體時間後降到 1.3～2.0 秒。
 4. 跳轉後舊位置 `readyState` 停在 2，判斷順序錯誤 → 收看端永遠不跳轉。
@@ -143,13 +143,13 @@ W3C 規格對 `latencyMode: 'quality'` 只說「SHOULD optimize for encoding qua
 
 ## §7 Windows 實測（GPT，2026-11-27，RTX 3080、Chrome 158）
 
-完整數據、方法與 HEVC 片庫掃描見 [Windows 實測](assets/0007/windows-findings.md)，原始結果在 `assets/0007/results/windows-*.json`。五支本機片（1080P 30 fps、1080P 60 fps 錄影、4K 兩支、8K 一支），WebCodecs 每組轉 30 秒、WebRTC 每組連線 40 秒。
+完整數據、方法與 HEVC 片庫掃描見 [Windows 實測](assets/0007/windows-findings.md)，原始結果在 `assets/0007/results/windows-*.json`。五支本機片（1080P 30 fps、1080P 60 fps 錄影（全片只有 19.1 秒）、4K 兩支、8K 一支），WebCodecs 每組轉 30 秒、WebRTC 每組連線 40 秒。
 
 **結論**：
 
-1. **NVENC 的 VBR／CBR 都用不滿目標。** 轉 1080P／8M 時實送 3.88～7.02 Mbps，目標拉到 15M 也只有 4.14～11.05 Mbps（《鏡之孤城》片頭畫面簡單、軟硬體都 ≈ 1 Mbps，不計）；4K（《FX 戰士》OP，37.7 Mbps 片源）轉 2160P／25M 只有 5.19 Mbps、平均 QP 35.2。VBR 與 CBR 最多差 59 kbps。同一個硬體路徑用固定 QP 22 能輸出 8.70～30.31 Mbps，所以不是硬體上不去，是 Chrome／驅動的速率控制保守。
-2. **boost（`maxBitrate` × 1.5）無效。** WebRTC 42001f（D3D12 硬體）1080P／8M 穩態 2.89～6.07 Mbps，boost 後 2.77～6.59 Mbps，仍全部 < 8 Mbps，而且多組被降到 1280×720 或 960×540。→ D12 不做（使用者 2026-11-29）。
-3. **軟體 4K 掉幀。** 42e01f（OpenH264）1080P 位元率接近目標（15M 實送 10.5～13.6 Mbps），但 4K／25M 只送出 9.75 Mbps、**18.2 fps**（片源 23.98），8K 轉 1080P 約 22 fps。WebCodecs 的軟體編碼不受即時限制，4K／25M 可實送 22.01 Mbps、QP 19.1。
+1. **NVENC 的 VBR／CBR 都用不滿目標。** 以下範圍不計《鏡之孤城》（片頭畫面簡單，軟硬體都只需約 1 Mbps）：轉 1080P／8M 時實送 3.88～7.02 Mbps，目標拉到 15M 也只有 4.13～11.06 Mbps；4K（《FX 戰士》OP，37.7 Mbps 片源）轉 2160P／25M 只有 5.19 Mbps、平均 QP 35.2。VBR 與 CBR 最多差 59 kbps。同一個硬體路徑用固定 QP 22 能輸出 8.70～30.31 Mbps：同一硬體在固定 QP 下能輸出更多位元，自動速率控制留下了餘額；Chrome／驅動內部採用的策略（例如 VBR 是否回退到 CBR）無法從 API 確認。
+2. **boost（`maxBitrate` × 1.5）仍未達 8 Mbps。** WebRTC 42001f（D3D12 硬體）1080P／8M 穩態 2.89～6.07 Mbps（含《鏡之孤城》為 0.90～6.07），boost 後 2.77～6.59 Mbps（含為 1.06～6.59），全部 < 8 Mbps；多組被降到 1280×720 或 960×540，`op78` 在 boost 下從 720P 升到 1080P 但仍只有 5.88 Mbps。→ D12 不做（使用者 2026-11-29）。
+3. **軟體 4K 掉幀。** 42e01f（OpenH264）1080P 位元率較接近目標（15M 實送 10.53～13.57 Mbps，含《鏡之孤城》為 1.61～13.57），但 4K／25M 只送出 9.75 Mbps、**18.2 fps**（片源 23.98），8K 轉 1080P 約 22 fps。WebCodecs 的軟體編碼不受即時限制，4K／25M 可實送 22.01 Mbps、QP 19.1。
 4. **HEVC 入口**：本機 27 部 HEVC 共 4,869 個 IDR、0 個 CRA，帶前導畫面的 0／27，D5 的入口限制不會排除這批片源（`scan-hevc-gop.mjs`；x265 open-GOP 測試片驗證了正例）。
 
 **對設計的影響**：第三層（即時編碼）在 Windows＋NVIDIA 的畫質上限是編碼器本身，原片直送（第一層）才能等於片源畫質。第二層維持 D6 的 `quality + variable`，試轉時同時記錄實際位元率、QP 與倍速；Windows 硬體在高 QP 且低於預算時，可試同一段的軟體編碼，畫質改善且仍 ≥ 1.2 倍速、放得進預算才採用（T-144 驗收）。

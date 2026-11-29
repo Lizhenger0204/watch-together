@@ -24,14 +24,14 @@
 **結論**：
 
 - (a)、(b) **不採用**。共同原因：兩者都缺少本專案必要的**成員授權、由房主決定的配對、依房主預算的排程**；這三件正是我們要自己控制的部分，用了套件也要繞過它的預設。另外 (a) 要先對整檔算 piece 雜湊、piece 與時間無關、第二層的轉碼輸出做不成 torrent；(b) 假設有 HTTP 來源（我們的來源是房主的 DataChannel，要把片段橋接到套件的 Fetch 介面，例如以 `httpRequestSetup` 傳回自訂 `Request`）。
-- (c) **hls.js（完整版，要用獨立音軌）列為候選**：把收看端 MSE 的建立、附加、`backBufferLength` 清除、卡住時微調（nudge）、跳轉到未緩衝位置、iOS 的 ManagedMediaSource 交給維護活躍的專案。**T-141 的採用門檻**，全部通過才採用：
+- (c) **hls.js（完整版，要用獨立音軌）採用，以下列門檻為前提**（使用者決定 2026-11-29）：把收看端 MSE 的建立、附加、`backBufferLength` 清除、卡住時微調（nudge）、跳轉到未緩衝位置、iOS 的 ManagedMediaSource 交給維護活躍的專案。**T-141 的採用門檻**，全部通過才採用：
   1. 附錄 B §3 的時間軸：九種素材的首格時間、影音對齊與 `buffered` 連續性（含起點不是 0、edit list、起始空白）。
   2. **附錄 F §3 的分軌契約**：影像與音訊各自的 SourceBuffer、各自的 append window（AAC priming、音訊比影像短）。原型用影音同段、單一 `audiovideo` SourceBuffer，**不符合**也**沒有驗證**這一項；light build 沒有獨立音軌播放清單，所以若採用 hls.js，要用完整版（`hls.min.js` 壓縮後約 190 KB）的獨立音軌。不接受單一 SourceBuffer：要接受就得先修改附錄 F §3，並用同一批素材驗證。
   3. **附錄 F §2 的恢復流程**：`QuotaExceededError` 後開新 epoch 重新定位、ManagedMediaSource `endstreaming`／`startstreaming`（E 不在緩衝內時開新 epoch）、換 `pt-data` 時取消並重發請求，都能經由 hls.js 的設定或事件做到。
   4. hls.js 自己的 nudge 與跳轉不會干擾附錄 C §2 的追趕狀態機（量測同步誤差與額外跳轉次數）。
   5. 附錄 E §3 列的 hls.js 問題（自訂 loader、長 GOP 續接段跳轉、沒有 Cues 的 MKV）。
   shaka 也可行（`NetworkingEngine.registerScheme`），體積是 2.5 倍、原型沒驗證，列為備案。
-- (d) 是 (c) 沒通過門檻時的做法（附錄 B、C 已寫好規則）。
+- (d) 是 (c) 沒通過門檻時的做法（附錄 B、C 已寫好規則；資料仍走附錄 F 的請求協定）。
 
 **散布排程與信令自己寫**：現成套件的排程都假設「每人各自播放、彼此不同步、有 HTTP 來源或 tracker」。我們的情況是「全房同步、房主是唯一來源、房主決定配對」，所以排程自己寫（附錄 D §3～§4），但它是純函式、輸入輸出明確，可以完整單元測試。
 

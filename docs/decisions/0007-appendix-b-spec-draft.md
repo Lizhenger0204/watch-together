@@ -78,7 +78,7 @@
 | `probeResult` | `{ config, video: boolean, audio: boolean }` |
 | `ready` | `{ config, epoch, dataId }` |
 | `fail` | `{ config, reason }` |
-| `status` | `{ config, epoch, dataId, presentedTime, aligned, receivedBytes, appendedBytes, aheadBytes, aheadSeconds, buffered: { video, audio }, state: 'awaitingClick' \| 'buffering' \| 'playing' \| 'paused' \| 'stuck', driftMs, lagMs }`；`aligned` 見附錄 C §3，`lagMs`（落後量，≥ 0）見附錄 C §2「落後與全房等待」；`buffered` 每軌最多 4 段 `[start, end]`（輸出時間） |
+| `status` | `{ config, epoch, dataId, presentedTime, aligned, receivedBytes, appendedBytes, aheadBytes, aheadSeconds, buffered: { video, audio }, state: 'awaitingClick' \| 'buffering' \| 'playing' \| 'paused' \| 'stuck', driftMs, seekId, lagMs, ready }`；`aligned` 見附錄 C §3，`seekId`、`lagMs`（落後量，≥ 0，沒有有效對時為 null）、`ready` 見附錄 I；`buffered` 每軌最多 4 段 `[start, end]`（輸出時間） |
 | `quota` | `{ config, epoch }` |
 | `streaming` | `{ config, on: boolean, buffered? }` |
 | `retry` | `{ config }` |
@@ -137,10 +137,10 @@
 | `pt-ctl` 10 秒內沒打開、SCTP 被拒 | 該收看者第三層（媒體軌照舊） |
 | 握手任一步逾期、`fail` | 降一層 |
 | 版本不符、協定錯誤（§2、§4、附錄 C §4 的累計值檢查） | 關閉 `pt-ctl` 與 `pt-data`，第三層；同一連線不再嘗試 |
-| 收到 `ready` 後 10 秒仍未對齊（不計房主暫停與 `awaitingClick`） | 降一層（附錄 C §3） |
+| 送出 `position` 後 10 秒仍未對齊（不計房主暫停與 `awaitingClick`，附錄 F §2） | 降一層（附錄 C §3） |
 | 收看者被踢、離開、連線結束 | 房主關閉連線與頻道，丟棄該收看者的所有狀態 |
 
-## §8 `protocol.md` 草稿變動
+## §8 `protocol.md` 變動（各任務搬入）
 
 - `MemberStatus` 加選填欄位（`memberStatusSchema` 是 `z.object`，舊版略過未知欄位，**不升版**）：`tier?: 'passthrough' | 'transcode' | 'live'`、`driftMs?: number`（正值＝收看端超前房主）。
 - **伺服器要改**：`apps/signal/src/signaling/process.ts` 目前逐欄重組 `member:status` 再轉給房主，要加上這兩欄。
@@ -148,7 +148,7 @@
 
 - **種子式散布（T-146）**：訊息與條件見附錄 G §6。收看者之間的信令用新的 `peer:signal`（不沿用 `signal`，避免舊版收看端誤收）；`signal` 的「收看者只能送給 host」不變。伺服器不記錄信令內容。`AGENTS.md` 的對應句子在採用時由協調者更新。
 
-## §9 `streaming.md` 草稿變動
+## §9 `streaming.md` 變動（各任務搬入）
 
 1. **新增 §10「原片直送」**：ADR D2～D6、本附錄與附錄 C。
 2. **§2 畫質**：選「原片」或不低於片源 → 第一層；低於片源 → 第二層；第三層才用 `scaleResolutionDownBy`。畫質面板新增「上傳頻寬」。
