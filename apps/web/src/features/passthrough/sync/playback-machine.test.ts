@@ -23,6 +23,7 @@ function input(over: Partial<PlaybackInput> = {}): PlaybackInput {
     hasBuffer: () => true,
     endReached: false,
     seekKey: "1:1:0",
+    epochKey: "1:1",
     ...over,
   };
 }
@@ -65,6 +66,28 @@ describe("PlaybackMachine (appendix C §2)", () => {
       report: "stuck",
       waitRange: null,
     });
+  });
+
+  it("stays stuck (no further seeks) until the epoch changes", () => {
+    const m = new PlaybackMachine();
+    m.evaluate(input({ display: 49 }));
+    m.evaluate(input({ now: 15_000, display: 49 }));
+    expect(m.evaluate(input({ now: 20_000, display: 49 })).report).toBe(
+      "stuck",
+    );
+    expect(
+      m.evaluate(input({ now: 20_100, display: 49, paused: true })),
+    ).toEqual({
+      state: "seekTimeout",
+      commands: [],
+      report: "stuck",
+      waitRange: null,
+    });
+    expect(
+      m.evaluate(
+        input({ now: 20_200, display: 49, paused: true, epochKey: "1:2" }),
+      ).state,
+    ).toBe("seek");
   });
 
   it("measures seekLead from seeking→seeked and aims ahead by seekLead × R", () => {

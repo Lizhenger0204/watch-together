@@ -379,3 +379,26 @@ describe("common interval and packaging offset", () => {
     ).toBe(0);
   });
 });
+
+describe("analyzeMp4 offset range", () => {
+  it("rejects a composition offset that does not fit trun v1 (signed 32-bit)", async () => {
+    const { analyzeMp4 } = await import("./analyze");
+    const idr = Uint8Array.of(0, 0, 0, 2, 0x65, 0);
+    const result = await analyzeMp4(
+      {
+        codec: "avc",
+        lengthSize: 4,
+        timescale: 1000,
+        samples: [
+          { dts: 0, cts: 2 ** 31 + 10, duration: 40, size: 6, key: true },
+        ],
+        sampleData: async () => idr,
+        edits: [],
+        movieTimescale: 1000,
+      },
+      null,
+      1000,
+    );
+    expect(result).toEqual({ ok: false, reason: "cts-offset-range" });
+  });
+});

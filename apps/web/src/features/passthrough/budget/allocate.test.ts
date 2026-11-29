@@ -162,7 +162,12 @@ describe("allocateBudget (appendix C §5)", () => {
       ["v2", 3],
       ["turn", 2],
     ]);
-    expect(r.seats[2]!.rateBps).toBeCloseTo(1.2 * 8.19 * M, 0);
+    expect(r.seats[2]!.rateBps).toBeCloseTo(1.1 * 8.19 * M, 0);
+    const paced = r.seats.reduce(
+      (sum, s) => sum + (s.rateBps ?? s.reserveBps),
+      0,
+    );
+    expect(paced).toBeLessThanOrEqual(r.budgetBps + 1);
   });
 
   it("puts a TURN viewer on tier 3 when tier 2 is unavailable or R_T does not fit", () => {

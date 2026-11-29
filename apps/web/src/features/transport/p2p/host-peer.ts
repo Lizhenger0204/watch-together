@@ -68,6 +68,8 @@ export class HostPeer {
   private mediaPaused = false;
   private mediaApplied = true;
   private pauseOp: Promise<void> | null = null;
+  private pauseSeq = 0;
+  private pauseChain: Promise<void> = Promise.resolve();
   private readonly linkLifetime = new AbortController();
   private readonly pathHandlers = new Set<() => void>();
   private restartingIce = false;
@@ -185,6 +187,9 @@ export class HostPeer {
     }
     this.mediaPaused = paused;
     this.mediaApplied = false;
+    // 每次請求一個序號：只有最新一次請求全部成功才算「已套用」（true → false → true 時，
+    // 舊的 true 成功不能蓋過最後一次的失敗）。各次請求依序執行。
+    const seq = ++this.pauseSeq;
     const apply = async () => {
       let first: unknown;
       for (const kind of ["video", "audio"] as const) {
@@ -195,11 +200,12 @@ export class HostPeer {
         }
       }
       if (first) throw first;
-      if (this.mediaPaused === paused) this.mediaApplied = true;
+      if (seq === this.pauseSeq) this.mediaApplied = true;
     };
-    const op = apply().finally(() => {
+    const op = this.pauseChain.then(apply, apply).finally(() => {
       if (this.pauseOp === op) this.pauseOp = null;
     });
+    this.pauseChain = op.catch(() => {});
     this.pauseOp = op;
     return op;
   }

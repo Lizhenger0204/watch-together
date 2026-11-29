@@ -85,6 +85,13 @@ export function planRequests(input: PlanInput): PlannedRequest[] {
     if (slots > 0 && init.bytes > 0 && !init.requested) {
       out.push({ track, index: null, bytes: init.bytes, urgent: true });
       slots--;
+      // 同一批的 INIT 也算進超前量與例外的超額，後面的急件才不會讓總超額超過上限。
+      const over = Math.min(
+        init.bytes,
+        Math.max(0, leadUsed + init.bytes - input.lead.bytes),
+      );
+      leadUsed += init.bytes;
+      exceptionUsed += over;
     }
   }
 

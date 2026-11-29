@@ -149,6 +149,29 @@ describe("planRequests (appendix F §2)", () => {
     ).toEqual([]);
   });
 
+  it("counts INIT in the same batch toward the exception cap", () => {
+    // 已超額 3.5 MiB；同批 INIT 1 MiB 與 1.5 MiB 急件音訊 ⇒ 合計 6 MiB > 4 MiB + 1 MiB，急件不放行。
+    const p = planRequests(
+      input(
+        {
+          rows: Array.from({ length: 60 }, (_, i) => [i, i + 1, 1] as SegRow),
+          size: (t) => (t === 0 ? 4 * MiB : 1.5 * MiB),
+          initPending: {
+            0: { bytes: 0, requested: false },
+            1: { bytes: MiB, requested: false },
+          },
+          entryIndex: 10,
+          nextToAppend: { 0: 11, 1: 10 },
+          aheadBytes: 83.5 * MiB,
+          lead: { from: 10, seconds: 20, bytes: 80 * MiB },
+          urgent: { from: 10, to: 13 },
+        },
+        { "0:10": "appended" },
+      ),
+    );
+    expect(p.map((r) => [r.track, r.index])).toEqual([[1, null]]);
+  });
+
   it("host serve check: nack on stale config or closed gate, drop stale epoch, flag > 16 MiB in flight", () => {
     const current = {
       config: 3,

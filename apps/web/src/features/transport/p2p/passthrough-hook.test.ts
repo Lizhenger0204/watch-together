@@ -104,6 +104,35 @@ it("retries both senders after a partial failure and shares one result between r
   expect(a!.sender.track).toBeNull();
 });
 
+it("does not let an older successful pause hide the latest failure (true → false → true)", async () => {
+  const h = await hostWithLink();
+  answerHost(h.signal);
+  await flush();
+  h.pc.setIceConnectionState("connected");
+  const [, a] = h.pc.getTransceivers();
+  const link = h.links[0]!;
+  h.host.onError(() => {});
+  const setParameters = a!.sender.setParameters.bind(a!.sender);
+  let failNext = false;
+  const spy = vi
+    .spyOn(a!.sender, "setParameters")
+    .mockImplementation(async (p) => {
+      if (failNext) {
+        failNext = false;
+        throw new Error("boom");
+      }
+      return setParameters(p);
+    });
+  await link.setMediaPaused(true);
+  await link.setMediaPaused(false);
+  failNext = true;
+  await expect(link.setMediaPaused(true)).rejects.toBeTruthy();
+  const calls = spy.mock.calls.length;
+  await link.setMediaPaused(true); // 最新一次失敗 ⇒ 同值再呼叫會重試，不會直接成功
+  expect(spy.mock.calls.length).toBeGreaterThan(calls);
+  expect(a!.sender.track).toBeNull();
+});
+
 it("reports the path for the passthrough gate: direct only when ICE is connected and neither end is relay", async () => {
   const h = await hostWithLink();
   const link = h.links[0]!;

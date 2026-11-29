@@ -83,11 +83,18 @@ export function allocateBudget(input: BudgetInput): BudgetResult {
   >();
   // 1. 先扣經 TURN 收看者的固定預留 R_T（附錄 H）：第二層放得下就第二層，否則第三層。
   const relayBps = relayTranscodeBps(input);
+  // 經 TURN 的第三層影像上限也是 8 Mbps。
+  const relayLive = {
+    ...input,
+    liveMaxBitrate: Math.min(input.liveMaxBitrate, RELAY_VIDEO_BPS),
+  };
   for (const viewer of input.viewers) {
     if (!viewer.relayed) continue;
     const t2 = relayBps === null ? null : BUDGET.overhead * relayBps;
-    const tier: Tier = t2 !== null && total + t2 <= limit ? 2 : 3;
-    const reserve = tier === 2 ? t2! : reserveFor(3, input);
+    // 候選層照樣遵守（降層紀錄不會被升回第二層）；經 TURN 一律不給第一層。
+    const tier: Tier =
+      viewer.candidate <= 2 && t2 !== null && total + t2 <= limit ? 2 : 3;
+    const reserve = tier === 2 ? t2! : reserveFor(3, relayLive);
     placed.set(viewer, { tier, reserve, relayed: true });
     total += reserve;
   }
@@ -118,14 +125,10 @@ export function allocateBudget(input: BudgetInput): BudgetResult {
     const { tier, reserve, relayed } = placed.get(viewer)!;
     if (tier === 3)
       return { id: viewer.id, tier, reserveBps: reserve, rateBps: null };
-    // 經 TURN 的第二層：配速上限 1.2 ×（影像目標＋音軌），不給追趕倍數。
+    // 經 TURN 的第二層：配速就是預留（≤ 附錄 H 的 1.2 ×（影像目標＋音軌）上限），不給追趕倍數，
+    // 也不分追趕餘額，所以全部配速合計不會超過 B。
     if (relayed)
-      return {
-        id: viewer.id,
-        tier,
-        reserveBps: reserve,
-        rateBps: 1.2 * relayBps!,
-      };
+      return { id: viewer.id, tier, reserveBps: reserve, rateBps: reserve };
     const ceiling = reserve + (sharers.has(viewer) ? share : 0);
     let rate = viewer.catchingUp
       ? Math.min(ceiling, BUDGET.paceCatchup * b)

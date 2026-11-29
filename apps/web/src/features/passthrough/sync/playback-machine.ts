@@ -65,8 +65,10 @@ export interface PlaybackInput {
   hasBuffer(at: number, seconds: number): boolean;
   /** F §2「片尾」：本 epoch 從入口到最後一段每一軌都已附加。 */
   endReached: boolean;
-  /** 目前跳轉的識別（`config:epoch:seekId`）。 */
+  /** 目前跳轉的識別（`config:epoch:seekId:waitId`，附錄 C §2；識別改變時跳轉結果不計入對齊與就緒）。 */
   seekKey: string;
+  /** 目前的定位世代（`config:epoch`）：回報 stuck 之後，換了世代才再嘗試跳轉。 */
+  epochKey: string;
 }
 
 export interface Decision {
@@ -92,6 +94,7 @@ export class PlaybackMachine {
   private holdWake: { intent: string; at: number } | null = null;
   private intent = "";
   private endedSeekDone = false;
+  private stuckEpoch: string | null = null;
 
   /** 意圖改變（附錄 C §2）：作廢 hold 喚醒。 */
   setIntent(intent: string) {
@@ -143,6 +146,19 @@ export class PlaybackMachine {
         waitRange: null,
       };
     }
+    // 已回報 stuck：同一個定位世代內維持暫停，等房主 reposition 開新 epoch。
+    if (this.stuckEpoch !== null) {
+      if (this.stuckEpoch === input.epochKey) {
+        pause();
+        return {
+          state: "seekTimeout",
+          commands,
+          report: "stuck",
+          waitRange: null,
+        };
+      }
+      this.stuckEpoch = null;
+    }
     // 2. seekTimeout
     if (
       this.seekInFlight &&
@@ -153,6 +169,7 @@ export class PlaybackMachine {
       if (this.failures >= SYNC.seekFailuresForStuck) {
         // 連續 2 次失敗：回報 stuck 並結束這次評估，等房主 reposition（不再發下一個跳轉）。
         this.failures = 0;
+        this.stuckEpoch = input.epochKey;
         pause();
         return {
           state: "seekTimeout",

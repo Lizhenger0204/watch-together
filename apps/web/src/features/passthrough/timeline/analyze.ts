@@ -84,7 +84,12 @@ function finish(
   if (entries.length === 0) return { ok: false, reason: "no-entry" };
   // 長片有幾十萬個 sample：用迴圈，不用展開參數（會超過呼叫堆疊）。
   let minPts = Infinity;
-  for (const s of video.samples) if (s.pts < minPts) minPts = s.pts;
+  for (const s of video.samples) {
+    if (s.pts < minPts) minPts = s.pts;
+    // trun v1 的 composition offset 是 32 位元有號數（附錄 B §5）。
+    if (Math.abs(s.pts - s.dts) > 0x7fffffff)
+      return { ok: false, reason: "cts-offset-range" };
+  }
   if (
     !firstEntryInTime(
       entries.map((i) => video.samples[i]!.pts),
