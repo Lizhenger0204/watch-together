@@ -59,15 +59,11 @@
 | T-139 | 收看端位元率與畫質不一致、Chrome 位元率衝不上去。已合併 `4c2326f`（`8b413fb`～`9f55935`）：(1) 統一 H.264 profile 協商與硬體編碼路徑、WHEP codec 偏好；(2) 音訊不參與 transport-cc，修正頻寬估計每 5 秒被砍；新增房主「Safari 模式」（42e01f 軟體編碼，直播中切換不中斷）。取證見 ADR 0005；真實網路、Realtime 轉發、Windows 待 T-113 | Gemini（第一部分實作）→ Claude Opus（第二部分接手實作）、Claude Opus（第一部分審查）、GPT（第二部分四輪審查） | T-137 | DONE |
 | T-140 | 原片直送架構研究（只寫 ADR 0007 與規格草稿、原型實驗，不實作正式功能）：三層傳送＝原片直送（DataChannel＋MSE，收看端同步播放）→ 原片直送＋只轉碼畫面（WebCodecs，音訊原封不動）→ 退回現有 WebRTC 即時編碼；含同步協定、拆檔、流量控制、轉發模式、Windows NVENC 實驗頁。起因：Windows NVENC 1080P 衝不上 8M、4K 軟體編碼掉幀。已合併（`d919ce0`），ADR 0007 已採用；全房等待規則見附錄 I，防呆數值（附錄 I §8）待使用者確認 | Claude Opus（研究、ADR）、GPT（審查） | T-139 | DONE |
 | T-141 | ADR 0007 定稿（寫入 2026-11-29 使用者決定、整合 Windows 實測到附錄 A §7）後：跨目錄契約與向後相容掛勾；`passthrough/` 純函式（片段表與請求、時間軸、fMP4、對時與追趕狀態機、入口選擇、預算分配、分框驗證）；hls.js 採用門檻驗證（ADR 0007 D11）。已合併（`4012250`），hls.js 未過門檻改自寫 MSE；GPT 多輪審查、Mac 真 Chrome 複審 42/42 通過，Windows 實機待 T-113 | Claude Opus → GPT（實作）、GPT 第二帳號（審查，Mac） | T-140 | DONE |
-| T-142 | 第一層「原片直送」端到端（房主開關，實驗、預設關閉）：片段表、hls.js 或自寫 MSE、同步、跳轉、中途加入、房主重連、TURN 閘門 | GPT（實作）、GPT 第二帳號（審查，Mac） | T-141 | DOING |
-| T-143 | 能力回報、房間預算選層、降到第三層、UI 標籤、`member:status` 新欄位、落後 > 5 秒全房等待 | GPT（實作）、GPT 第二帳號（審查，Mac） | T-142 | DOING |
+| T-142 | 第一層「原片直送」端到端（房主開關，實驗、預設關閉）：片段表、hls.js 或自寫 MSE、同步、跳轉、中途加入、房主重連、TURN 閘門。已合併（`90dbc32`）；MMS 原生、Windows 待 T-113 | GPT（實作）、GPT 第二帳號（審查，Mac） | T-141 | DONE |
+| T-143 | 能力回報、房間預算選層、降到第三層、UI 標籤、`member:status` 新欄位、落後 > 5 秒全房等待。已合併（`3517a83`）；開關暫預設關閉（`28c6ccf`） | GPT（實作）、GPT 第二帳號（審查，Mac） | T-142 | DONE |
 | T-144 | 第二層：只轉碼畫面（WebCodecs，試速、降層） | GPT（實作）、GPT 第二帳號（審查，Mac） | T-143 | DOING |
 | T-146 | 收看者之間的信令與配對（`peer:signal`、`swarm:*`，先改 protocol.md 與 shared） | GPT（實作）、GPT 第二帳號（審查，Mac） | T-142 | DOING |
 | T-147 | 種子式散布（房主開關，預設關閉）：房主協調排程、小塊雜湊、邊收邊轉、收看者「幫忙轉送」設定 | Claude Opus、GPT（審查，Windows） | T-142, T-146 | TODO |
-
-可平行的組合：T-101 完成後 → T-102（Claude）∥ T-106（GPT）；T-102 完成後 → T-103、T-105（Claude，依序）∥ T-104（GPT）；T-103 完成後 → T-108、T-112（GPT）。T-115（Claude）可與 T-105／T-114 的審查同時進行；T-114 與 T-115 都合併後 → T-107（GPT）∥ T-109、T-110（Claude）。
-
-> 2026-11-24 使用者決定：T-107 改由 GPT 負責，前提是 Claude 先完成傳輸層共用架構（T-115）。T-110 沿用原生 `<video srcObject>` 與 T-106 的元件。
 
 ## 交接備註
 
@@ -78,6 +74,7 @@
 > - 收看端採用 hls.js（T-141 先驗證採用門檻，未過就自寫）。
 > - 同意三層方向，開始實作。T-141～T-147 由 Claude Opus 實作、GPT 在 Windows 電腦（DESKTOP-1HK724P）做 code review 與腳本化測試；`transport/p2p/`、`features/source/` 的契約改動也由 Claude Opus 實作（暫時分工調整）。原 T-145 刪除。
 > - 其餘待決項暫依 ADR 建議（上傳頻寬由房主自選、開啟原片直送時提示收看者會拿到原片資料、授權頁附 mediabunny 原始碼連結、開啟散布後桌面收看者預設幫忙轉送並提示），使用者可再推翻。
+> - 2026-11-30：原片直送開關暫預設關閉；T-144 改由 Gemini 審查；T-147 交新的 Claude 會話。
 > - 2026-11-30：Claude 額度用完，實作改由 GPT（主帳號）；Windows 無法執行，審查改在 Mac（GPT 第二帳號）。
 
 
