@@ -48,6 +48,7 @@ export class SyncDriver {
   private wakeTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly cleanup: (() => void)[] = [];
   private seekKey = "";
+  private lagKey = "";
   armed = false;
   onBlocked: (() => void) | null = null;
   onWake: (() => void) | null = null;
@@ -87,7 +88,7 @@ export class SyncDriver {
     if (this.lastExpected === null) return;
     if (isAligned(mediaTime, this.lastEntry, this.lastExpected)) {
       this.alignedKey = this.currentEpochKey;
-      this.seekAlignedKey = this.seekKey;
+      this.seekAlignedKey = this.lagKey;
     }
   }
 
@@ -97,7 +98,9 @@ export class SyncDriver {
     const v = this.video;
     this.currentEpochKey = ctx.epochKey;
     const state = ctx.state;
-    this.seekKey = `${ctx.epochKey}:${state?.seekId ?? 0}`;
+    // 跳轉識別含 waitId（附錄 C §2）；落後量的「本次跳轉已對齊」只看 seekId（附錄 I §1）。
+    this.lagKey = `${ctx.epochKey}:${state?.seekId ?? 0}`;
+    this.seekKey = `${this.lagKey}:${state?.waitId ?? ""}`;
     const display = this.display.displayTime({
       now: performance.now(),
       currentTime: v.currentTime,
@@ -133,13 +136,14 @@ export class SyncDriver {
       hasBuffer: ctx.hasBuffer,
       endReached: ctx.endReached,
       seekKey: this.seekKey,
+      epochKey: ctx.epochKey,
     });
     for (const command of decision.commands) this.apply(command);
     const aligned = this.alignedKey === ctx.epochKey;
     let lagMs: number | null = null;
     if (expected !== null && state) {
       const p =
-        this.seekAlignedKey === this.seekKey ? display : state.seekTarget;
+        this.seekAlignedKey === this.lagKey ? display : state.seekTarget;
       lagMs = Math.max(0, expected - p) * 1000;
     }
     return {
