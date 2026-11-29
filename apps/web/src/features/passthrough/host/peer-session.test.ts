@@ -32,6 +32,7 @@ async function source(name = "h264-aac.mp4"): Promise<PeerSource> {
   return {
     config: 1,
     model: opened.model,
+    bitrate: opened.model.bitrate,
     store: new SegmentStore(opened.model),
   };
 }
@@ -292,6 +293,32 @@ describe("HostPeerSession (appendix B §4, F §2, H)", () => {
       size: expect.any(Number),
     });
     expect(segment!.tracks[0]!.size).toBeGreaterThan(0);
+  });
+
+  it("uses the transcode bitrate in config and catch-up, even with a much larger original", async () => {
+    const original = await source("h264-gop2-30s-aac.mp4");
+    const h = harness("direct", 12_000_000);
+    h.state.mediaTime = 12.25;
+    h.session.setSource({
+      ...original,
+      model: { ...original.model, bitrate: 40_000_000 },
+      tier: "transcode",
+      config: 2,
+      bitrate: 8_128_000,
+    });
+    h.send(hello);
+    h.send({ type: "probeResult", config: 2, video: true, audio: true });
+    await until(h.received, "segtable");
+    expect(h.received.find((m) => m.type === "config")).toMatchObject({
+      tier: "transcode",
+      bitrate: 8_128_000,
+    });
+    h.send({ type: "ready", config: 2, epoch: 1 });
+    expect(h.received.find((m) => m.type === "position")).toMatchObject({
+      config: 2,
+      rateHint: 12_000_000,
+    });
+    expect(h.tiers).toEqual(["transcode"]);
   });
 
   it("lets a transcode viewer participate in room waits after alignment", async () => {

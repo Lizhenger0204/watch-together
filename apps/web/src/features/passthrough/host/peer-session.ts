@@ -321,7 +321,7 @@ export class HostPeerSession {
       ...(interval.audioStart !== undefined
         ? { audioStart: interval.audioStart, audioEnd: interval.audioEnd }
         : {}),
-      bitrate: model.bitrate,
+      bitrate: source.bitrate,
       frame: model.video.frameSeconds,
       lastFrame: model.video.lastFrameSeconds,
       segments: model.plan.rows.length,
@@ -370,7 +370,7 @@ export class HostPeerSession {
       else this.setSource(choice);
       return null;
     }
-    const b = this.source?.model.bitrate ?? 8_000_000;
+    const b = this.source?.bitrate ?? 8_000_000;
     return Math.max(8_000_000, (catchingUp ? 6 : 1.5) * b);
   }
 
@@ -409,7 +409,7 @@ export class HostPeerSession {
     const estimate = estimateEntry({
       t,
       rho,
-      b: source.model.bitrate,
+      b: source.bitrate,
       r,
       end,
       kp: rows[kpIndex]![0],
@@ -464,7 +464,7 @@ export class HostPeerSession {
     const rows = source.model.plan.rows;
     const lead = Math.min(
       20,
-      (80 * 1024 * 1024 * 8) / Math.max(1, source.model.bitrate),
+      (80 * 1024 * 1024 * 8) / Math.max(1, source.bitrate),
     );
     for (
       let k = 0;

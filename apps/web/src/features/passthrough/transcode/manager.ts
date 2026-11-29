@@ -25,8 +25,7 @@ export class TranscodeManager {
 
   /** 第二層影像＋原音軌的位元率（預算用）；不可用時 null。 */
   get bitrate(): number | null {
-    if (!this.source || !this.target) return null;
-    return this.target.maxBitrate + 128_000;
+    return this.source?.bitrate ?? null;
   }
 
   required(): boolean {
@@ -98,6 +97,11 @@ export class TranscodeManager {
     };
     this.pending = true;
     this.onChange?.();
+    const audioBytes =
+      model.plan.audio?.reduce((sum, slice) => sum + slice.bytes, 0) ?? 0;
+    const { start, end } = model.timeline.interval;
+    const bitrate =
+      target.maxBitrate + Math.ceil((audioBytes * 8) / (end - start));
     const done = () => {
       this.pending = false;
       this.onChange?.();
@@ -110,6 +114,7 @@ export class TranscodeManager {
           this.source = {
             config: this.nextConfig(),
             model,
+            bitrate,
             store,
             tier: "transcode",
             videoMime: store.mime,

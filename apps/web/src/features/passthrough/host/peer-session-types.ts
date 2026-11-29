@@ -7,6 +7,8 @@ import type { SourceModel } from "./source-model";
 export interface PeerSource {
   config: number;
   model: SourceModel;
+  /** 這一種送出版本的影音位元率（bit/s）。 */
+  bitrate: number;
   store: PeerStore;
   /** 第二層（只轉碼畫面）時為 `transcode`，影像 MIME 改用轉碼輸出的（ADR 0007 D6）。 */
   tier?: "passthrough" | "transcode";

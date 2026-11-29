@@ -159,6 +159,7 @@ export class PassthroughHost {
     this.source = {
       config: this.config,
       model: opened.model,
+      bitrate: opened.model.bitrate,
       store,
       tier: "passthrough",
     };
