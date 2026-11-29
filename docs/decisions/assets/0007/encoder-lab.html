@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>T-140 編碼器實驗頁</title>
+    <style>
+      body {
+        font:
+          15px/1.6 system-ui,
+          sans-serif;
+        margin: 16px;
+        max-width: 880px;
+      }
+      fieldset {
+        margin: 12px 0;
+      }
+      textarea {
+        width: 100%;
+        height: 260px;
+        font: 12px monospace;
+      }
+      pre {
+        background: #f4f4f4;
+        padding: 8px;
+        white-space: pre-wrap;
+        max-height: 240px;
+        overflow: auto;
+      }
+      video {
+        width: 320px;
+        background: #000;
+      }
+      button {
+        font-size: 15px;
+        padding: 4px 14px;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>T-140 編碼器實驗頁（WebCodecs 對照 WebRTC）</h1>
+    <ol>
+      <li>
+        將 HTML 和四個 encoder-lab JS 檔放在同一資料夾，用桌面 Chrome 或 Edge
+        雙擊開啟。頁面會從 cdn.jsdelivr.net 載入 mediabunny 1.65.2。
+      </li>
+      <li>
+        如需 WebRTC dump，先另外開啟
+        <code>chrome://webrtc-internals</code>。回到本頁選一支本機影片（建議 4K
+        或 1080P、至少 90 秒），按「開始」。期間請留在本分頁。
+      </li>
+      <li>
+        WebRTC
+        對照需要麥克風或鏡頭權限，才能讀取編碼器資訊。權限串流只維持擷取狀態，不會加入測試連線。兩種權限都無法取得時，JSON
+        會逐項記錄跳過原因。
+      </li>
+      <li>
+        手動存 dump 時，在 WebRTC 組仍在執行時從另一個視窗匯出。跑完後按「複製
+        JSON」。
+      </li>
+    </ol>
+    <fieldset>
+      <input id="file" type="file" accept="video/*,.mkv" />
+      目標高度
+      <select id="height">
+        <option>1080</option>
+        <option>1440</option>
+        <option>2160</option>
+        <option>720</option>
+      </select>
+      位元率
+      <select id="br">
+        <option value="8">8 Mbps</option>
+        <option value="15">15 Mbps</option>
+        <option value="25">25 Mbps</option>
+      </select>
+      WebCodecs 秒數 <input id="wcs" value="30" size="3" /> WebRTC 秒數
+      <input id="rtcs" value="60" size="3" />
+      <button id="run">開始</button>
+    </fieldset>
+    <pre id="status"></pre>
+    <video id="v" muted playsinline></video>
+    <p><button id="copy">複製 JSON</button></p>
+    <textarea id="out" readonly></textarea>
+    <script defer src="encoder-lab-qp.js"></script>
+    <script defer src="encoder-lab-codecs.js"></script>
+    <script defer src="encoder-lab-rtc.js"></script>
+    <script defer src="encoder-lab.js"></script>
+  </body>
+</html>

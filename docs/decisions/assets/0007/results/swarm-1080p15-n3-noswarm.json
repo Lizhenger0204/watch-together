@@ -1,0 +1,251 @@
+{
+ "file": "h264-1080p15-gop2-150s.mp4",
+ "source": {
+  "segs": 75,
+  "mbps": 15.23,
+  "duration": 150.016
+ },
+ "n": 3,
+ "hostQ": "swarm=0",
+ "viewerQ": "",
+ "evil": "",
+ "noUp": "",
+ "phases": {
+  "steady": {
+   "seconds": 20,
+   "hostMbps": 67,
+   "hostSeedMbps": 63.9,
+   "hostRepairMbps": 0,
+   "hostJoinMbps": 3.1,
+   "viewers": [
+    {
+     "id": "A",
+     "upload": true,
+     "fromHostMbps": 18.3,
+     "fromPeersMbps": 0,
+     "uploadMbps": 0,
+     "hashFail": 0,
+     "repairs": 0,
+     "waiting": 0,
+     "driftP50": 1.5,
+     "driftP95": 9.8,
+     "driftN": 196,
+     "startMs": 1169,
+     "seekRecover": [
+      510
+     ],
+     "hostSeekRecover": [],
+     "badPeers": [],
+     "dropped": 0
+    },
+    {
+     "id": "B",
+     "upload": true,
+     "fromHostMbps": 22.8,
+     "fromPeersMbps": 0,
+     "uploadMbps": 0,
+     "hashFail": 0,
+     "repairs": 0,
+     "waiting": 0,
+     "driftP50": 24.8,
+     "driftP95": 41.4,
+     "driftN": 197,
+     "startMs": 2087,
+     "seekRecover": [
+      815
+     ],
+     "hostSeekRecover": [],
+     "badPeers": [],
+     "dropped": 0
+    },
+    {
+     "id": "C",
+     "upload": true,
+     "fromHostMbps": 25.9,
+     "fromPeersMbps": 0,
+     "uploadMbps": 0,
+     "hashFail": 0,
+     "repairs": 0,
+     "waiting": 0,
+     "driftP50": 24.6,
+     "driftP95": 41.3,
+     "driftN": 197,
+     "startMs": 4828,
+     "seekRecover": [
+      6088
+     ],
+     "hostSeekRecover": [],
+     "badPeers": [],
+     "dropped": 3
+    }
+   ],
+   "events": []
+  },
+  "afterSeek": {
+   "seconds": 12,
+   "hostMbps": 76,
+   "hostSeedMbps": 76,
+   "hostRepairMbps": 0,
+   "hostJoinMbps": 0,
+   "viewers": [
+    {
+     "id": "A",
+     "upload": true,
+     "fromHostMbps": 25.3,
+     "fromPeersMbps": 0,
+     "uploadMbps": 0,
+     "hashFail": 0,
+     "repairs": 0,
+     "waiting": 3,
+     "driftP50": 25,
+     "driftP95": 184.8,
+     "driftN": 86,
+     "startMs": 1169,
+     "seekRecover": [
+      510,
+      4876
+     ],
+     "hostSeekRecover": [
+      5607
+     ],
+     "badPeers": [],
+     "dropped": 5
+    },
+    {
+     "id": "B",
+     "upload": true,
+     "fromHostMbps": 25.3,
+     "fromPeersMbps": 0,
+     "uploadMbps": 0,
+     "hashFail": 0,
+     "repairs": 0,
+     "waiting": 2,
+     "driftP50": 32.9,
+     "driftP95": 108.6,
+     "driftN": 72,
+     "startMs": 2087,
+     "seekRecover": [
+      815,
+      712
+     ],
+     "hostSeekRecover": [
+      5207
+     ],
+     "badPeers": [],
+     "dropped": 2
+    },
+    {
+     "id": "C",
+     "upload": true,
+     "fromHostMbps": 25.3,
+     "fromPeersMbps": 0,
+     "uploadMbps": 0,
+     "hashFail": 0,
+     "repairs": 0,
+     "waiting": 2,
+     "driftP50": 33.3,
+     "driftP95": 116.7,
+     "driftN": 72,
+     "startMs": 4828,
+     "seekRecover": [
+      6088,
+      715
+     ],
+     "hostSeekRecover": [
+      5289
+     ],
+     "badPeers": [],
+     "dropped": 5
+    }
+   ],
+   "events": []
+  }
+ },
+ "totals": [
+  {
+   "id": "A",
+   "hashFail": 0,
+   "repairs": 0,
+   "badPeers": [],
+   "fromHostMB": 148.6,
+   "fromPeersMB": 0,
+   "uploadedMB": 0,
+   "dupMB": 3.8
+  },
+  {
+   "id": "B",
+   "hashFail": 0,
+   "repairs": 0,
+   "badPeers": [],
+   "fromHostMB": 145.1,
+   "fromPeersMB": 0,
+   "uploadedMB": 0,
+   "dupMB": 3.8
+  },
+  {
+   "id": "C",
+   "hashFail": 0,
+   "repairs": 0,
+   "badPeers": [],
+   "fromHostMB": 140.6,
+   "fromPeersMB": 0,
+   "uploadedMB": 0,
+   "dupMB": 3.8
+  }
+ ],
+ "sha256Ms4MiB": 2.24,
+ "hostPerSec": [
+  0,
+  0,
+  0,
+  64.9,
+  89.4,
+  65.3,
+  55.4,
+  65.9,
+  89.1,
+  56.5,
+  96.5,
+  89.9,
+  59.7,
+  62.9,
+  92,
+  60.8,
+  90.5,
+  92.8,
+  90,
+  30.2,
+  91.6,
+  61.2,
+  91,
+  91.1,
+  91.2,
+  61.2,
+  91.8,
+  90.7,
+  30.4,
+  61.2,
+  120.5,
+  61.4,
+  92.4,
+  91.6,
+  0,
+  0,
+  92.7,
+  91.2,
+  0,
+  30.2,
+  60.2,
+  90.7,
+  91.7,
+  91.7,
+  92,
+  90.6,
+  0,
+  92.2,
+  91.2,
+  92.8,
+  88.9
+ ],
+ "elapsedS": 50.467
+}

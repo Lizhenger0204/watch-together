@@ -1,0 +1,269 @@
+{
+ "file": "h264-1080p15-gop2-150s.mp4",
+ "source": {
+  "segs": 75,
+  "mbps": 15.23,
+  "duration": 150.016
+ },
+ "n": 3,
+ "hostQ": "",
+ "viewerQ": "",
+ "evil": "B",
+ "noUp": "",
+ "phases": {
+  "steady": {
+   "seconds": 20,
+   "hostMbps": 15.3,
+   "hostSeedMbps": 15.3,
+   "hostRepairMbps": 0,
+   "hostJoinMbps": 0,
+   "viewers": [
+    {
+     "id": "A",
+     "upload": true,
+     "fromHostMbps": 7.6,
+     "fromPeersMbps": 10.7,
+     "uploadMbps": 15.2,
+     "hashFail": 0,
+     "repairs": 0,
+     "waiting": 0,
+     "driftP50": 1.8,
+     "driftP95": 8.3,
+     "driftN": 195,
+     "startMs": 1163,
+     "seekRecover": [
+      813
+     ],
+     "hostSeekRecover": [],
+     "badPeers": [
+      "B"
+     ],
+     "dropped": 0
+    },
+    {
+     "id": "B",
+     "upload": true,
+     "fromHostMbps": 0,
+     "fromPeersMbps": 18.3,
+     "uploadMbps": 0,
+     "hashFail": 0,
+     "repairs": 0,
+     "waiting": 0,
+     "driftP50": 24.5,
+     "driftP95": 41.4,
+     "driftN": 197,
+     "startMs": 2453,
+     "seekRecover": [
+      829
+     ],
+     "hostSeekRecover": [],
+     "badPeers": [
+      "B"
+     ],
+     "dropped": 0
+    },
+    {
+     "id": "C",
+     "upload": true,
+     "fromHostMbps": 7.6,
+     "fromPeersMbps": 7.6,
+     "uploadMbps": 21.3,
+     "hashFail": 0,
+     "repairs": 0,
+     "waiting": 0,
+     "driftP50": 24.3,
+     "driftP95": 41.1,
+     "driftN": 194,
+     "startMs": 2789,
+     "seekRecover": [
+      1016
+     ],
+     "hostSeekRecover": [],
+     "badPeers": [
+      "B"
+     ],
+     "dropped": 2
+    }
+   ],
+   "events": []
+  },
+  "afterSeek": {
+   "seconds": 12,
+   "hostMbps": 68.6,
+   "hostSeedMbps": 48.2,
+   "hostRepairMbps": 20.4,
+   "hostJoinMbps": 0,
+   "viewers": [
+    {
+     "id": "A",
+     "upload": true,
+     "fromHostMbps": 27.8,
+     "fromPeersMbps": 12.8,
+     "uploadMbps": 35.3,
+     "hashFail": 0,
+     "repairs": 2,
+     "waiting": 1,
+     "driftP50": 26.4,
+     "driftP95": 149.3,
+     "driftN": 114,
+     "startMs": 1163,
+     "seekRecover": [
+      813,
+      1545
+     ],
+     "hostSeekRecover": [
+      2281
+     ],
+     "badPeers": [
+      "B"
+     ],
+     "dropped": 0
+    },
+    {
+     "id": "B",
+     "upload": true,
+     "fromHostMbps": 12.7,
+     "fromPeersMbps": 30.4,
+     "uploadMbps": 0,
+     "hashFail": 0,
+     "repairs": 4,
+     "waiting": 1,
+     "driftP50": 25.1,
+     "driftP95": 197.1,
+     "driftN": 111,
+     "startMs": 2453,
+     "seekRecover": [
+      829,
+      2437
+     ],
+     "hostSeekRecover": [
+      3698
+     ],
+     "badPeers": [
+      "B"
+     ],
+     "dropped": 0
+    },
+    {
+     "id": "C",
+     "upload": true,
+     "fromHostMbps": 28.1,
+     "fromPeersMbps": 17.6,
+     "uploadMbps": 25.6,
+     "hashFail": 0,
+     "repairs": 2,
+     "waiting": 1,
+     "driftP50": 32.8,
+     "driftP95": 148.1,
+     "driftN": 102,
+     "startMs": 2789,
+     "seekRecover": [
+      1016,
+      1627
+     ],
+     "hostSeekRecover": [
+      3915
+     ],
+     "badPeers": [
+      "B"
+     ],
+     "dropped": 2
+    }
+   ],
+   "events": []
+  }
+ },
+ "totals": [
+  {
+   "id": "A",
+   "hashFail": 0,
+   "repairs": 2,
+   "badPeers": [
+    "B"
+   ],
+   "fromHostMB": 121.8,
+   "fromPeersMB": 49.6,
+   "uploadedMB": 128.1,
+   "dupMB": 11.5
+  },
+  {
+   "id": "B",
+   "hashFail": 0,
+   "repairs": 5,
+   "badPeers": [
+    "B"
+   ],
+   "fromHostMB": 52.9,
+   "fromPeersMB": 117.7,
+   "uploadedMB": 15.7,
+   "dupMB": 22.3
+  },
+  {
+   "id": "C",
+   "hashFail": 4,
+   "repairs": 6,
+   "badPeers": [
+    "B"
+   ],
+   "fromHostMB": 111.1,
+   "fromPeersMB": 75.7,
+   "uploadedMB": 99.2,
+   "dupMB": 11.4
+  }
+ ],
+ "sha256Ms4MiB": 2.19,
+ "hostPerSec": [
+  0,
+  0,
+  0,
+  64.9,
+  89.5,
+  58,
+  94.3,
+  26.2,
+  90.7,
+  94.9,
+  59.6,
+  61.8,
+  91,
+  92.6,
+  91.7,
+  90.6,
+  61.8,
+  91.4,
+  0,
+  31.1,
+  0,
+  30.6,
+  0,
+  30.6,
+  0,
+  30.7,
+  0,
+  29.7,
+  0,
+  30.8,
+  0,
+  30.6,
+  0,
+  30.4,
+  0,
+  31.1,
+  0,
+  30.3,
+  0,
+  30,
+  91.8,
+  60.9,
+  91.5,
+  92.1,
+  61.3,
+  91,
+  60.1,
+  92.1,
+  91,
+  62.3,
+  0
+ ],
+ "elapsedS": 50.478
+}

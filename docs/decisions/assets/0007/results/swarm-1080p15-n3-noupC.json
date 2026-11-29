@@ -1,0 +1,251 @@
+{
+ "file": "h264-1080p15-gop2-150s.mp4",
+ "source": {
+  "segs": 75,
+  "mbps": 15.23,
+  "duration": 150.016
+ },
+ "n": 3,
+ "hostQ": "",
+ "viewerQ": "",
+ "evil": "",
+ "noUp": "C",
+ "phases": {
+  "steady": {
+   "seconds": 20,
+   "hostMbps": 15.3,
+   "hostSeedMbps": 15.3,
+   "hostRepairMbps": 0,
+   "hostJoinMbps": 0,
+   "viewers": [
+    {
+     "id": "A",
+     "upload": true,
+     "fromHostMbps": 7.6,
+     "fromPeersMbps": 7.6,
+     "uploadMbps": 15.2,
+     "hashFail": 0,
+     "repairs": 0,
+     "waiting": 0,
+     "driftP50": 8.7,
+     "driftP95": 41.2,
+     "driftN": 195,
+     "startMs": 1214,
+     "seekRecover": [
+      813
+     ],
+     "hostSeekRecover": [],
+     "badPeers": [],
+     "dropped": 0
+    },
+    {
+     "id": "B",
+     "upload": true,
+     "fromHostMbps": 7.6,
+     "fromPeersMbps": 7.6,
+     "uploadMbps": 15.3,
+     "hashFail": 0,
+     "repairs": 0,
+     "waiting": 0,
+     "driftP50": 7,
+     "driftP95": 9.7,
+     "driftN": 195,
+     "startMs": 2487,
+     "seekRecover": [
+      932
+     ],
+     "hostSeekRecover": [],
+     "badPeers": [],
+     "dropped": 0
+    },
+    {
+     "id": "C",
+     "upload": false,
+     "fromHostMbps": 0,
+     "fromPeersMbps": 15.3,
+     "uploadMbps": 0,
+     "hashFail": 0,
+     "repairs": 0,
+     "waiting": 0,
+     "driftP50": 24.7,
+     "driftP95": 41.2,
+     "driftN": 197,
+     "startMs": 1137,
+     "seekRecover": [
+      809
+     ],
+     "hostSeekRecover": [],
+     "badPeers": [],
+     "dropped": 0
+    }
+   ],
+   "events": []
+  },
+  "afterSeek": {
+   "seconds": 12,
+   "hostMbps": 78.7,
+   "hostSeedMbps": 53.3,
+   "hostRepairMbps": 25.4,
+   "hostJoinMbps": 0,
+   "viewers": [
+    {
+     "id": "A",
+     "upload": true,
+     "fromHostMbps": 33.1,
+     "fromPeersMbps": 10.1,
+     "uploadMbps": 25.6,
+     "hashFail": 0,
+     "repairs": 3,
+     "waiting": 3,
+     "driftP50": 26,
+     "driftP95": 174.3,
+     "driftN": 109,
+     "startMs": 1214,
+     "seekRecover": [
+      813,
+      3494
+     ],
+     "hostSeekRecover": [
+      3619
+     ],
+     "badPeers": [],
+     "dropped": 6
+    },
+    {
+     "id": "B",
+     "upload": true,
+     "fromHostMbps": 27.8,
+     "fromPeersMbps": 12.8,
+     "uploadMbps": 20.1,
+     "hashFail": 0,
+     "repairs": 2,
+     "waiting": 2,
+     "driftP50": 32.7,
+     "driftP95": 107.9,
+     "driftN": 90,
+     "startMs": 2487,
+     "seekRecover": [
+      932,
+      715
+     ],
+     "hostSeekRecover": [
+      3220
+     ],
+     "badPeers": [],
+     "dropped": 3
+    },
+    {
+     "id": "C",
+     "upload": false,
+     "fromHostMbps": 17.8,
+     "fromPeersMbps": 22.9,
+     "uploadMbps": 0,
+     "hashFail": 0,
+     "repairs": 5,
+     "waiting": 1,
+     "driftP50": 24.3,
+     "driftP95": 107.3,
+     "driftN": 94,
+     "startMs": 1137,
+     "seekRecover": [
+      809,
+      612
+     ],
+     "hostSeekRecover": [
+      3220
+     ],
+     "badPeers": [],
+     "dropped": 3
+    }
+   ],
+   "events": []
+  }
+ },
+ "totals": [
+  {
+   "id": "A",
+   "hashFail": 0,
+   "repairs": 3,
+   "badPeers": [],
+   "fromHostMB": 129.8,
+   "fromPeersMB": 45.6,
+   "uploadedMB": 109.8,
+   "dupMB": 15.2
+  },
+  {
+   "id": "B",
+   "hashFail": 0,
+   "repairs": 3,
+   "badPeers": [],
+   "fromHostMB": 106,
+   "fromPeersMB": 60.8,
+   "uploadedMB": 106.8,
+   "dupMB": 14.7
+  },
+  {
+   "id": "C",
+   "hashFail": 0,
+   "repairs": 5,
+   "badPeers": [],
+   "fromHostMB": 49.5,
+   "fromPeersMB": 110.3,
+   "uploadedMB": 0,
+   "dupMB": 22.9
+  }
+ ],
+ "sha256Ms4MiB": 2.23,
+ "hostPerSec": [
+  0,
+  0,
+  0,
+  27.6,
+  92.6,
+  91.4,
+  32.1,
+  88.5,
+  90.6,
+  60.7,
+  61.3,
+  61.8,
+  90.1,
+  91.6,
+  92.2,
+  61.3,
+  60.4,
+  30.3,
+  0,
+  31,
+  0,
+  30.5,
+  0,
+  30.3,
+  0,
+  30.8,
+  0,
+  29.4,
+  0,
+  30.8,
+  0,
+  30.7,
+  0,
+  30.4,
+  0,
+  30.8,
+  0,
+  30.3,
+  0,
+  30,
+  90.7,
+  91.7,
+  0,
+  91.7,
+  92.7,
+  90.8,
+  60.8,
+  122.9,
+  30.5,
+  90.7,
+  92.7
+ ],
+ "elapsedS": 50.461
+}
