@@ -1,0 +1,289 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  FakeRtcDataChannel,
+  linkFakeChannels,
+} from "../../transport/common/data-channel-fake";
+import type { HostPeerLink } from "../../transport";
+import { decodeFrame } from "../protocol/frame";
+import type {
+  HostMessage,
+  StateMessage,
+  ViewerMessage,
+} from "../protocol/messages";
+import {
+  HOST_TIMEOUTS,
+  HostPeerSession,
+  type PeerSource,
+} from "./peer-session";
+import { SegmentStore } from "./segment-store";
+import { openSource } from "./source-model";
+
+async function source(): Promise<PeerSource> {
+  const blob = new Blob([
+    readFileSync(resolve(process.cwd(), "e2e/fixtures/h264-aac.mp4")),
+  ]);
+  const opened = await openSource(blob);
+  if (!opened.ok) throw new Error(opened.reason);
+  return {
+    config: 1,
+    model: opened.model,
+    store: new SegmentStore(opened.model),
+  };
+}
+
+function harness(path: "direct" | "relay" | "unknown" = "direct") {
+  const hostCtl = new FakeRtcDataChannel("pt-ctl");
+  const viewerCtl = new FakeRtcDataChannel("pt-ctl");
+  const received: HostMessage[] = [];
+  const data: ArrayBuffer[] = [];
+  viewerCtl.onmessage = (e) =>
+    received.push(JSON.parse(e.data as string) as HostMessage);
+  const lifetime = new AbortController();
+  const paused: boolean[] = [];
+  let mediaPaused = false;
+  let currentPath = path;
+  const pathHandlers = new Set<() => void>();
+  const link: HostPeerLink = {
+    memberId: "viewer",
+    control: hostCtl,
+    openData() {
+      const host = new FakeRtcDataChannel("pt-data");
+      const viewer = new FakeRtcDataChannel("pt-data");
+      viewer.onmessage = (e) => data.push(e.data as ArrayBuffer);
+      linkFakeChannels(host, viewer);
+      return host;
+    },
+    async setMediaPaused(p) {
+      mediaPaused = p;
+      paused.push(p);
+    },
+    get mediaPaused() {
+      return mediaPaused;
+    },
+    sctpMaxMessageSize: 65536,
+    getStats: async () => new Map() as unknown as RTCStatsReport,
+    path: () => currentPath,
+    onPathChange: (h) => {
+      pathHandlers.add(h);
+      return () => pathHandlers.delete(h);
+    },
+    closed: lifetime.signal,
+  };
+  const tiers: string[] = [];
+  const state: StateMessage = {
+    type: "state",
+    config: 1,
+    seekId: 0,
+    playing: true,
+    ended: false,
+    mediaTime: 0,
+    hostClock: 0,
+    rate: 1,
+    seekTarget: 0,
+    waitId: null,
+    waitingFor: [],
+  };
+  const session = new HostPeerSession(link, {
+    clock: { now: () => Date.now(), sleep: () => Promise.resolve() },
+    setTimeout: (fn, ms) => setTimeout(fn, ms),
+    clearTimeout: (id) => clearTimeout(id as ReturnType<typeof setTimeout>),
+    hostClock: () => 0,
+    state: () => state,
+    onTier: (_id, tier, reason) =>
+      tiers.push(reason ? `${tier}:${reason}` : tier),
+  });
+  linkFakeChannels(hostCtl, viewerCtl);
+  const send = (m: ViewerMessage) => viewerCtl.send(JSON.stringify(m));
+  const setPath = (p: typeof currentPath) => {
+    currentPath = p;
+    for (const h of pathHandlers) h();
+  };
+  return {
+    session,
+    send,
+    received,
+    data,
+    paused,
+    tiers,
+    setPath,
+    viewerCtl,
+    link,
+  };
+}
+
+const hello: ViewerMessage = {
+  type: "hello",
+  version: 1,
+  chunk: 65536,
+  caps: { mse: "mse", h264: true, platform: "test" },
+};
+// crypto.subtle 與 Blob 讀取走真的事件迴圈：讓 setImmediate 跑幾輪再推進假計時器。
+const flush = async () => {
+  for (let i = 0; i < 20; i++) {
+    await new Promise((r) => setImmediate(r));
+    await vi.advanceTimersByTimeAsync(0);
+  }
+};
+const types = (m: HostMessage[]) => m.map((x) => x.type);
+
+describe("HostPeerSession (appendix B §4, F §2, H)", () => {
+  beforeEach(() =>
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] }),
+  );
+  afterEach(() => vi.useRealTimers());
+
+  it("runs the handshake: hello → probe → config + segtable → ready → position, then pauses RTP", async () => {
+    const h = harness();
+    h.session.setSource(await source());
+    h.send(hello);
+    expect(types(h.received)).toEqual(["probe"]);
+    h.send({ type: "probeResult", config: 1, video: true, audio: true });
+    await flush();
+    expect(types(h.received)).toEqual(["probe", "config", "segtable"]);
+    const config = h.received[1] as Extract<HostMessage, { type: "config" }>;
+    expect(config).toMatchObject({
+      tier: "passthrough",
+      chunk: 65536,
+      offset: expect.any(Number),
+    });
+    h.send({ type: "ready", config: 1, epoch: 1 });
+    await flush();
+    expect(h.received.some((m) => m.type === "position")).toBe(true);
+    expect(h.received.some((m) => m.type === "seg")).toBe(true);
+    expect(h.paused).toEqual([true]);
+    expect(h.tiers).toEqual(["passthrough"]);
+  });
+
+  it("serves a request with 20-byte framed pieces on pt-data", async () => {
+    const h = harness();
+    h.session.setSource(await source());
+    h.send(hello);
+    h.send({ type: "probeResult", config: 1, video: true, audio: true });
+    await flush();
+    h.send({ type: "ready", config: 1, epoch: 1 });
+    await flush();
+    const position = h.received.find((m) => m.type === "position") as Extract<
+      HostMessage,
+      { type: "position" }
+    >;
+    h.send({
+      type: "req",
+      reqId: 1,
+      config: 1,
+      epoch: 1,
+      index: null,
+      track: 0,
+      pieces: [0, 1],
+    });
+    h.send({
+      type: "req",
+      reqId: 2,
+      config: 1,
+      epoch: 1,
+      index: position.entry,
+      track: 0,
+      pieces: [0, 1],
+    });
+    await vi.advanceTimersByTimeAsync(100);
+    const frames = h.data.map((d) => decodeFrame(d));
+    expect(frames.every((f) => f.ok)).toBe(true);
+    const reqIds = new Set(frames.map((f) => (f.ok ? f.header.reqId : -1)));
+    expect([...reqIds].sort()).toEqual([1, 2]);
+  });
+
+  it("falls back to tier 3 when the viewer cannot decode, restoring RTP", async () => {
+    const h = harness();
+    h.session.setSource(await source());
+    h.send(hello);
+    h.send({ type: "probeResult", config: 1, video: false, audio: true });
+    expect(h.received.at(-1)).toMatchObject({
+      type: "config",
+      tier: "live",
+      reason: "codec",
+    });
+    expect(h.paused).toEqual([false]);
+    expect(h.tiers).toEqual(["live:codec"]);
+  });
+
+  it("never sends original data on a relayed path (gate closed) and waits for an unknown path", async () => {
+    const relayed = harness("relay");
+    relayed.session.setSource(await source());
+    relayed.send(hello);
+    relayed.send({ type: "probeResult", config: 1, video: true, audio: true });
+    expect(relayed.received.at(-1)).toMatchObject({
+      type: "config",
+      tier: "live",
+      reason: "relay",
+    });
+    const unknown = harness("unknown");
+    unknown.session.setSource(await source());
+    unknown.send(hello);
+    unknown.send({ type: "probeResult", config: 1, video: true, audio: true });
+    expect(types(unknown.received)).toEqual(["probe"]);
+    unknown.setPath("direct");
+    await flush();
+    expect(types(unknown.received)).toEqual(["probe", "config", "segtable"]);
+  });
+
+  it("restores RTP after 5 s without status or ping, or when pt-ctl closes", async () => {
+    const h = harness();
+    h.session.setSource(await source());
+    h.send(hello);
+    h.send({ type: "probeResult", config: 1, video: true, audio: true });
+    await flush();
+    h.send({ type: "ready", config: 1, epoch: 1 });
+    await flush();
+    h.send({ type: "ping", t0: 0 });
+    await vi.advanceTimersByTimeAsync(HOST_TIMEOUTS.silence - 1);
+    expect(h.paused).toEqual([true]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(h.paused).toEqual([true, false]);
+    expect(h.tiers.at(-1)).toBe("live:silent");
+    const closed = harness();
+    closed.session.setSource(await source());
+    closed.send(hello);
+    closed.viewerCtl.close();
+    expect(closed.tiers).toEqual(["live:ctl-closed"]);
+  });
+
+  it("falls back when ready does not arrive within 5 s of config", async () => {
+    const h = harness();
+    h.session.setSource(await source());
+    h.send(hello);
+    h.send({ type: "probeResult", config: 1, video: true, audio: true });
+    await flush();
+    await vi.advanceTimersByTimeAsync(HOST_TIMEOUTS.ready);
+    expect(h.tiers).toEqual(["live:timeout-ready"]);
+  });
+
+  it("treats a non-increasing reqId and an out-of-range piece as protocol errors", async () => {
+    const h = harness();
+    h.session.setSource(await source());
+    h.send(hello);
+    h.send({ type: "probeResult", config: 1, video: true, audio: true });
+    await flush();
+    h.send({ type: "ready", config: 1, epoch: 1 });
+    await flush();
+    h.send({
+      type: "req",
+      reqId: 5,
+      config: 1,
+      epoch: 1,
+      index: null,
+      track: 0,
+      pieces: [0, 1],
+    });
+    h.send({
+      type: "req",
+      reqId: 5,
+      config: 1,
+      epoch: 1,
+      index: null,
+      track: 0,
+      pieces: [0, 1],
+    });
+    expect(h.tiers.at(-1)).toBe("live:protocol");
+  });
+});

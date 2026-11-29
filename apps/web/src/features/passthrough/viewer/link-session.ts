@@ -81,6 +81,8 @@ export class ViewerLinkSession {
   private leadBytes = LEAD_BYTES_DEFAULT;
   private pendingCtl = new Map<string, ViewerMessage>();
   private quotaRetried = false;
+  /** ManagedMediaSource `endstreaming` 後停止要資料（附錄 F §2）。 */
+  private streamingOff = false;
   private closed = false;
 
   constructor(
@@ -230,6 +232,8 @@ export class ViewerLinkSession {
       audioEnd: m.audioEnd,
     });
     this.sinkReady = false;
+    this.streamingOff = false;
+    this.sink.onStreaming = (on) => this.onStreaming(on);
     this.setTier("passthrough");
     this.attachVideo();
   }
@@ -381,6 +385,21 @@ export class ViewerLinkSession {
     void this.newEpoch();
   }
 
+  /** ManagedMediaSource（附錄 F §2）：endstreaming 時停送新請求；startstreaming 時 E 不在緩衝內就開新 epoch。 */
+  private onStreaming(on: boolean) {
+    if (!this.config) return;
+    this.send({ type: "streaming", config: this.config.config, on });
+    this.streamingOff = !on;
+    if (!on) {
+      this.receiver?.cancelAll();
+      return;
+    }
+    const video = this.env.video();
+    const at = video?.currentTime ?? 0;
+    if (this.receiver && !this.sink?.covers(at, at + 0.05))
+      void this.newEpoch();
+  }
+
   private onData(assembler: PieceAssembler, raw: unknown) {
     if (!(raw instanceof ArrayBuffer)) return this.goLive("protocol");
     const result = assembler.push(raw);
@@ -432,7 +451,7 @@ export class ViewerLinkSession {
       lastFrame: config.lastFrame ?? end - (config.frame ?? 1 / 30),
       epochKey: `${config.config}:${this.epoch}`,
     });
-    if (receiver) {
+    if (receiver && !this.streamingOff) {
       if (receiver.reachedEnd) void sink.endOfStream();
       receiver.checkTimeouts();
       const E = result.expected ?? entryTime;
@@ -498,6 +517,10 @@ export class ViewerLinkSession {
       seekId: this.state?.seekId ?? 0,
       lagMs: result.lagMs,
       readyWaitId: null,
+      nextIndex: {
+        video: receiver.nextToAppend[0],
+        ...(sink.tracks.length > 1 ? { audio: receiver.nextToAppend[1] } : {}),
+      },
     });
     void video;
   }

@@ -61,6 +61,8 @@ export const statusSchema = z.object({
   seekId: uint,
   lagMs: time.nullable(),
   readyWaitId: uint.nullable(),
+  /** 本 epoch 每一軌下一個待附加的時段（附錄 B §4、D §4）。 */
+  nextIndex: z.object({ video: uint, audio: uint.optional() }).optional(),
 });
 export const reqSchema = z.object({
   type: z.literal("req"),
