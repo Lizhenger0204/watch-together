@@ -1,0 +1,317 @@
+/**
+ * 收看端一個 epoch 的資料狀態（附錄 F §2、§3）：請求、組裝、雜湊驗證、依序附加與記帳。
+ * 純邏輯；送訊息、附加與計時由呼叫端注入。
+ */
+import {
+  MiB,
+  PIECE_BYTES,
+  pieceCount,
+  pieceSize,
+  RECEIVE_LIMIT_BYTES,
+} from "../protocol/constants";
+import type { FrameHeader, FrameTarget } from "../protocol/frame";
+import {
+  planRequests,
+  REQUEST_TIMEOUT_MS,
+  type SegmentHolding,
+  type TrackId,
+} from "../request/plan";
+import type { SegRow } from "../segment/segtable";
+
+export interface SegInfo {
+  size: number;
+  pieces: string[];
+}
+
+interface Pending {
+  reqId: number;
+  track: TrackId;
+  index: number | null;
+  pieces: [number, number];
+  got: Set<number>;
+  urgent: boolean;
+  sentAt: number;
+  lastAt: number | null;
+}
+
+export interface ReceiverEnv {
+  now(): number;
+  sendReq(req: {
+    reqId: number;
+    index: number | null;
+    track: TrackId;
+    pieces: [number, number];
+  }): void;
+  sendCancel(reqId: number): void;
+  verify(data: Uint8Array<ArrayBuffer>, sha256: string): Promise<boolean>;
+  append(
+    track: TrackId,
+    index: number | null,
+    bytes: Uint8Array<ArrayBuffer>,
+  ): Promise<void>;
+}
+
+export class EpochReceiver {
+  private pending = new Map<number, Pending>();
+  private buffers = new Map<string, Uint8Array<ArrayBuffer>>();
+  private gotPieces = new Map<string, Set<number>>();
+  private holdings = new Map<string, SegmentHolding>();
+  private initDone = new Map<TrackId, boolean>();
+  private appending = new Map<TrackId, boolean>();
+  readonly nextToAppend: Record<TrackId, number>;
+  reservedBytes = 0;
+  receivedBytes = 0;
+  appendedBytes = 0;
+  /** 收齊但還沒附加的位元組。 */
+  waitingBytes = 0;
+  lastAppended: Record<TrackId, number> = { 0: -1, 1: -1 };
+  failed: string | null = null;
+
+  constructor(
+    readonly epoch: number,
+    readonly entry: number,
+    readonly until: number,
+    private readonly tracks: readonly TrackId[],
+    private readonly rows: readonly SegRow[],
+    private readonly segs: ReadonlyMap<number, Map<TrackId, SegInfo>>,
+    private readonly init: ReadonlyMap<TrackId, SegInfo>,
+    initAppended: boolean,
+    private readonly env: ReceiverEnv,
+    private nextReqId: () => number,
+  ) {
+    this.nextToAppend = { 0: entry, 1: entry };
+    for (const t of tracks) this.initDone.set(t, initAppended);
+  }
+
+  private key(track: TrackId, index: number | null) {
+    return `${track}:${index ?? "i"}`;
+  }
+
+  private info(track: TrackId, index: number | null): SegInfo | undefined {
+    return index === null
+      ? this.init.get(track)
+      : this.segs.get(index)?.get(track);
+  }
+
+  holding(track: TrackId, index: number): SegmentHolding {
+    if (!this.info(track, index)) return "requested"; // 還沒公布大小，不能要
+    return this.holdings.get(this.key(track, index)) ?? "none";
+  }
+
+  /** 該時段該軌的大小；還沒公布時當成 0（不會被要）。 */
+  size(track: TrackId, index: number): number {
+    return this.info(track, index)?.size ?? 0;
+  }
+
+  /** 每一軌都已附加到最後一段（F §2「片尾」）。 */
+  get reachedEnd(): boolean {
+    return this.tracks.every((t) => {
+      for (let k = this.rows.length - 1; k >= this.entry; k--) {
+        const info = this.segs.get(k)?.get(t);
+        if (info === undefined && this.segs.get(k)) continue; // 這段沒有這一軌
+        return this.lastAppended[t] >= k;
+      }
+      return true;
+    });
+  }
+
+  get inFlight() {
+    return this.pending.size;
+  }
+
+  plan(input: {
+    aheadBytes: number;
+    lead: { from: number; seconds: number; bytes: number };
+    urgent: { from: number; to: number } | null;
+  }) {
+    if (this.failed) return;
+    const initPending = {
+      0: { bytes: 0, requested: false },
+      1: { bytes: 0, requested: false },
+    };
+    for (const t of this.tracks) {
+      if (this.initDone.get(t)) continue;
+      const info = this.init.get(t);
+      if (!info) continue;
+      initPending[t] = {
+        bytes: info.size,
+        requested: this.holdings.has(this.key(t, null)),
+      };
+    }
+    const planned = planRequests({
+      rows: this.rows,
+      tracks: this.tracks,
+      size: (t, i) => this.size(t, i),
+      holding: (t, i) => this.holding(t, i),
+      initPending,
+      nextToAppend: this.nextToAppend,
+      entryIndex: this.entry,
+      reservedBytes: this.reservedBytes,
+      receivedUnappendedBytes: this.waitingBytes,
+      aheadBytes: input.aheadBytes,
+      lead: input.lead,
+      urgent: input.urgent,
+      inFlight: this.pending.size,
+    });
+    for (const p of planned) {
+      const info = this.info(p.track, p.index);
+      if (!info) continue;
+      const reqId = this.nextReqId();
+      const pieces: [number, number] = [0, pieceCount(info.size)];
+      this.pending.set(reqId, {
+        reqId,
+        track: p.track,
+        index: p.index,
+        pieces,
+        got: new Set(),
+        urgent: p.urgent,
+        sentAt: this.env.now(),
+        lastAt: null,
+      });
+      this.holdings.set(this.key(p.track, p.index), "requested");
+      this.reservedBytes += info.size;
+      this.env.sendReq({ reqId, index: p.index, track: p.track, pieces });
+    }
+  }
+
+  /** 逾時（附錄 F §2 逾時表）：取消並重新要（來源只有房主）。 */
+  checkTimeouts() {
+    const now = this.env.now();
+    for (const p of [...this.pending.values()]) {
+      const limits = p.urgent
+        ? REQUEST_TIMEOUT_MS.urgent
+        : REQUEST_TIMEOUT_MS.prefetch;
+      const idle =
+        p.lastAt === null
+          ? now - p.sentAt > limits.firstByte
+          : now - p.lastAt > limits.stall;
+      if (idle) this.drop(p, true);
+    }
+  }
+
+  /** 房主回 `nack`：取消並稍後重要。 */
+  nack(reqId: number) {
+    const p = this.pending.get(reqId);
+    if (p) this.drop(p, false);
+  }
+
+  private drop(p: Pending, notify: boolean) {
+    this.pending.delete(p.reqId);
+    if (notify) this.env.sendCancel(p.reqId);
+    const info = this.info(p.track, p.index);
+    const done = p.got.size;
+    this.reservedBytes -=
+      (info?.size ?? 0) - Math.min(info?.size ?? 0, done * PIECE_BYTES);
+    this.reservedBytes = Math.max(0, this.reservedBytes);
+    // 已收到的小塊保留；沒收齊就讓它重新被要。
+    if (this.holdings.get(this.key(p.track, p.index)) === "requested")
+      this.holdings.delete(this.key(p.track, p.index));
+  }
+
+  cancelAll() {
+    for (const p of [...this.pending.values()]) this.drop(p, true);
+  }
+
+  /** 組裝器用：這一則屬於哪個請求。 */
+  target(
+    header: FrameHeader,
+    isKnownReqId: (reqId: number) => boolean,
+  ): FrameTarget {
+    const p = this.pending.get(header.reqId);
+    if (!p)
+      return isKnownReqId(header.reqId)
+        ? { status: "stale" }
+        : { status: "violation", reason: "req-unknown" };
+    const index = header.kind === 1 ? null : header.index;
+    if (
+      header.track !== p.track ||
+      index !== p.index ||
+      header.piece < p.pieces[0] ||
+      header.piece >= p.pieces[1]
+    )
+      return { status: "violation", reason: "req-mismatch" };
+    const info = this.info(p.track, p.index)!;
+    return { status: "active", pieceSize: pieceSize(info.size, header.piece) };
+  }
+
+  /** 收齊一塊：驗證、記帳、整段收齊就依序附加。 */
+  async piece(header: FrameHeader, data: Uint8Array<ArrayBuffer>) {
+    const p = this.pending.get(header.reqId);
+    if (!p) return;
+    p.lastAt = this.env.now();
+    const info = this.info(p.track, p.index)!;
+    if (!(await this.env.verify(data, info.pieces[header.piece]!))) {
+      // 房主直送不應出錯：視為協定錯誤。
+      this.failed = "hash";
+      return;
+    }
+    if (!this.pending.has(p.reqId)) return;
+    const key = this.key(p.track, p.index);
+    let buffer = this.buffers.get(key);
+    if (!buffer) {
+      buffer = new Uint8Array(info.size);
+      this.buffers.set(key, buffer);
+    }
+    const got = this.gotPieces.get(key) ?? new Set<number>();
+    if (!got.has(header.piece)) {
+      buffer.set(data, header.piece * PIECE_BYTES);
+      got.add(header.piece);
+      this.receivedBytes += data.byteLength;
+      this.reservedBytes = Math.max(0, this.reservedBytes - data.byteLength);
+      this.waitingBytes += data.byteLength;
+    }
+    this.gotPieces.set(key, got);
+    p.got.add(header.piece);
+    if (got.size < pieceCount(info.size)) return;
+    this.pending.delete(p.reqId);
+    this.holdings.set(key, "received");
+    await this.drain(p.track);
+  }
+
+  /** 依序附加（同一 epoch 每一軌依 index 順序；INIT 最先）。 */
+  private async drain(track: TrackId) {
+    if (this.appending.get(track)) return;
+    this.appending.set(track, true);
+    try {
+      if (!this.initDone.get(track)) {
+        const key = this.key(track, null);
+        if (this.holdings.get(key) !== "received") return;
+        await this.appendKey(track, null, key);
+        this.initDone.set(track, true);
+      }
+      for (;;) {
+        const index = this.nextToAppend[track];
+        if (index >= this.rows.length) return;
+        if (!this.segs.get(index)) return;
+        if (!this.segs.get(index)!.get(track)) {
+          this.nextToAppend[track]++; // 這個時段沒有這一軌
+          continue;
+        }
+        const key = this.key(track, index);
+        if (this.holdings.get(key) !== "received") return;
+        await this.appendKey(track, index, key);
+        this.lastAppended[track] = index;
+        this.nextToAppend[track]++;
+      }
+    } finally {
+      this.appending.set(track, false);
+    }
+  }
+
+  private async appendKey(track: TrackId, index: number | null, key: string) {
+    const bytes = this.buffers.get(key)!;
+    await this.env.append(track, index, bytes);
+    this.buffers.delete(key);
+    this.waitingBytes -= bytes.byteLength;
+    this.appendedBytes += bytes.byteLength;
+    this.holdings.set(key, "appended");
+  }
+
+  /** 檢查硬上限（附錄 F §2）。 */
+  overLimit(assemblingBytes: number) {
+    return (
+      this.reservedBytes + this.waitingBytes + assemblingBytes >
+      RECEIVE_LIMIT_BYTES + 2 * MiB
+    );
+  }
+}
