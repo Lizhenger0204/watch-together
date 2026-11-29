@@ -29,6 +29,7 @@ interface Pending {
   index: number | null;
   pieces: [number, number];
   got: Set<number>;
+  reserved: number;
   urgent: boolean;
   sentAt: number;
   lastAt: number | null;
@@ -164,6 +165,7 @@ export class EpochReceiver {
         index: p.index,
         pieces,
         got: new Set(),
+        reserved: info.size,
         urgent: p.urgent,
         sentAt: this.env.now(),
         lastAt: null,
@@ -197,15 +199,11 @@ export class EpochReceiver {
 
   private drop(p: Pending, notify: boolean) {
     this.pending.delete(p.reqId);
-    if (notify) this.env.sendCancel(p.reqId);
-    const info = this.info(p.track, p.index);
-    const done = p.got.size;
-    this.reservedBytes -=
-      (info?.size ?? 0) - Math.min(info?.size ?? 0, done * PIECE_BYTES);
-    this.reservedBytes = Math.max(0, this.reservedBytes);
+    this.reservedBytes -= p.reserved;
     // 已收到的小塊保留；沒收齊就讓它重新被要。
     if (this.holdings.get(this.key(p.track, p.index)) === "requested")
       this.holdings.delete(this.key(p.track, p.index));
+    if (notify) this.env.sendCancel(p.reqId);
   }
 
   cancelAll() {
@@ -246,6 +244,11 @@ export class EpochReceiver {
       return;
     }
     if (!this.pending.has(p.reqId)) return;
+    if (!p.got.has(header.piece)) {
+      p.got.add(header.piece);
+      p.reserved -= data.byteLength;
+      this.reservedBytes -= data.byteLength;
+    }
     const key = this.key(p.track, p.index);
     let buffer = this.buffers.get(key);
     if (!buffer) {
@@ -257,13 +260,11 @@ export class EpochReceiver {
       buffer.set(data, header.piece * PIECE_BYTES);
       got.add(header.piece);
       this.receivedBytes += data.byteLength;
-      this.reservedBytes = Math.max(0, this.reservedBytes - data.byteLength);
       this.waitingBytes += data.byteLength;
     }
     this.gotPieces.set(key, got);
-    p.got.add(header.piece);
     if (got.size < pieceCount(info.size)) return;
-    this.pending.delete(p.reqId);
+    this.drop(p, p.reserved > 0);
     this.holdings.set(key, "received");
     await this.drain(p.track);
   }
