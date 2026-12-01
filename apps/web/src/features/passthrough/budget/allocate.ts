@@ -16,9 +16,8 @@ export const BUDGET = {
   placeShare: 0.8,
   overhead: 1.1,
   liveAudioBps: 128_000,
-  paceSteady: 1.5,
-  paceCatchup: 6,
-  minPaceBps: 8_000_000,
+  paceSteady: 1,
+  paceCatchup: 1,
 } as const;
 
 export interface BudgetViewer {
@@ -126,17 +125,20 @@ export function allocateBudget(input: BudgetInput): BudgetResult {
     const { tier, reserve, relayed } = placed.get(viewer)!;
     if (tier === 3)
       return { id: viewer.id, tier, reserveBps: reserve, rateBps: null };
-    // 經 TURN 的第二層：配速就是預留（≤ 附錄 H 的 1.2 ×（影像目標＋音軌）上限），不給追趕倍數，
-    // 也不分追趕餘額，所以全部配速合計不會超過 B。
+    // 經 TURN 的第二層：配速上限同為 1.0 × 送出串流位元率，且不超過預留（附錄 C §5、H）。
     if (relayed)
-      return { id: viewer.id, tier, reserveBps: reserve, rateBps: reserve };
+      return {
+        id: viewer.id,
+        tier,
+        reserveBps: reserve,
+        rateBps: Math.min(relayBps!, reserve),
+      };
     const b = tier === 1 ? input.sourceBps : input.transcodeBps!;
     const ceiling = reserve + (sharers.has(viewer) ? share : 0);
-    let rate = viewer.catchingUp
-      ? Math.min(ceiling, BUDGET.paceCatchup * b)
-      : Math.min(BUDGET.paceSteady * b, ceiling);
-    if (rate < BUDGET.minPaceBps && BUDGET.minPaceBps <= ceiling)
-      rate = BUDGET.minPaceBps;
+    // 嚴格 ≤ 1.0 × b（使用者決定 2026-12-01）：開播、跳轉與穩態一律不超速，也不設 8 Mbps 下限。
+    const paceCap =
+      (viewer.catchingUp ? BUDGET.paceCatchup : BUDGET.paceSteady) * b;
+    const rate = Math.min(ceiling, paceCap);
     return { id: viewer.id, tier, reserveBps: reserve, rateBps: rate };
   });
   return { budgetBps, totalReserveBps: total, spareBps: spare, seats };

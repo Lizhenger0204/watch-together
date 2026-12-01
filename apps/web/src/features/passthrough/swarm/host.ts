@@ -49,6 +49,7 @@ export class SwarmHost {
   private epochAt = new Map<string, number>();
   private pending = new Map<string, Work>();
   private edgeTimes = new Map<string, number>();
+  private recvTimes = new Map<string, number>();
   private seekId: number | null = null;
   private integrity = new SwarmIntegrity();
   private stall = new SwarmStall();
@@ -152,6 +153,7 @@ export class SwarmHost {
       this.grants.revokeWhere(() => true, true);
       this.grants.assignments.clear();
       this.edgeTimes.clear();
+      this.recvTimes.clear();
       this.directs.clear();
       this.budget.reset();
       this.haves.clear();
@@ -363,11 +365,14 @@ export class SwarmHost {
     const seek = this.seekId !== null && this.seekId !== state.seekId;
     if (seek) {
       this.edgeTimes.clear();
+      this.recvTimes.clear();
       this.directs.clear();
     }
     this.seekId = state.seekId;
     for (const [edge, end] of this.edgeTimes)
       if (end < now) this.edgeTimes.delete(edge);
+    for (const [viewerId, end] of this.recvTimes)
+      if (end < now) this.recvTimes.delete(viewerId);
     const E = expectedTime(state, now, 0);
     const urgent = row[0] < E + 3 || state.waitingFor.length > 0;
     const haves = (id: string) => {
@@ -438,7 +443,9 @@ export class SwarmHost {
           seek && urgent
             ? Math.max(0, budgets.budgetBps - this.budget.fixedBps())
             : allocation.hostBps,
+        maxReceiveBps: session.currentSource?.bitrate,
         edgeTimes: this.edgeTimes,
+        recvTimes: this.recvTimes,
         edge: (from, to) => {
           if (!this.grants.usable(from, to, now)) return;
           const cap = this.budget.capacity(from);

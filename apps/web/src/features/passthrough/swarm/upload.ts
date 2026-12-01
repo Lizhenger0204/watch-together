@@ -35,6 +35,7 @@ export class SwarmUpload {
   private grants = new Map<number, Grant>();
   private active = new Map<number, Upload>();
   private config = -1;
+  private mediaBps = Infinity;
   private rateBps = 0;
   private vt = 0;
 
@@ -47,17 +48,20 @@ export class SwarmUpload {
     },
   ) {}
 
-  reset(config: number) {
+  reset(config: number, mediaBps = Infinity) {
     this.config = config;
+    this.mediaBps = mediaBps > 0 ? mediaBps : Infinity;
     for (const grant of this.grants.values()) this.revoke(grant.grantId);
+    for (const edge of this.edges.values())
+      edge.sender.rateBps = Math.min(edge.limit, this.rateBps, this.mediaBps);
   }
 
   setRate(bps: number) {
     if (this.rateBps === bps) return;
     this.rateBps = bps;
-    if (bps <= 0) this.reset(this.config);
+    if (bps <= 0) this.reset(this.config, this.mediaBps);
     for (const edge of this.edges.values())
-      edge.sender.rateBps = Math.min(edge.limit, bps);
+      edge.sender.rateBps = Math.min(edge.limit, bps, this.mediaBps);
   }
 
   attach(peer: string, link: SwarmLink) {
@@ -103,7 +107,7 @@ export class SwarmUpload {
     const edge = this.edges.get(to);
     if (!edge) return;
     edge.limit = edgeRateBps;
-    edge.sender.rateBps = Math.min(edgeRateBps, this.rateBps);
+    edge.sender.rateBps = Math.min(edgeRateBps, this.rateBps, this.mediaBps);
   }
 
   revoke(grantId: number) {

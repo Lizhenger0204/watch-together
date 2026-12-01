@@ -191,7 +191,7 @@ export class ViewerSwarm {
     this.samples = [];
     this.assignments.clear();
     this.cache.reset(config);
-    this.upload.reset(config);
+    this.upload.reset(config, bitrate);
   }
 
   onHost(message: HostMessage) {
@@ -421,7 +421,7 @@ export class ViewerSwarm {
     this.samples.push({ at: now, bytes: receivedBytes });
     this.hiddenSince = document.hidden ? (this.hiddenSince ?? now) : null;
     this.slowSince =
-      downloading && first && receivedBps < 1.1 * this.bitrate
+      downloading && first && receivedBps < 0.9 * this.bitrate
         ? (this.slowSince ?? now)
         : null;
     if (ahead < 2) this.selfSuspended = true;
@@ -510,6 +510,8 @@ export class ViewerSwarm {
       if (!(data instanceof ArrayBuffer)) return link.data.close();
       const result = assembler.push(data);
       if (result.type === "violation") link.data.close();
+      if (result.type === "partial")
+        this.binding?.receiver()?.progress(result.header.reqId);
       if (result.type === "piece" && result.header.config === this.config)
         this.binding?.piece(
           result.header,

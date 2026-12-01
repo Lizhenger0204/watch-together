@@ -137,6 +137,7 @@ export class ViewerLinkSession {
           this.receiver
             ? this.receiver.target(header, (id) => id <= this.reqId)
             : { status: "stale" },
+        onProgress: (header) => this.receiver?.progress(header.reqId),
         onPiece: (header, data) => this.deliver(header, data),
         onViolation: (reason) => this.goLive(reason),
       });
@@ -330,6 +331,7 @@ export class ViewerLinkSession {
     const sink = this.sink!;
     this.receiver = createLinkReceiver({
       position: m,
+      maxReceiveRateBps: config.bitrate,
       sink,
       rows: this.rows,
       segments: this.segs,

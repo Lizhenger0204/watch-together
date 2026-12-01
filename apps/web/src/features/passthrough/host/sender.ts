@@ -3,14 +3,13 @@
  *
  * - 每次只送一塊；送完一塊重新挑下一塊（依片段開始時間，INIT 最優先），不在小塊中間插入。
  * - 配速：`vt` 不超前現在 15 ms 以上；每塊送出後 `vt += bytes × 8 / rate`；`vt` 最多落後現在 50 ms。
- * - 背壓：`bufferedAmount > 1 MiB` 時等 `bufferedamountlow`（門檻 256 KiB）。
+ * - 背壓：`bufferedAmount > 256 KiB` 時等 `bufferedamountlow`（門檻 64 KiB），且 `pt-ctl` 有待送資料時禮讓。
  * - `cancel` 在下一個小塊邊界生效；閘門關著時不送任何原片資料（附錄 H）。
  */
 import type { RtcDataChannel } from "../../transport";
 import {
   INIT_INDEX,
   KiB,
-  MiB,
   PIECE_BYTES,
   pieceCount,
 } from "../protocol/constants";
@@ -45,8 +44,10 @@ export interface SenderClock {
   sleep(ms: number): Promise<void>;
 }
 
-const HIGH_WATER = 1 * MiB;
-const LOW_WATER = 256 * KiB;
+const HIGH_WATER = 256 * KiB;
+const LOW_WATER = 64 * KiB;
+/** `pt-ctl` 有待送資料時，每次禮讓等候的間隔（ms）。 */
+const CONTROL_YIELD_MS = 10;
 /**
  * 單條 SCTP DataChannel 的實務送出上限（bit/s）：
  * Chrome 的 dcsctp 在 500 Mbps 上傳設定下若一次灌入 > 200 Mbps（如 6×40M = 240 Mbps），
@@ -71,6 +72,7 @@ export class DataSender {
     private chunk: number,
     private readonly clock: SenderClock,
     private readonly paceShared?: (bytes: number) => Promise<void>,
+    private readonly control?: Pick<RtcDataChannel, "bufferedAmount">,
   ) {
     channel.bufferedAmountLowThreshold = LOW_WATER;
   }
@@ -151,7 +153,15 @@ export class DataSender {
   }
 
   private async waitDrain() {
-    while (this.channel.bufferedAmount > HIGH_WATER && !this.stopped) {
+    while (
+      !this.stopped &&
+      (this.channel.bufferedAmount > HIGH_WATER ||
+        (this.control?.bufferedAmount ?? 0) > 0)
+    ) {
+      if ((this.control?.bufferedAmount ?? 0) > 0) {
+        await this.clock.sleep(CONTROL_YIELD_MS);
+        continue;
+      }
       const channel = this.channel;
       await new Promise<void>((resolve) => {
         const done = () => {
@@ -168,7 +178,7 @@ export class DataSender {
 
   private async pace(bytes: number) {
     const now = this.clock.now();
-    this.vt = this.vt === 0 ? now : Math.max(this.vt, now - 50);
+    this.vt = this.vt === 0 ? now : Math.max(this.vt, now - 15);
     if (this.vt > now + 15) await this.clock.sleep(this.vt - now - 15);
     const rate = Math.min(this.rateBps, MAX_CHANNEL_RATE_BPS);
     this.vt += ((bytes * 8) / rate) * 1000;
@@ -210,9 +220,16 @@ export class DataSender {
         reqId: request.reqId,
       };
       const channel = this.channel;
+      // 低位元率串流若仍一次送 64 KiB，單幀配速會把 vt 推超過 1.5 秒並拖垮同頻道請求；
+      // 依目前配速把每幀上限縮到約 100 ms 的資料量（高位元率仍維持 this.chunk = 64 KiB）。
+      const effectiveRate = Math.min(this.rateBps, MAX_CHANNEL_RATE_BPS);
+      const frameChunk = Math.min(
+        this.chunk,
+        Math.max(1024, Math.floor((effectiveRate / 8) * 0.1)),
+      );
       let started = false;
       let aborted = false;
-      for (const frame of framePiece(header, bytes, this.chunk)) {
+      for (const frame of framePiece(header, bytes, frameChunk)) {
         await this.pace(frame.byteLength);
         if (this.paceShared) await this.paceShared(frame.byteLength);
         await this.waitDrain();

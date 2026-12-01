@@ -42,10 +42,15 @@ export type RequestSource = {
   pieces: [number, number];
   grantId?: number;
   firstAt?: number;
+  edgeRateBps?: number;
 };
 
 export interface ReceiverEnv {
   now(): number;
+  /** 單一收看者跨所有來源的總接收速率上限（1.0 × 片源位元率，附錄 D §4）。 */
+  maxReceiveRateBps?: number;
+  /** 房主這條連線的預估送出速率（position.rateHint）。 */
+  hostRateBps?: number;
   sendReq(req: {
     reqId: number;
     index: number | null;
@@ -81,6 +86,7 @@ export interface ReceiverEnv {
 
 export class EpochReceiver {
   private pending = new Map<number, Pending>();
+  private sourceActive = new Map<string, number>();
   private buffers = new Map<string, Uint8Array<ArrayBuffer>>();
   private gotPieces = new Map<string, Set<number>>();
   private holdings = new Map<string, SegmentHolding>();
@@ -219,14 +225,25 @@ export class EpochReceiver {
         p.index === null ? null : this.env.routes?.(p.track, p.index);
       if (routes) {
         const got = this.gotPieces.get(this.key(p.track, p.index));
+        let deferred = false;
         for (const source of routes) {
           for (const pieces of missingRanges(source.pieces, got))
-            this.request(p, info, pieces, source);
+            if (!this.request(p, info, pieces, source)) deferred = true;
         }
+        if (deferred) break;
       } else {
-        this.request(p, info, [0, pieceCount(info.size)]);
+        if (!this.request(p, info, [0, pieceCount(info.size)])) break;
       }
     }
+  }
+
+  private sourceRate(from: string, source?: RequestSource): number {
+    const cap = this.env.maxReceiveRateBps ?? Infinity;
+    const raw =
+      from === "host"
+        ? (this.env.hostRateBps ?? cap)
+        : (source?.edgeRateBps ?? cap);
+    return Math.min(raw, cap);
   }
 
   private request(
@@ -234,12 +251,25 @@ export class EpochReceiver {
     info: SegInfo,
     pieces: [number, number],
     source?: RequestSource,
-  ) {
+  ): boolean {
     const from = source?.from ?? "host";
     const count = [...this.pending.values()].filter(
       (p) => (p.source?.from ?? "host") === from,
     ).length;
-    if (count >= MAX_REQUESTS_PER_SOURCE) return;
+    if (count >= MAX_REQUESTS_PER_SOURCE) return false;
+    const maxRate = this.env.maxReceiveRateBps;
+    if (maxRate && maxRate > 0 && count === 0 && this.pending.size > 0) {
+      const activeSources = new Map<string, number>();
+      for (const p of this.pending.values()) {
+        const src = p.source?.from ?? "host";
+        if (!activeSources.has(src))
+          activeSources.set(src, this.sourceRate(src, p.source));
+      }
+      let activeRate = 0;
+      for (const rate of activeSources.values()) activeRate += rate;
+      if (activeRate + this.sourceRate(from, source) > maxRate * 1.001)
+        return false;
+    }
     let bytes = 0;
     for (let i = pieces[0]; i < pieces[1]; i++)
       bytes += pieceSize(info.size, i);
@@ -261,6 +291,16 @@ export class EpochReceiver {
       pieces,
       ...(source ? { source } : {}),
     });
+    return true;
+  }
+
+  /** 收到任何有效幀（未滿一塊的 partial 或整塊）時更新該請求與來源的活躍時間。 */
+  progress(reqId: number) {
+    const p = this.pending.get(reqId);
+    if (!p) return;
+    const now = this.env.now();
+    p.lastAt = now;
+    this.sourceActive.set(p.source?.from ?? "host", now);
   }
 
   /** 逾時（附錄 F §2）：取消並重新要，向房主補急件或回報預讀改派。 */
@@ -270,9 +310,12 @@ export class EpochReceiver {
       const limits = p.urgent
         ? REQUEST_TIMEOUT_MS.urgent
         : REQUEST_TIMEOUT_MS.prefetch;
+      const from = p.source?.from ?? "host";
+      // 同一條資料頻道一次只送一塊：來源若正持續送另一筆請求，排隊中的請求不算首字逾時。
+      const active = this.sourceActive.get(from) ?? -Infinity;
       const idle =
         p.lastAt === null
-          ? now - p.sentAt > limits.firstByte
+          ? now - Math.max(p.sentAt, active) > limits.firstByte
           : now - p.lastAt > limits.stall;
       if (idle) this.retry(p, true, "timeout");
     }
@@ -359,7 +402,7 @@ export class EpochReceiver {
   async piece(header: FrameHeader, data: Uint8Array<ArrayBuffer>) {
     const p = this.pending.get(header.reqId);
     if (!p) return;
-    p.lastAt = this.env.now();
+    this.progress(header.reqId);
     const info = this.info(p.track, p.index)!;
     const verified = await this.env.verify(data, info.pieces[header.piece]!);
     if (!this.pending.has(p.reqId)) return;

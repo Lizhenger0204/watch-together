@@ -115,7 +115,7 @@ export type FrameTarget =
   | { status: "violation"; reason: string };
 
 export type AssembleResult =
-  | { type: "partial" }
+  | { type: "partial"; header: FrameHeader }
   | { type: "dropped" }
   | { type: "piece"; header: FrameHeader; data: Uint8Array }
   | { type: "violation"; reason: string };
@@ -190,7 +190,7 @@ export class PieceAssembler {
     if (state.stale) {
       return { type: "dropped" };
     }
-    if (end < state.size) return { type: "partial" };
+    if (end < state.size) return { type: "partial", header: state.header };
     this.current = undefined;
     return {
       type: "piece",
