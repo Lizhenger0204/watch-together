@@ -1,5 +1,5 @@
-/** protocol.md「版本紀錄」。2：Quality 加入 1440／2160／原片解析度與 25／40 Mbps（T-137）。 */
-export const PROTOCOL_VERSION = 2;
+/** protocol.md「版本紀錄」。3：原片直送與種子式散布（T-141～T-148，T-149 升版）。 */
+export const PROTOCOL_VERSION = 3;
 
 /** 去掉易混淆的 0/O/1/I/L。見 docs/specs/room-and-invite.md。 */
 export const INVITE_CODE_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";

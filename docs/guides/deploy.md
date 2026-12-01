@@ -85,7 +85,7 @@ pnpm --filter @project/signal exec wrangler secret put TURN_KEY_TOKEN --env prod
 
 > 📷 截圖：Cloudflare 後台 → Workers & Pages → remote-sync-player-signal-production → Settings → Domains & Routes → Add → Custom Domain（待補）
 
-4. 在瀏覽器開啟 `https://你的網域/api/health`，應看到類似 `{"ok":true,"protocolVersion":1}` 的文字。
+4. 在瀏覽器開啟 `https://你的網域/api/health`，應看到類似 `{"ok":true,"protocolVersion":3}` 的文字。
 5. 開啟 `https://你的網域/`，應看到播放器首頁。有加入頁的版本也可以直接開啟一個實際邀請網址並重新整理，確認仍會載入網頁。請中國大陸的朋友在自己的網路上測試同一個正式網址。[Cloudflare SPA 路由說明](https://developers.cloudflare.com/workers/static-assets/routing/single-page-application/)
 
 > 📷 截圖：瀏覽器 → 自訂網域的 `/api/health` 顯示 `"ok":true`（待補）
