@@ -21,9 +21,12 @@ type Relay = {
 export class SwarmRoomBudget {
   private relays = new Map<string, Relay>();
   private joined = new Map<string, number>();
-  private degraded = new Set<string>();
+  /** 短缺時降層的人 → 當時的 config（換到別的 config 後重新參與那一群）。 */
+  private degraded = new Map<string, number>();
   private window = -1;
   private short = false;
+  /** 這個規劃窗每群要送的量與靠房主補送的量（bytes）。 */
+  private fallback = new Map<number, { total: number; host: number }>();
   private streak = 0;
   private joinSeq = 0;
 
@@ -43,6 +46,7 @@ export class SwarmRoomBudget {
     this.window = -1;
     this.short = false;
     this.streak = 0;
+    this.fallback.clear();
   }
 
   join(id: string) {
@@ -70,18 +74,26 @@ export class SwarmRoomBudget {
     return this.relays.get(id)?.activeBps ?? 0;
   }
 
-  isDegraded(id: string) {
-    return this.degraded.has(id);
+  isDegraded(id: string, session: HostPeerSession) {
+    const config = this.degraded.get(id);
+    return config !== undefined && config === session.currentSource?.config;
   }
 
-  /** `R_fix = R3 + R_T`：第三層與經 TURN 的第二層直送（附錄 H）。 */
+  /**
+   * `R_fix = R3 + R_T`（附錄 H）：第三層，以及不在任何散布群、正由房主整份直送的第一／二層
+   * （經 TURN、沒宣告 `swarm:hello`、降層後還留在原 config 等第二層）。還在協商的人不算。
+   */
   fixedBps() {
     let fixed = 0;
-    for (const [, session] of this.env.sessions()) {
+    for (const [id, session] of this.env.sessions()) {
       if (session.tier === "live")
-        fixed += 1.1 * (this.env.liveBitrate() + 128_000);
-      else if (session.link.path() === "relay" && session.currentSource)
-        fixed += 1.1 * session.currentSource.bitrate;
+        fixed += BUDGET.overhead * (this.env.liveBitrate() + 128_000);
+      else if (
+        session.tier !== "pending" &&
+        session.currentSource &&
+        !this.member(id, session)
+      )
+        fixed += BUDGET.overhead * session.currentSource.bitrate;
     }
     return fixed;
   }
@@ -131,6 +143,14 @@ export class SwarmRoomBudget {
       : Math.max(group.perViewerBps, BUDGET.paceSteady * media);
   }
 
+  /** 排完一段一軌：`totalBytes` 是這群要收的量，`hostBytes` 是找不到來源、由房主補送的量。 */
+  planned(config: number, totalBytes: number, hostBytes: number) {
+    const f = this.fallback.get(config) ?? { total: 0, host: 0 };
+    f.total += totalBytes;
+    f.host += hostBytes;
+    this.fallback.set(config, f);
+  }
+
   /**
    * 每則 status 呼叫一次。窗口結束時檢查短缺；連續兩窗短缺就挑上傳預算最小（不轉送的優先）、
    * 同分時最晚加入的一位降一層（附錄 D §4 第 5 點）。回傳被降層的 memberId。
@@ -141,18 +161,31 @@ export class SwarmRoomBudget {
     if (window === this.window) return null;
     this.window = window;
     const result = this.compute();
+    // 短缺：預算不夠，或補送超過追趕餘額 A、超過這群要送的一半（附錄 D §4 第 5 點、§8 第 4 點）。
+    const spare = (result.spareBps * WINDOW_MS) / 8000;
+    const shortGroups = new Set<number>();
+    let fellBack = false;
+    for (const config of result.groups.keys()) {
+      const f = this.fallback.get(config);
+      const over =
+        !!f && f.host > 0 && (f.host > spare || f.host * 2 > f.total);
+      fellBack ||= over;
+      if (over || result.group(config)?.sufficient === false)
+        shortGroups.add(config);
+    }
+    this.fallback.clear();
     const short =
       this.short ||
+      fellBack ||
       result.allocations.some((a) => a.direct > 0 && !a.sufficient);
     this.short = false;
     this.streak = short ? this.streak + 1 : 0;
     if (this.streak < SHORT_WINDOWS) return null;
     this.streak = 0;
-    let pick: string | null = null;
+    let pick: [string, number] | null = null;
     let key: [number, number] = [Infinity, -Infinity];
     for (const [config, group] of result.groups) {
-      const allocation = result.group(config);
-      if (!allocation || allocation.sufficient) continue;
+      if (!shortGroups.has(config)) continue;
       for (const id of group.ids) {
         const candidate: [number, number] = [
           this.relays.get(id)?.willingBps ?? 0,
@@ -163,15 +196,16 @@ export class SwarmRoomBudget {
           (candidate[0] === key[0] && candidate[1] > key[1])
         ) {
           key = candidate;
-          pick = id;
+          pick = [id, config];
         }
       }
     }
-    if (pick) this.degraded.add(pick);
-    return pick;
+    if (!pick) return null;
+    this.degraded.set(...pick);
+    return pick[0];
   }
 
   private member(id: string, session: HostPeerSession) {
-    return !this.degraded.has(id) && this.env.eligible(id, session);
+    return !this.isDegraded(id, session) && this.env.eligible(id, session);
   }
 }

@@ -38,6 +38,8 @@ type Binding = {
   segments(): ReadonlyMap<number, Map<TrackId, SegInfo>>;
   audit(frames: Iterable<Uint8Array<ArrayBuffer>>): boolean;
   hostChunk(): number;
+  /** 收齊一塊：交給收看端驗證、附加（附加失敗由收看端降層，不關這條鄰居連線）。 */
+  piece(...args: Parameters<EpochReceiver["piece"]>): void;
 };
 type Reception = { link: SwarmLink; pairId: number; lastRequest: number };
 
@@ -508,13 +510,11 @@ export class ViewerSwarm {
       if (!(data instanceof ArrayBuffer)) return link.data.close();
       const result = assembler.push(data);
       if (result.type === "violation") link.data.close();
-      if (result.type !== "piece" || result.header.config !== this.config)
-        return;
-      const receiver = this.binding?.receiver();
-      if (receiver)
-        void receiver
-          .piece(result.header, result.data as Uint8Array<ArrayBuffer>)
-          .catch(() => link.data.close());
+      if (result.type === "piece" && result.header.config === this.config)
+        this.binding?.piece(
+          result.header,
+          result.data as Uint8Array<ArrayBuffer>,
+        );
     };
     ptLog("swarm peer open");
     this.upload.attach(peer, link);

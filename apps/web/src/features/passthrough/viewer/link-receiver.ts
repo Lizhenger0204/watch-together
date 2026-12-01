@@ -31,6 +31,7 @@ export function bindSwarm(
     maxMessageSize: number | null;
     chunk(): number;
     channels(): Iterable<RtcDataChannel>;
+    piece(...args: Parameters<EpochReceiver["piece"]>): void;
   },
 ) {
   return swarm?.attach({
@@ -42,6 +43,7 @@ export function bindSwarm(
     segments: s.segments,
     hostChunk: () => Math.min(localChunkLimit(s.maxMessageSize), s.chunk()),
     audit: (frames) => sendAudit(s.channels(), frames),
+    piece: s.piece,
   });
 }
 

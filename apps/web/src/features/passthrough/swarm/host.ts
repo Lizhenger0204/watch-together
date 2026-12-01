@@ -2,38 +2,26 @@ import type { Member, Mode, ServerMessage } from "@project/shared";
 import type { SignalAck } from "../../../lib/signal";
 import type { HostPeerSession } from "../host/peer-session";
 import { pieceCount, pieceSize } from "../protocol/constants";
-import type {
-  HostMessage,
-  StateMessage,
-  ViewerMessage,
-} from "../protocol/messages";
+import type { StateMessage, ViewerMessage } from "../protocol/messages";
 import type { SourceAssignment } from "../protocol/swarm-messages";
-import type { TrackId } from "../request/plan";
 import { expectedTime } from "../sync/display-time";
 import { mergeHostRanges, SwarmHostAudit, type Have } from "./host-audit";
 import { SwarmRoomBudget } from "./host-budget";
+import { SwarmGrants, type Segment } from "./host-grants";
 import { SwarmHostPairs, type SwarmHostRequest } from "./host-pairs";
-import { SwarmIntegrity, type AuditableGrant } from "./integrity";
+import { SwarmStall } from "./host-stall";
+import { SwarmIntegrity } from "./integrity";
 import { assignmentRuns, schedulePieces } from "./schedule";
 
-type Segment = Extract<HostMessage, { type: "seg" }>;
 type MemberStatus = Extract<ViewerMessage, { type: "status" }>;
 type Offer = { session: HostPeerSession; segment: Segment };
 type Work = {
   offers: Map<string, Offer>;
   timer: ReturnType<typeof setTimeout>;
 };
-type Grant = AuditableGrant & {
-  epoch: number;
-  firstAt: number;
-  rateBps: number;
-  ack: (received: boolean) => void;
-  acked: boolean;
-};
 /** 同一段的公告合併後一起規劃：急件只等一下，預讀等過一輪 status（250 ms）讓大家進同一棵樹。 */
 const PLAN_COALESCE_MS = { urgent: 40, lead: 300 };
 const PLAN_WINDOW_MS = 10_000;
-const GRANT_ACK_MS = 1000;
 const HAVE_MS = 2000;
 const DEFAULT_SIGNAL_MS = 600;
 
@@ -51,23 +39,28 @@ export class SwarmHost {
     liveBitrate: () => this.env.liveBitrate(),
     sessions: () => this.roster,
     eligible: (id, session) =>
-      session.link.path() === "direct" &&
-      this.viewers.some((m) => m.memberId === id && m.swarm),
+      session.link.path() === "direct" && this.declared(id),
   });
   /** 每段每軌已由房主直送的收看者數（附錄 D §8 的 `k`）。 */
   private directs = new Map<string, number>();
   private haves = new Map<string, Have>();
   private lastStatus = new Map<string, MemberStatus>();
+  /** 每位收看者最近一次開新 epoch（加入、跳轉）的時間。 */
+  private epochAt = new Map<string, number>();
   private pending = new Map<string, Work>();
-  private assignments = new Map<
-    string,
-    { segment: Segment; session: HostPeerSession }
-  >();
-  private grants = new Map<number, Grant>();
   private edgeTimes = new Map<string, number>();
-  private grantId = 0;
   private seekId: number | null = null;
   private integrity = new SwarmIntegrity();
+  private stall = new SwarmStall();
+  private grants = new SwarmGrants({
+    now: () => this.env.now(),
+    roster: (id) => this.roster.get(id),
+    usable: (from, to, now) =>
+      this.pairs.direct(from, to) &&
+      this.integrity.allowed(from, to, now) &&
+      this.stall.allowed(from, now) &&
+      this.lastStatus.get(from)?.state !== "buffering",
+  });
   private audits = new SwarmHostAudit({
     integrity: this.integrity,
     now: () => this.env.now(),
@@ -90,10 +83,16 @@ export class SwarmHost {
     this.pairs = new SwarmHostPairs({
       request: env.request,
       direct: (id) => this.roster.get(id)?.canSwarm ?? false,
+      group: (id) => {
+        const session = this.roster.get(id);
+        return session && this.active(id, session)
+          ? session.currentSource?.config
+          : undefined;
+      },
       mode: (on) => this.setNetwork(on),
       hint: (to, peer, pairId) =>
         this.roster.get(to)?.sendSwarm({ type: "pairHint", peer, pairId }),
-      changed: () => this.pruneGrants(),
+      changed: () => this.grants.prune(),
     });
   }
 
@@ -150,13 +149,14 @@ export class SwarmHost {
     this.networkOn = on;
     this.syncMode();
     if (!on) {
-      for (const grant of this.grants.values()) this.revoke(grant, true);
-      this.assignments.clear();
+      this.grants.revokeWhere(() => true, true);
+      this.grants.assignments.clear();
       this.edgeTimes.clear();
       this.directs.clear();
       this.budget.reset();
       this.haves.clear();
       this.integrity.reset();
+      this.stall.reset();
     }
     this.env.rebalance();
   }
@@ -169,12 +169,14 @@ export class SwarmHost {
       this.budget.remove(id);
       this.haves.delete(id);
       this.lastStatus.delete(id);
+      this.epochAt.delete(id);
+      this.stall.remove(id);
     } else {
       this.track(session);
     }
     this.syncMode();
     this.pairs.update();
-    this.pruneGrants();
+    this.grants.prune();
   }
 
   private track(session: HostPeerSession) {
@@ -182,13 +184,22 @@ export class SwarmHost {
     this.budget.join(session.link.memberId);
   }
 
+  private declared(id: string) {
+    return this.viewers.some((m) => m.memberId === id && m.swarm);
+  }
+
+  /** 參與散布：直連、宣告過 `swarm:hello`、在目前的 config 沒被降層。 */
+  private active(id: string, session: HostPeerSession) {
+    return (
+      session.canSwarm &&
+      this.declared(id) &&
+      !this.budget.isDegraded(id, session)
+    );
+  }
+
   private syncMode() {
     for (const [id, session] of this.roster) {
-      const on =
-        this.networkOn &&
-        session.canSwarm &&
-        !this.budget.isDegraded(id) &&
-        this.viewers.some((m) => m.memberId === id && m.swarm);
+      const on = this.networkOn && this.active(id, session);
       if (on === this.announcedMode.has(session)) continue;
       if (on) this.announcedMode.add(session);
       else this.announcedMode.delete(session);
@@ -198,27 +209,31 @@ export class SwarmHost {
 
   status(session: HostPeerSession, message: MemberStatus) {
     if (!this.networkOn || !session.canSwarm) return;
-    this.lastStatus.set(session.link.memberId, message);
+    const id = session.link.memberId;
+    this.lastStatus.set(id, message);
     const now = this.env.now();
     this.integrity.expire(now);
-    for (const [id, grant] of this.grants)
-      if (grant.expiresAt < now - 30_000) this.grants.delete(id);
-    // 連續兩個規劃窗短缺：降一位、從頭重算（附錄 D §4 第 5 點）。
+    this.grants.expire(now);
+    const live = (grantId: number) => this.grants.live(grantId, id, now);
+    if (this.stall.status(id, message.grants ?? [], live, now))
+      this.grants.revokeWhere((g) => g.from === id, true);
+    else if (message.state === "buffering") this.grants.prune();
+    // 連續兩窗短缺：降一位、重算（附錄 D §4-5）。
     const degraded = this.budget.tick(now);
-    if (degraded) {
-      for (const grant of this.grants.values())
-        if (grant.from === degraded || grant.to === degraded)
-          this.revoke(grant, true);
-      this.syncMode();
-      this.env.rebalance();
-    }
+    if (!degraded) return;
+    this.grants.revokeWhere(
+      (g) => g.from === degraded || g.to === degraded,
+      true,
+    );
+    this.syncMode();
+    this.pairs.update();
+    this.roster.get(degraded)?.demote("budget");
+    this.env.rebalance();
   }
 
   newEpoch(session: HostPeerSession) {
-    for (const grant of this.grants.values())
-      if (grant.to === session.link.memberId) this.revoke(grant, false);
-    for (const [key, binding] of this.assignments)
-      if (binding.session === session) this.assignments.delete(key);
+    this.epochAt.set(session.link.memberId, this.env.now());
+    this.grants.newEpoch(session);
   }
 
   control(session: HostPeerSession, message: ViewerMessage) {
@@ -235,9 +250,7 @@ export class SwarmHost {
         );
       case "relay":
         this.budget.relay(id, message.on, message.upMbps, message.reason);
-        if (!message.on)
-          for (const grant of this.grants.values())
-            if (grant.from === id) this.revoke(grant, true);
+        if (!message.on) this.grants.revokeWhere((g) => g.from === id, true);
         this.env.rebalance();
         return;
       case "have":
@@ -251,31 +264,40 @@ export class SwarmHost {
       }
       case "where": {
         const grant = this.grants.get(message.grantId ?? 0);
+        const now = this.env.now();
         if (
-          grant &&
-          id === grant.to &&
-          grant.epoch === message.epoch &&
-          message.epoch === session.currentEpoch &&
-          grant.config === message.config &&
-          grant.index === message.index &&
-          grant.track === message.track &&
-          !grant.revoked &&
-          grant.expiresAt > this.env.now()
+          !grant ||
+          id !== grant.to ||
+          grant.epoch !== message.epoch ||
+          message.epoch !== session.currentEpoch ||
+          grant.config !== message.config ||
+          grant.index !== message.index ||
+          grant.track !== message.track ||
+          !this.grants.live(grant.id, grant.from, now)
         )
-          this.revoke(grant, true);
+          return;
+        this.grants.revoke(grant, true);
+        // 60 秒內兩位不同接收者回報逾時：停派這位來源 60 秒（附錄 D §4）。
+        if (
+          message.reason === "timeout" &&
+          this.stall.timeout(grant.from, id, now)
+        )
+          this.grants.revokeWhere((g) => g.from === grant.from, true);
         return;
       }
       case "bad": {
         const grant = this.grants.get(message.grantId);
         if (!this.integrity.report(id, message, grant, this.env.now())) return;
-        this.pruneGrants();
+        this.grants.prune();
         void this.startAudit(message.peer).catch(() => {});
       }
     }
   }
 
   announce(session: HostPeerSession, segment: Segment) {
-    if (!this.networkOn || !session.canSwarm) return session.sendSwarm(segment);
+    const id = session.link.memberId;
+    if (!this.networkOn || !this.active(id, session))
+      return session.sendSwarm(segment);
     const key = `${segment.config}:${segment.index}`;
     let work = this.pending.get(key);
     if (!work) {
@@ -294,7 +316,7 @@ export class SwarmHost {
       };
       this.pending.set(key, work);
     }
-    work.offers.set(session.link.memberId, { session, segment });
+    work.offers.set(id, { session, segment });
   }
 
   private urgent(session: HostPeerSession, index: number) {
@@ -372,7 +394,7 @@ export class SwarmHost {
     const audience = [...this.roster]
       .filter(
         ([id, viewer]) =>
-          viewer.canSwarm &&
+          this.active(id, viewer) &&
           viewer.currentSource?.config === segment.config &&
           (offers.has(id) || haves(id)),
       )
@@ -403,25 +425,22 @@ export class SwarmHost {
         allocation.direct - (this.directs.get(seats) ?? 0),
       );
       const rootsForTrack = seek && urgent ? roots : roots.slice(0, free);
+      const sizes = Array.from({ length: pieceCount(t.size) }, (_, i) =>
+        pieceSize(t.size, i),
+      );
       const scheduled = schedulePieces({
         audience,
         roots: rootsForTrack,
         rotateRoots: seek && urgent,
         now,
-        sizes: Array.from({ length: pieceCount(t.size) }, (_, i) =>
-          pieceSize(t.size, i),
-        ),
+        sizes,
         hostRateBps:
           seek && urgent
             ? Math.max(0, budgets.budgetBps - this.budget.fixedBps())
             : allocation.hostBps,
         edgeTimes: this.edgeTimes,
         edge: (from, to) => {
-          if (
-            !this.pairs.direct(from, to) ||
-            !this.integrity.allowed(from, to, now)
-          )
-            return;
+          if (!this.grants.usable(from, to, now)) return;
           const cap = this.budget.capacity(from);
           const children = audience.filter((member) =>
             this.pairs.direct(from, member.id),
@@ -444,7 +463,7 @@ export class SwarmHost {
           out.push({ ...basic, from: "host" });
           return;
         }
-        const grant = await this.issue(segment, t.track, run, receiver);
+        const grant = await this.grants.issue(segment, t.track, run, receiver);
         out.push(
           grant
             ? {
@@ -464,6 +483,15 @@ export class SwarmHost {
         if (this.directs.size > 1024) this.directs.clear();
         this.directs.set(seats, (this.directs.get(seats) ?? 0) + direct.size);
       }
+      // 靠房主補送的量計入短缺；加入、跳轉後 10 秒內不算（附錄 D §8-4）。
+      const settled = (id: string) => now - (this.epochAt.get(id) ?? 0) >= 1e4;
+      this.budget.planned(
+        segment.config,
+        t.size * [...offers.keys()].filter(settled).length,
+        scheduled.missing
+          .filter((m) => settled(m.to))
+          .reduce((sum, m) => sum + sizes[m.piece]!, 0),
+      );
       for (const { to, piece } of scheduled.missing)
         sourceLists
           .get(to)
@@ -479,109 +507,12 @@ export class SwarmHost {
       const sources = mergeHostRanges(sourceLists.get(id)!);
       const message = { ...info, sources };
       if (this.networkOn)
-        this.assignments.set(`${id}:${info.config}:${info.index}`, {
+        this.grants.assignments.set(`${id}:${info.config}:${info.index}`, {
           session: receiver,
           segment: message,
         });
       receiver.sendSwarm(this.networkOn ? message : info);
     }
-  }
-
-  private async issue(
-    segment: Segment,
-    track: TrackId,
-    run: {
-      from: string;
-      to: string;
-      pieces: [number, number];
-      start: number;
-      end: number;
-      rateBps: number;
-    },
-    receiver: HostPeerSession,
-  ) {
-    const source = this.roster.get(run.from);
-    if (!source || !this.pairs.direct(run.from, run.to)) return;
-    const grantId = ++this.grantId;
-    const expiresAt = Math.max(this.env.now() + 3500, run.end + 1500);
-    const request = {
-      type: "grant" as const,
-      grantId,
-      config: segment.config,
-      index: segment.index,
-      track,
-      to: run.to,
-      pieces: run.pieces,
-      edgeRateBps: run.rateBps,
-      expiresAt,
-    };
-    const received = new Promise<boolean>((resolve) => {
-      const timer = setTimeout(() => resolve(false), GRANT_ACK_MS);
-      this.grants.set(grantId, {
-        ...request,
-        id: grantId,
-        from: run.from,
-        epoch: receiver.currentEpoch,
-        rateBps: run.rateBps,
-        firstAt: run.start,
-        revoked: false,
-        acked: false,
-        ack: (ok) => {
-          clearTimeout(timer);
-          resolve(ok);
-        },
-      });
-    });
-    source.sendSwarm(request);
-    const ok = await received;
-    const grant = this.grants.get(grantId);
-    if (!grant) return;
-    if (!ok || grant.revoked || receiver.currentEpoch !== grant.epoch) {
-      this.revoke(grant, false);
-      return;
-    }
-    grant.acked = true;
-    return grant;
-  }
-
-  private pruneGrants() {
-    const now = this.env.now();
-    for (const grant of this.grants.values())
-      if (
-        !this.pairs.direct(grant.from, grant.to) ||
-        !this.integrity.allowed(grant.from, grant.to, now)
-      )
-        this.revoke(grant, true);
-  }
-
-  private revoke(grant: Grant, replace: boolean) {
-    if (grant.revoked) return;
-    grant.revoked = true;
-    grant.ack(false);
-    this.roster
-      .get(grant.from)
-      ?.sendSwarm({ type: "revoke", grantId: grant.id });
-    if (!replace || !grant.acked) return;
-    const current = this.assignments.get(
-      `${grant.to}:${grant.config}:${grant.index}`,
-    );
-    if (
-      !current ||
-      current.session.currentEpoch !== grant.epoch ||
-      current.session.currentSource?.config !== grant.config
-    )
-      return;
-    current.segment = {
-      ...current.segment,
-      sources: mergeHostRanges(
-        (current.segment.sources ?? []).map((r) =>
-          "grantId" in r && r.grantId === grant.id
-            ? { from: "host", track: grant.track, pieces: grant.pieces }
-            : r,
-        ),
-      ),
-    };
-    current.session.sendSwarm(current.segment);
   }
 
   private async startAudit(peer: string) {

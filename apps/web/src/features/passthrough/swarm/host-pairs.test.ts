@@ -20,6 +20,7 @@ function setup() {
     ["a", true],
     ["b", true],
   ]);
+  const groups = new Map<string, number>();
   const changed = vi.fn();
   const pairs = new SwarmHostPairs({
     request: async (m) => {
@@ -31,12 +32,13 @@ function setup() {
         ...(m.type === "swarm:pair" ? { pairId: ++pairId } : {}),
       } as SignalAck;
     },
-    direct: (id) => direct.get(id) ?? false,
+    direct: (id) => direct.get(id) ?? true,
+    group: (id) => groups.get(id) ?? 1,
     mode: vi.fn(),
     hint: vi.fn(),
     changed,
   });
-  return { pairs, requests, direct, changed };
+  return { pairs, requests, direct, groups, changed };
 }
 
 it("pairs direct viewers, counts a pair only after both report peerOpen, and unpairs one that moves to TURN", async () => {
@@ -80,5 +82,38 @@ it("drops all pairs when the host turns distribution off or the live generation 
   pairs.setEnabled(false);
   await vi.waitFor(() =>
     expect(requests.at(-1)).toMatchObject({ type: "swarm:mode", on: false }),
+  );
+});
+
+const paired = (requests: SwarmHostRequest[]) =>
+  requests
+    .filter((r) => r.type === "swarm:pair")
+    .map((r) => [r.a, r.b].sort().join(""));
+
+it("builds the neighbour graph per config", async () => {
+  const { pairs, requests, groups } = setup();
+  groups.set("a", 1).set("b", 1).set("c", 2).set("d", 1);
+  pairs.setEnabled(true);
+  pairs.setLive(7);
+  pairs.setMembers(["a", "b", "c", "d"].map((id, i) => member(id, `${i}`)));
+  await vi.waitFor(() => expect(paired(requests)).toHaveLength(3));
+  // c 在第二層（config 2）：不和第一層的人配對。
+  expect(paired(requests).some((p) => p.includes("c"))).toBe(false);
+});
+
+it("refills the neighbour graph after excluding a member", async () => {
+  const { pairs, requests } = setup();
+  pairs.setEnabled(true);
+  pairs.setLive(7);
+  pairs.setMembers(
+    ["a", "b", "c", "d", "e"].map((id, i) => member(id, `${i}`)),
+  );
+  // 5 人是環：a-b-c-d-e-a。
+  await vi.waitFor(() => expect(paired(requests)).toHaveLength(5));
+  requests.length = 0;
+  pairs.exclude("c");
+  // 剩 4 人改成完全圖：補上 a-d、b-d、b-e。
+  await vi.waitFor(() =>
+    expect(paired(requests).sort()).toEqual(["ad", "bd", "be"]),
   );
 });

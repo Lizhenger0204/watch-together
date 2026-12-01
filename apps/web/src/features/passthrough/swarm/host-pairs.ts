@@ -37,6 +37,8 @@ export class SwarmHostPairs {
     private readonly options: {
       request: Request;
       direct: PeerConnectivity;
+      /** 這位收看者目前所在的散布群（config）；不參與（已降層、還沒有片源）時 undefined。 */
+      group: (id: string) => number | undefined;
       mode: (on: boolean) => void;
       hint: (to: string, peer: string, pairId: number) => void;
       changed: () => void;
@@ -80,6 +82,7 @@ export class SwarmHostPairs {
     this.excluded.add(peer);
     for (const [key, pair] of this.pairs)
       if (pair.a === peer || pair.b === peer) this.drop(key, pair);
+    this.update();
   }
 
   accept(from: string, peer: string, pairId: number, open: boolean) {
@@ -120,15 +123,24 @@ export class SwarmHostPairs {
         this.options.direct(member.memberId),
     );
     const conn = new Map(available.map((m) => [m.memberId, m.connId!]));
+    // 鄰居圖依 config 分群（附錄 D §1）：不同片源的人互相沒有可轉的資料。
+    const groups = new Map<number, string[]>();
+    for (const { memberId } of available) {
+      const group = this.options.group(memberId);
+      if (group === undefined) continue;
+      groups.set(group, [...(groups.get(group) ?? []), memberId]);
+    }
     return new Map(
-      neighborPairs(available.map((m) => m.memberId)).map(([a, b]) => {
-        const aConn = conn.get(a)!;
-        const bConn = conn.get(b)!;
-        return [
-          [aConn, bConn].sort().join(":"),
-          { a, b, aConn, bConn },
-        ] as const;
-      }),
+      [...groups.values()]
+        .flatMap((ids) => neighborPairs(ids))
+        .map(([a, b]) => {
+          const aConn = conn.get(a)!;
+          const bConn = conn.get(b)!;
+          return [
+            [aConn, bConn].sort().join(":"),
+            { a, b, aConn, bConn },
+          ] as const;
+        }),
     );
   }
 

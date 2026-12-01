@@ -105,6 +105,7 @@ export class ViewerLinkSession {
       maxMessageSize: link.sctpMaxMessageSize,
       chunk: () => this.config?.chunk ?? 0,
       channels: () => this.assemblers.keys(),
+      piece: (header, data) => this.deliver(header, data),
     });
     link.onDataChannel((channel) => this.onChannel(channel));
     link.closed.addEventListener("abort", () => this.destroy(), { once: true });
@@ -241,7 +242,7 @@ export class ViewerLinkSession {
     this.streamingOff = false;
     this.sink.onStreaming = (on) => this.onStreaming(on);
     this.setTier("passthrough");
-    // 5 秒靜默檢查與對時從收到 config 就開始（首幅畫面前斷線也要回到第三層，附錄 F §2）。
+    // 靜默檢查與對時從收到 config 就開始（附錄 F §2）。
     this.startTimers();
     this.attachVideo();
   }
@@ -384,7 +385,7 @@ export class ViewerLinkSession {
     return this.tier === "passthrough" ? this.wait.notice() : null;
   }
 
-  /** ManagedMediaSource（附錄 F §2）：endstreaming 時停送新請求；startstreaming 時 E 不在緩衝內就開新 epoch。 */
+  /** ManagedMediaSource（附錄 F §2）：startstreaming 時 E 不在緩衝內就開新 epoch。 */
   private onStreaming(on: boolean) {
     if (!this.config) return;
     this.send({ type: "streaming", config: this.config.config, on });
@@ -404,20 +405,24 @@ export class ViewerLinkSession {
     const result = assembler.push(raw);
     if (result.type === "violation")
       return this.goLive(`protocol-${result.reason}`);
-    if (result.type !== "piece" || !this.receiver) return;
+    if (result.type === "piece")
+      this.deliver(result.header, result.data as Uint8Array<ArrayBuffer>);
+  }
+
+  /** 收齊一塊（房主或鄰居）：本機 MSE 附加失敗就降層，不怪來源。 */
+  private deliver(...[header, data]: Parameters<EpochReceiver["piece"]>) {
     const receiver = this.receiver;
-    void receiver
-      .piece(result.header, result.data as Uint8Array<ArrayBuffer>)
-      .then(
-        () => {
-          if (this.receiver !== receiver) return;
-          if (receiver.failed) this.goLive(receiver.failed);
-          this.loop();
-        },
-        () => {
-          if (this.receiver === receiver) this.fail("append");
-        },
-      );
+    if (!receiver) return;
+    void receiver.piece(header, data).then(
+      () => {
+        if (this.receiver !== receiver) return;
+        if (receiver.failed) this.goLive(receiver.failed);
+        this.loop();
+      },
+      () => {
+        if (this.receiver === receiver) this.fail("append");
+      },
+    );
   }
 
   private loop() {
@@ -541,7 +546,7 @@ export class ViewerLinkSession {
     this.failTimer = setTimeout(() => this.goLive(reason), FAIL_WAIT_MS);
   }
 
-  /** 換 config（例如第一層 → 第二層）時也通知，讓播放器更新「原片直送／轉碼」標籤。 */
+  /** 換 config 時也通知，讓播放器更新「原片直送／轉碼」標籤。 */
   private setTier(tier: ViewerTier) {
     if (this.tier === tier && tier !== "passthrough") return;
     this.tier = tier;
