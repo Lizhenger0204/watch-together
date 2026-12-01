@@ -64,19 +64,11 @@
 | T-144 | 第二層：只轉碼畫面（WebCodecs，試速、降層）。已合併（`76e72da`），Gemini Mac 複審通過；Windows 待 T-113 | GPT（實作）、GPT 第二帳號（審查，Mac） | T-143 | DONE |
 | T-146 | 收看者之間的信令與配對（`peer:signal`、`swarm:*`，先改 protocol.md 與 shared）。已合併（`72d4abf`） | GPT（實作）、GPT 第二帳號（審查，Mac） | T-142 | DONE |
 | T-147 | 種子式散布（房主開關，預設關閉）：房主協調排程、小塊雜湊、邊收邊轉、收看者「幫忙轉送」設定。已合併（`61c5b8e`），Gemini Mac 複審通過；多機 4K／7 人與改走 TURN 撤銷配對待 T-113 | Claude Opus（實作）、Gemini（審查，Mac） | T-142, T-146 | DONE |
-| T-148 | 收尾：ADR 0007 附錄 H 收看端中繼提示與房主「中繼・轉碼」標籤 | Claude Opus | T-147 | TODO |
+| T-148 | 收尾：ADR 0007 附錄 H 收看端中繼提示、房主「中繼・轉碼／即時轉播」標籤，開原片直送時第三層經 TURN 壓到 8 Mbps。已合併（`d57bab4`），Gemini 審查通過；實際 TURN 待 T-113 | Claude Opus（實作）、Gemini（審查，Mac） | T-147 | DONE |
 
 ## 交接備註
 
-> 2026-11-29 使用者決定（ADR 0007 待決事項）：
-> - 緩衝：收看者落後房主 ≤ 5 秒時自己緩衝追趕，不等人；**落後超過 5 秒時全房暫停，等他緩衝完成再一起播**。
-> - 應急方案 A（D12）不做：WebRTC 的位元率已拉不高（Windows 實測 boost 無效）。
-> - 種子式散布做成房主開關，預設關閉。
-> - 收看端採用 hls.js（T-141 先驗證採用門檻，未過就自寫）。
-> - 同意三層方向，開始實作。T-141～T-147 由 Claude Opus 實作、GPT 在 Windows 電腦（DESKTOP-1HK724P）做 code review 與腳本化測試；`transport/p2p/`、`features/source/` 的契約改動也由 Claude Opus 實作（暫時分工調整）。原 T-145 刪除。
-> - 其餘待決項暫依 ADR 建議（上傳頻寬由房主自選、開啟原片直送時提示收看者會拿到原片資料、授權頁附 mediabunny 原始碼連結、開啟散布後桌面收看者預設幫忙轉送並提示），使用者可再推翻。
-> - 2026-11-30：原片直送開關暫預設關閉；T-144 改由 Gemini 審查；T-147 交新的 Claude 會話。
-> - 2026-11-30：Claude 額度用完，實作改由 GPT（主帳號）；Windows 無法執行，審查改在 Mac（GPT 第二帳號）。
+> 2026-11-29～30 使用者對 ADR 0007 的決定與分工調整，已移到 [archive/2026-11-handoffs-2.md](archive/2026-11-handoffs-2.md)；原片直送與散布開關都預設關閉，T-113 實機驗收通過後再改。
 
 
 <!-- 格式：
