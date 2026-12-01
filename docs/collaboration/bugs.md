@@ -15,7 +15,7 @@
 | BUG-006 | 原片約 38 Mbps，收看端卻持續接收約 95 Mbps | 人工實測（使用者回報，2026-12-01） | Gemini 修正、Claude 審查 | OPEN |
 | BUG-007 | Windows 房主 P2P 開播，同機無痕視窗看得到，同一個 Wi-Fi 的 Mac 一直「連線中」 | 人工實測（使用者回報，2026-12-01） | Gemini 修正、Claude 審查 | OPEN |
 | BUG-008 | Windows 房主幾乎所有片源，收看端都顯示「片源不支援原片直送」（`no-source`） | 人工實測（使用者回報，2026-12-01） | Gemini 修正（新對話，分支 `gemini/BUG-008-no-source`）、Claude 審查 | OPEN |
-| BUG-009 | Windows 房主即時轉播嚴重掉幀，工作管理員的 NVIDIA「Video Encode」沒有使用量 | 人工實測（使用者回報，2026-12-01） | Claude 診斷 | OPEN |
+| BUG-009 | Windows 房主即時轉播嚴重掉幀，工作管理員的 NVIDIA「Video Encode」沒有使用量 | 人工實測（使用者回報，2026-12-01） | Claude 診斷完成，待使用者資料 | OPEN |
 
 ---
 
@@ -85,4 +85,5 @@ BUG-001～BUG-004 的詳細記錄（含當時的「修正前待確認」）已�
 - **狀態**：OPEN
 - **現象**：Windows 房主用即時轉播（第三層）播放，收看端嚴重掉幀。房主工作管理員的 NVIDIA GPU「Video Encode」沒有使用量。
 - **協調者線索（未驗證）**：Chrome 的 WebRTC 在 Windows 上可能用 OpenH264 軟體編碼，硬體編碼要看 MediaFoundation 和解析度條件。筆電雙顯卡時，Chrome 可能跑在內顯上，編碼器就是 Intel／AMD 內顯。10-bit 轉 8-bit 的前處理、4K HEVC 解碼也可能是瓶頸。需要 `chrome://webrtc-internals` 的 `encoderImplementation`、`qualityLimitationReason` 和 framesPerSecond。
+- **Claude 唯讀診斷（2026-12-01）**：最可能是 WebRTC 退回軟體 OpenH264。T-140 實測的預設 `42001f` 走 `D3D12VideoEncodeAccelerator`（NVENC），4K 穩定 24 fps；Safari 模式（`42e01f`）走 OpenH264，只有 18.2 fps。可能原因：房主開了 Safari 模式、硬體編碼初始化失敗後 Chrome 默默退回軟體、螢幕接在內顯或 Chrome 設成省電、NVENC 工作階段數上限、主執行緒 4K 10-bit 轉 8-bit 太重。待使用者提供 `webrtc-internals`（`encoderImplementation` 等）、`chrome://gpu`、Safari 模式與房間畫質設定，再決定修正方向。另一個附帶發現：animejanai＋`hevc_nvenc` 產生的 MP4 會因 edit list（`edit-video-start`）被擋，同一管線的 MKV 沒有問題。
 
