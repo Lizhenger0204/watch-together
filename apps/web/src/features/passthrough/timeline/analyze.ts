@@ -7,6 +7,7 @@ import {
   firstEntryInTime,
   isRandomAccessCandidate,
   leadingPictures,
+  MAX_ENTRY_GAP_SECONDS,
   nalUnitTypes,
   type VideoCodec,
 } from "./entries";
@@ -53,19 +54,51 @@ export interface Timeline {
 
 /** 依解碼順序判斷每個 sample 是不是入口候選（容器的同步旗標＋NAL）。 */
 async function candidates(video: VideoInput): Promise<boolean[]> {
-  const out: boolean[] = [];
-  for (const [i, sample] of video.samples.entries()) {
-    // HEVC 的 CRA 不一定被容器標成同步樣本，所以 HEVC 每個都看 NAL；H.264 只看同步樣本。
-    if (video.codec === "avc" && !sample.key) {
-      out.push(false);
-      continue;
+  const n = video.samples.length;
+  const out = new Array<boolean>(n).fill(false);
+  const scan = new Uint8Array(n);
+  const maxGap = MAX_ENTRY_GAP_SECONDS * video.timescale;
+
+  if (video.codec === "hevc" && n > 0) {
+    const keys: number[] = [];
+    for (let i = 0; i < n; i++) {
+      if (video.samples[i]!.key) {
+        scan[i] = 1;
+        keys.push(i);
+      }
     }
+    if (keys.length === 0) {
+      scan.fill(1);
+    } else {
+      // 只在相鄰 key（或片頭到首個 key、末個 key 到片尾）間距超過 10 秒的區間補掃未標 key 的樣本：
+      // 可找回 MP4Box 等把 CRA 放在 rap/sap 而不放 stss 的入口，同時避免對正常長片逐格讀檔。
+      const markRange = (from: number, to: number) => {
+        for (let i = from; i <= to; i++) scan[i] = 1;
+      };
+      if (video.samples[keys[0]!]!.cts - video.samples[0]!.cts > maxGap)
+        markRange(0, keys[0]!);
+      for (let k = 1; k < keys.length; k++) {
+        const prev = keys[k - 1]!;
+        const curr = keys[k]!;
+        if (video.samples[curr]!.cts - video.samples[prev]!.cts > maxGap)
+          markRange(prev, curr);
+      }
+      const last = keys[keys.length - 1]!;
+      if (video.samples[n - 1]!.cts - video.samples[last]!.cts > maxGap)
+        markRange(last, n - 1);
+    }
+  } else {
+    for (let i = 0; i < n; i++) if (video.samples[i]!.key) scan[i] = 1;
+  }
+
+  for (let i = 0; i < n; i++) {
+    if (!scan[i]) continue;
     const types = nalUnitTypes(
       await video.sampleData(i),
       video.lengthSize,
       video.codec,
     );
-    out.push(types !== null && isRandomAccessCandidate(types, video.codec));
+    out[i] = types !== null && isRandomAccessCandidate(types, video.codec);
   }
   return out;
 }
@@ -143,7 +176,7 @@ export async function analyzeMp4(
     pts: s.cts,
     candidate: flags[i]!,
   }));
-  const entries = findEntries(marks);
+  const entries = findEntries(marks, video.codec);
   if (entries.length === 0) return { ok: false, reason: "no-entry" };
   const leading = leadingPictures(marks, entries[0]!);
   const v = mp4VideoTimeline(
@@ -187,6 +220,7 @@ export async function analyzeMkv(
   const flags = await candidates(video);
   const entries = findEntries(
     v.samples.map((s, i) => ({ pts: s.pts, candidate: flags[i]! })),
+    video.codec,
   );
   let a = null;
   if (audio) {

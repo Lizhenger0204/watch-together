@@ -58,7 +58,7 @@ describe("HostPeerSession (appendix B §4, F §2, H)", () => {
     expect(h.paused).toEqual([true]);
   });
 
-  it("uses RTP when the requested room resolution is below the source", async () => {
+  it("falls back to original Tier 1 when room resolution is below source and Tier 2 is unavailable", async () => {
     const host = new PassthroughHost();
     try {
       host.setRoomTarget({ targetHeight: 1080, maxBitrate: 25_000_000 });
@@ -66,8 +66,13 @@ describe("HostPeerSession (appendix B §4, F §2, H)", () => {
       const h = harness();
       host.hook.onPeerLink(h.link);
       h.send(hello);
-      expect(h.received.at(-1)).toMatchObject({ type: "config", tier: "live" });
-      expect(h.paused).not.toContain(true);
+      // 第二層不可用且預算夠：改試第一層（原片）。
+      expect(h.received.at(-1)).toMatchObject({ type: "probe", config: 1 });
+      h.send({ type: "probeResult", config: 1, video: true, audio: true });
+      await until(h.received, "config");
+      expect(h.received.find((m) => m.type === "config")).toMatchObject({
+        tier: "passthrough",
+      });
     } finally {
       host.destroy();
     }

@@ -41,9 +41,12 @@ export function audioRange(
   return { start: start / timescale, end: end / timescale };
 }
 
+/** 影音起點或終點可容忍的最大差距（秒，附錄 B §3、passthrough.md §1）。 */
+export const MAX_INTERVAL_MISMATCH_SECONDS = 1;
+
 /**
- * 兩軌頭尾各差 ≤ 1 個 audio frame，否則停用第一、二層。`start` 取影像起點，
- * `end` 取兩軌較早的終點。
+ * 兩軌頭尾各差 ≤ 1 秒（至少 1 個 audio frame），取共同區間 `[max(vStart, aStart), min(vEnd, aEnd))`
+ * 並以音訊 `appendWindow` 裁齊頭尾；超過 1 秒或無重疊區間才停用第一、二層。
  */
 export function commonInterval(
   video: TrackRange,
@@ -52,18 +55,22 @@ export function commonInterval(
 ): { ok: true; interval: CommonInterval } | { ok: false; reason: string } {
   if (!audio)
     return { ok: true, interval: { start: video.start, end: video.end } };
-  const tolerance = audioFrameSeconds + 1e-9;
+  const tolerance =
+    Math.max(audioFrameSeconds, MAX_INTERVAL_MISMATCH_SECONDS) + 1e-9;
   if (Math.abs(video.start - audio.start) > tolerance)
     return { ok: false, reason: "interval-start-mismatch" };
   if (Math.abs(video.end - audio.end) > tolerance)
     return { ok: false, reason: "interval-end-mismatch" };
+  const start = Math.max(video.start, audio.start);
+  const end = Math.min(video.end, audio.end);
+  if (end <= start) return { ok: false, reason: "interval-empty" };
   return {
     ok: true,
     interval: {
-      start: video.start,
-      end: Math.min(video.end, audio.end),
-      audioStart: audio.start,
-      audioEnd: audio.end,
+      start,
+      end,
+      audioStart: start,
+      audioEnd: end,
     },
   };
 }

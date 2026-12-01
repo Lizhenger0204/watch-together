@@ -1,6 +1,10 @@
 import { useEffect, useSyncExternalStore, type RefObject } from "react";
+import { fallbackReasonLabel } from "../passthrough/protocol/reason-label";
 import type { HostSession } from "./host-session";
-import type { PassthroughSwitchProps } from "./PassthroughSwitch";
+import type {
+  FallbackNotice,
+  PassthroughSwitchProps,
+} from "./PassthroughSwitch";
 
 /**
  * 把房主的 `<video>` 與目前片源檔交給原片直送引擎，並組出開關的 props。
@@ -32,9 +36,10 @@ export function usePassthroughHost(
     void engine.setFile(enabled ? file : null);
   }, [engine, enabled, file]);
   const tierLabels: Record<string, string> = {};
+  const fallbackNotices: FallbackNotice[] = [];
   if (enabled) {
     for (const [memberId, tier] of Object.entries(view.tiers)) {
-      // 經 TURN（附錄 H）：「中繼・轉碼 1080P」「中繼・即時轉播 1080P」；判斷只在房主本機。
+      // 經 TURN（附錄 H）：「中繼・轉碼 1080P」「中繼・即時轉播 1080P（原因）」；判斷只在房主本機。
       const relay = view.relayed[memberId];
       const name =
         tier === "passthrough"
@@ -43,12 +48,19 @@ export function usePassthroughHost(
             ? "轉碼"
             : tier === "live"
               ? "即時轉播"
-              : null;
-      if (!name) continue;
-      tierLabels[memberId] =
-        relay === undefined || tier === "passthrough"
+              : "原片直送準備中";
+      const base =
+        relay === undefined || tier === "passthrough" || tier === "pending"
           ? name
           : `中繼・${name}${relay ? ` ${relay}` : ""}`;
+      const rawReason = tier === "live" ? view.reasons[memberId] : undefined;
+      const reason = rawReason ? fallbackReasonLabel(rawReason) : null;
+      tierLabels[memberId] = reason ? `${base}（${reason}）` : base;
+      if (tier === "live" && reason && !view.sourceIssue) {
+        const nickname =
+          members.find((m) => m.memberId === memberId)?.nickname ?? "收看者";
+        fallbackNotices.push({ memberId, nickname, reason });
+      }
     }
   }
   const switchProps: PassthroughSwitchProps = {
@@ -57,9 +69,10 @@ export function usePassthroughHost(
     analyzing: view.analyzing,
     sourceIssue: view.sourceIssue,
     audioNotice: view.audioNotice,
+    fallbackNotices,
     onChange: (on) => host.setPassthrough(on),
     uploadBps: view.uploadBps,
-    onUploadChange: (bps) => engine.setUploadBps(bps),
+    onUploadChange: (bps) => host.setPassthroughUploadBps(bps),
     waitingNames: view.waiting
       ? view.waiting.map(
           (id) => members.find((m) => m.memberId === id)?.nickname ?? "收看者",

@@ -1,0 +1,40 @@
+import { describe, expect, it } from "vitest";
+import { fallbackReasonLabel, sourceIssueLabel } from "./reason-label";
+
+describe("fallbackReasonLabel", () => {
+  it("maps known fallback reasons to Traditional Chinese explanations", () => {
+    expect(fallbackReasonLabel("no-source")).toBe("片源不支援原片直送");
+    expect(fallbackReasonLabel("budget")).toBe("房主上傳頻寬預算不足");
+    expect(fallbackReasonLabel("codec")).toBe("收看端不支援片源編碼");
+    expect(fallbackReasonLabel("relay")).toBe("經中繼伺服器連線");
+    expect(fallbackReasonLabel("transcode-slow")).toBe("轉碼速度不足");
+    expect(fallbackReasonLabel("timeout-position")).toBe("定位對齊逾時");
+    expect(fallbackReasonLabel("fail-append")).toBe("收看端影片附加失敗");
+    expect(fallbackReasonLabel("ctl-closed")).toBe("資料頻道中斷");
+  });
+
+  it("handles prefixed and unknown fallback reasons gracefully", () => {
+    expect(fallbackReasonLabel("protocol-header")).toBe("協定錯誤");
+    expect(fallbackReasonLabel("timeout-custom")).toBe("連線或定位逾時");
+    expect(fallbackReasonLabel("fail-other")).toBe("播放或解碼失敗");
+    expect(fallbackReasonLabel("wait-other")).toBe("緩衝等待降層");
+    expect(fallbackReasonLabel("mystery")).toBe("mystery");
+  });
+});
+
+describe("sourceIssueLabel", () => {
+  it("describes source analysis failures clearly", () => {
+    expect(sourceIssueLabel("interval-start-mismatch")).toBe(
+      "影音長度或起點差距超過 1 秒",
+    );
+    expect(sourceIssueLabel("edit-multiple")).toBe("不支援的 edit list");
+    expect(sourceIssueLabel("video-codec")).toBe("影片編碼不支援");
+    expect(sourceIssueLabel("no-entry-in-10s")).toBe(
+      "找不到可以開始播放的關鍵影格",
+    );
+    expect(sourceIssueLabel("sample-too-large")).toBe(
+      "單一影格超過 4 MiB 上限",
+    );
+    expect(sourceIssueLabel("mkv-reorder-depth")).toBe("時間軸驗證沒通過");
+  });
+});

@@ -23,7 +23,14 @@ describe("openSource", () => {
       expect(model.audio?.mime).toMatch(audio);
       expect(model.plan.rows.length).toBeGreaterThan(0);
       expect(model.plan.rows[0]![2] & 1).toBe(1);
-      expect(model.bitrate).toBeGreaterThan(0);
+      const selectedBytes =
+        model.plan.video.reduce((sum, s) => sum + s.bytes, 0) +
+        (model.plan.audio?.reduce((sum, s) => sum + s.bytes, 0) ?? 0);
+      const seconds = Math.max(
+        0.001,
+        model.timeline.interval.end - model.timeline.interval.start,
+      );
+      expect(model.bitrate).toBe(Math.round((selectedBytes * 8) / seconds));
       const first = model.plan.video[0]!;
       const data = await model.video.readSlice(first.first, first.count);
       expect(data.map((d) => d.byteLength)).toEqual(
@@ -39,6 +46,32 @@ describe("openSource", () => {
     if (!result.ok) throw new Error(result.reason);
     expect(result.model.audio).toBeNull();
     expect(result.model.audioNotice).toBeNull();
+  });
+
+  it("reads every MKV video and audio sample accurately across B-frame and checkpoint boundaries", async () => {
+    const result = await openSource(
+      blob("passthrough/h264-vfr-bframes-aac.mkv"),
+    );
+    if (!result.ok) throw new Error(result.reason);
+    const { video, audio } = result.model;
+    for (const first of [0, 1, 2, 17, 31, 32, 33, 63, 64]) {
+      if (first >= video.samples.length) continue;
+      const count = Math.min(5, video.samples.length - first);
+      const data = await video.readSlice(first, count);
+      expect(data.map((d) => d.byteLength)).toEqual(
+        video.samples.slice(first, first + count).map((s) => s.size),
+      );
+    }
+    if (audio) {
+      for (const first of [0, 1, 31, 32, 64]) {
+        if (first >= audio.samples.length) continue;
+        const count = Math.min(4, audio.samples.length - first);
+        const data = await audio.readSlice(first, count);
+        expect(data.map((d) => d.byteLength)).toEqual(
+          audio.samples.slice(first, first + count).map((s) => s.size),
+        );
+      }
+    }
   });
 
   it("refuses non-media input with a reason", async () => {

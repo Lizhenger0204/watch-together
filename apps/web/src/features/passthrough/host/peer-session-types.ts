@@ -32,7 +32,7 @@ export interface PeerEnv {
   state(): StateMessage | null;
   onTier(
     memberId: string,
-    tier: "passthrough" | "transcode" | "live",
+    tier: "passthrough" | "transcode" | "live" | "pending",
     reason?: string,
   ): void;
   /**

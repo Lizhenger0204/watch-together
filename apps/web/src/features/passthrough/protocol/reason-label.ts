@@ -1,0 +1,67 @@
+/**
+ * 原片直送失敗與降層原因的可讀繁體中文說明（docs/specs/passthrough.md §7）。
+ * 房主端與收看端共用，確保兩端看到的降層說明一致。
+ */
+
+const EXACT_FALLBACK_LABELS: Readonly<Record<string, string>> = {
+  "no-source": "片源不支援原片直送",
+  budget: "房主上傳頻寬預算不足",
+  codec: "收看端不支援片源編碼",
+  relay: "經中繼伺服器連線",
+  entry: "找不到合適的關鍵影格",
+  "transcode-slow": "轉碼速度不足",
+  "transcode-unavailable": "無法使用轉碼",
+  "timeout-hello": "原片直送握手逾時",
+  "timeout-probe": "編碼能力偵測逾時",
+  "timeout-path": "連線路徑確認逾時",
+  "timeout-ready": "播放器初始化逾時",
+  "timeout-position": "定位對齊逾時",
+  "timeout-transcode": "轉碼試測逾時",
+  "fail-mse": "收看端 MSE 初始化失敗",
+  "fail-append": "收看端影片附加失敗",
+  "fail-quota": "收看端緩衝空間不足",
+  "fail-position": "收看端定位失敗",
+  quota: "收看端緩衝空間不足",
+  "wait-wait-timeout": "緩衝等待逾時",
+  "wait-timeout": "緩衝等待逾時",
+  "wait-repeat": "頻繁緩衝降層",
+  "ctl-closed": "資料頻道中斷",
+  silent: "控制頻道無回應",
+  caps: "收看端瀏覽器不支援 MSE",
+  chunk: "資料頻道封包上限過小",
+  pause: "媒體軌切換失敗",
+  hash: "片段校驗失敗",
+  config: "原片直送設定無效",
+  host: "房主切換為即時轉播",
+  protocol: "協定錯誤",
+};
+
+/** 把引擎回報的第三層原因轉成給使用者看的短說明。 */
+export function fallbackReasonLabel(reason: string): string {
+  const exact = EXACT_FALLBACK_LABELS[reason];
+  if (exact) return exact;
+  if (reason.startsWith("protocol-")) return "協定錯誤";
+  if (reason.startsWith("timeout-")) return "連線或定位逾時";
+  if (reason.startsWith("fail-")) return "播放或解碼失敗";
+  if (reason.startsWith("wait-")) return "緩衝等待降層";
+  return reason;
+}
+
+/** 原片直送片源分析失敗的原因說明（房主端開關區顯示）。 */
+export function sourceIssueLabel(reason: string): string {
+  if (reason.startsWith("interval")) return "影音長度或起點差距超過 1 秒";
+  if (reason.startsWith("edit")) return "不支援的 edit list";
+  if (reason.includes("codec")) return "影片編碼不支援";
+  if (reason.startsWith("no-entry")) return "找不到可以開始播放的關鍵影格";
+  if (reason.startsWith("sample-too-large")) return "單一影格超過 4 MiB 上限";
+  if (
+    reason.startsWith("sample-too-long") ||
+    reason.startsWith("segment-too-long")
+  )
+    return "片段長度超過 2 秒上限";
+  if (reason.startsWith("audio-segment-too-large"))
+    return "音訊片段超過 4 MiB 上限";
+  if (reason.startsWith("mkv") || reason.startsWith("mp4"))
+    return "時間軸驗證沒通過";
+  return "無法分析這個片源";
+}

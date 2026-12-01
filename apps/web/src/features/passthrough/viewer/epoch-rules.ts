@@ -35,6 +35,15 @@ export function outsideEpoch(
   return behind || ahead;
 }
 
+/** 這個 epoch 的有效入口時間：音訊起點晚於第一張畫面時，以共同區間起點為準（附錄 B §3）。 */
+export function effectiveEntryTime(
+  rows: readonly SegRow[],
+  entry: number,
+  configStart?: number,
+): number {
+  return Math.max(rows[entry]?.[0] ?? 0, configStart ?? 0);
+}
+
 /** 入口資料到齊後在這個 epoch 內一直有效（之後清已播緩衝會裁掉入口段）。 */
 export function entryReady(
   latch: { epoch: number },

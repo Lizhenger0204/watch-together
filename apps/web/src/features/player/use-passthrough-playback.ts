@@ -4,14 +4,15 @@ import {
   useSyncExternalStore,
   type RefObject,
 } from "react";
+import { fallbackReasonLabel } from "../passthrough/protocol/reason-label";
 import type {
   PassthroughViewer,
   RelayInfo,
 } from "../passthrough/viewer/engine";
 
 /**
- * 原片直送（ADR 0007 第一層）時，`<video>` 交給 MSE 引擎（不設 `srcObject`）；
- * 第三層時回到 `srcObject`。回傳目前是否為原片直送。
+ * 原片直送（ADR 0007 第一、二層）時，`<video>` 交給 MSE 引擎（不設 `srcObject`）；
+ * 第三層時回到 `srcObject`。房主有開原片直送時持續回傳層級標籤（含落到第三層的原因）。
  */
 export function usePassthroughPlayback(
   engine: PassthroughViewer,
@@ -21,14 +22,16 @@ export function usePassthroughPlayback(
 ): {
   passthrough: boolean;
   waitNotice: "self" | "others" | null;
-  /** 剛從原片直送降到即時轉播（ADR 0007 D8：降層時提示一次，5 秒後收起）。 */
-  degraded: boolean;
-  /** MSE 模式時的標籤：原片直送或轉碼。 */
-  label: string;
+  /** 角落顯示的層級與降層原因；房主未開原片直送時為 null。 */
+  tierLabel: string | null;
   /** 經 TURN 觀看（第二、三層）時的提示資料（附錄 H）。 */
   relay: RelayInfo | null;
 } {
   const tier = useSyncExternalStore(engine.subscribe, engine.getTier);
+  const liveReason = useSyncExternalStore(
+    engine.subscribe,
+    engine.getLiveReason,
+  );
   const passthrough = tier === "passthrough";
   useEffect(() => {
     engine.attachVideo(videoRef.current);
@@ -53,19 +56,17 @@ export function usePassthroughPlayback(
       setWaitNotice(null);
     };
   }, [engine, passthrough]);
-  const [degraded, setDegraded] = useState(false);
-  const [wasPassthrough, setWasPassthrough] = useState(false);
-  if (passthrough !== wasPassthrough) {
-    setWasPassthrough(passthrough);
-    if (wasPassthrough && tier === "live") setDegraded(true);
-  }
-  useEffect(() => {
-    if (!degraded) return;
-    const timer = setTimeout(() => setDegraded(false), 5000);
-    return () => clearTimeout(timer);
-  }, [degraded]);
   const mse = useSyncExternalStore(engine.subscribe, engine.getMseTier);
-  const label = mse === "transcode" ? "轉碼" : "原片直送";
   const relay = useSyncExternalStore(engine.subscribe, engine.getRelay);
-  return { passthrough, waitNotice, degraded, label, relay };
+  const tierLabel =
+    tier === "passthrough"
+      ? mse === "transcode"
+        ? "轉碼"
+        : "原片直送"
+      : tier === "live"
+        ? liveReason
+          ? `即時轉播（${fallbackReasonLabel(liveReason)}）`
+          : "即時轉播"
+        : null;
+  return { passthrough, waitNotice, tierLabel, relay };
 }

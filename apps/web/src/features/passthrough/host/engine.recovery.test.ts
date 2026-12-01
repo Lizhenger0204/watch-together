@@ -1,0 +1,263 @@
+import { describe, expect, it } from "vitest";
+import type { HostMessage } from "../protocol/messages";
+import { PassthroughHost } from "./engine";
+import { fixture, harness, hello } from "./peer-session.fixtures";
+
+// passthrough.md §7、附錄 B §7：
+// 同一條連線落到第三層後，不因條件波動自動升級；但房主改畫質、改上傳頻寬或換片時，
+// 可恢復的原因（budget、codec、no-source、relay 等）重新選層；不可恢復的原因維持第三層。
+
+async function waitFor<T extends HostMessage["type"]>(
+  list: HostMessage[],
+  type: T,
+  from = 0,
+  predicate?: (m: Extract<HostMessage, { type: T }>) => boolean,
+): Promise<Extract<HostMessage, { type: T }>> {
+  for (let i = 0; i < 60; i++) {
+    for (let j = from; j < list.length; j++) {
+      const m = list[j]!;
+      if (
+        m.type === type &&
+        (!predicate || predicate(m as Extract<HostMessage, { type: T }>))
+      )
+        return m as Extract<HostMessage, { type: T }>;
+    }
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  throw new Error(`timeout waiting for ${type}`);
+}
+
+describe("PassthroughHost live recovery on host config changes", () => {
+  it("recovers from budget live fallback when host raises uploadBps, and serves pt-data again", async () => {
+    const host = new PassthroughHost();
+    try {
+      host.setUploadBps(500e6);
+      host.setRoomTarget({
+        targetHeight: null,
+        maxBitrate: 40_000_000,
+        sourceBitrate: true,
+      });
+      await host.setFile(fixture("h264-2160p-aac.mp4"));
+      const h = harness("direct");
+      host.hook.onPeerLink(h.link);
+      h.send(hello);
+
+      // 1. 先成功上第一層，建立 pt-data 頻道。
+      const probe1 = await waitFor(h.received, "probe");
+      h.send({
+        type: "probeResult",
+        config: probe1.config,
+        video: true,
+        audio: true,
+      });
+      const cfg1 = await waitFor(
+        h.received,
+        "config",
+        0,
+        (m) => m.tier === "passthrough",
+      );
+      h.send({ type: "ready", config: cfg1.config, epoch: 1 });
+      await waitFor(h.received, "position");
+      expect(host.getView().tiers.viewer).toBe("passthrough");
+
+      // 2. 調低上傳頻寬 → 落第三層（budget）。
+      const afterServe = h.received.length;
+      host.setUploadBps(100_000);
+      const cfgLive = await waitFor(
+        h.received,
+        "config",
+        afterServe,
+        (m) => m.tier === "live",
+      );
+      expect(cfgLive).toMatchObject({ tier: "live", reason: "budget" });
+      expect(host.getView().tiers.viewer).toBe("live");
+      expect(host.getView().reasons.viewer).toBe("budget");
+
+      // 3. 調回相同上傳頻寬 → 不重試。
+      const afterLive = h.received.length;
+      host.setUploadBps(100_000);
+      await new Promise((r) => setTimeout(r, 20));
+      expect(h.received.slice(afterLive)).toHaveLength(0);
+      expect(host.getView().tiers.viewer).toBe("live");
+
+      // 4. 調高上傳頻寬到 500 Mbps → 重新 probe 並回到第一層，且 pt-data 能再次送出資料。
+      host.setUploadBps(500e6);
+      const probe2 = await waitFor(h.received, "probe", afterLive);
+      h.send({
+        type: "probeResult",
+        config: probe2.config,
+        video: true,
+        audio: true,
+      });
+      const cfg2 = await waitFor(
+        h.received,
+        "config",
+        afterLive,
+        (m) => m.tier === "passthrough",
+      );
+      h.send({ type: "ready", config: cfg2.config, epoch: 1 });
+      await waitFor(h.received, "position", afterLive);
+      expect(host.getView().tiers.viewer).toBe("passthrough");
+      expect(host.getView().reasons.viewer).toBeUndefined();
+
+      // 驗證復原後 DataSender 正常運作（不會卡在先前 fallback 留下的 stopped 狀態）。
+      const dataSentBefore = h.data.length;
+      h.send({
+        type: "req",
+        reqId: 1,
+        config: cfg2.config,
+        epoch: 1,
+        track: 0,
+        index: null,
+        pieces: [0, 1],
+      });
+      for (let i = 0; i < 40 && h.data.length === dataSentBefore; i++)
+        await new Promise((r) => setTimeout(r, 10));
+      expect(h.data.length).toBeGreaterThan(dataSentBefore);
+    } finally {
+      host.destroy();
+    }
+  });
+
+  it("recovers from no-source live fallback when host opens a valid file", async () => {
+    const host = new PassthroughHost();
+    try {
+      host.setUploadBps(500e6);
+      // 尚未選片 → no-source 落第三層。
+      await host.setFile(null);
+      const h = harness("direct");
+      host.hook.onPeerLink(h.link);
+      h.send(hello);
+      const cfgLive = await waitFor(
+        h.received,
+        "config",
+        0,
+        (m) => m.tier === "live",
+      );
+      expect(cfgLive).toMatchObject({ tier: "live", reason: "no-source" });
+      expect(host.getView().tiers.viewer).toBe("live");
+
+      // 換成支援的影片 → 自動重試回到第一層。
+      const from = h.received.length;
+      await host.setFile(fixture("h264-aac.mp4"));
+      const probe = await waitFor(h.received, "probe", from);
+      h.send({
+        type: "probeResult",
+        config: probe.config,
+        video: true,
+        audio: true,
+      });
+      const cfg = await waitFor(
+        h.received,
+        "config",
+        from,
+        (m) => m.tier === "passthrough",
+      );
+      h.send({ type: "ready", config: cfg.config, epoch: 1 });
+      await waitFor(h.received, "position", from);
+      expect(host.getView().tiers.viewer).toBe("passthrough");
+    } finally {
+      host.destroy();
+    }
+  });
+
+  it("recovers from codec live fallback when host changes room quality or file", async () => {
+    const host = new PassthroughHost();
+    try {
+      host.setUploadBps(500e6);
+      host.setRoomTarget({
+        targetHeight: null,
+        maxBitrate: 40_000_000,
+        sourceBitrate: true,
+      });
+      await host.setFile(fixture("hevc-aac.mkv"));
+      const h = harness("direct");
+      host.hook.onPeerLink(h.link);
+      h.send(hello);
+      const probe1 = await waitFor(h.received, "probe");
+      // 模擬收看端解不了 HEVC，且無 WebCodecs → 落第三層（codec）。
+      h.send({
+        type: "probeResult",
+        config: probe1.config,
+        video: false,
+        audio: true,
+      });
+      const cfgLive = await waitFor(
+        h.received,
+        "config",
+        0,
+        (m) => m.tier === "live",
+      );
+      expect(cfgLive).toMatchObject({ tier: "live", reason: "codec" });
+
+      // 換成 H.264 片源 → 重新選層，成功回到第一層。
+      const from = h.received.length;
+      await host.setFile(fixture("h264-aac.mp4"));
+      const probe2 = await waitFor(h.received, "probe", from);
+      expect(probe2.video).toContain("avc1.");
+      h.send({
+        type: "probeResult",
+        config: probe2.config,
+        video: true,
+        audio: true,
+      });
+      const cfg2 = await waitFor(
+        h.received,
+        "config",
+        from,
+        (m) => m.tier === "passthrough",
+      );
+      h.send({ type: "ready", config: cfg2.config, epoch: 1 });
+      await waitFor(h.received, "position", from);
+      expect(host.getView().tiers.viewer).toBe("passthrough");
+    } finally {
+      host.destroy();
+    }
+  });
+
+  it("does NOT recover from permanent live reasons (caps, protocol, ctl-closed)", async () => {
+    for (const kind of ["caps", "protocol", "ctl-closed"] as const) {
+      const host = new PassthroughHost();
+      try {
+        host.setUploadBps(500e6);
+        await host.setFile(fixture("h264-aac.mp4"));
+        const h = harness("direct");
+        host.hook.onPeerLink(h.link);
+        if (kind === "caps") {
+          h.send({
+            type: "hello",
+            version: 1,
+            chunk: 65536,
+            caps: { mse: "none", h264: true, platform: "test" },
+          });
+        } else if (kind === "protocol") {
+          h.send(hello);
+          await waitFor(h.received, "probe");
+          // 重送一次 hello → protocol 錯誤。
+          h.send(hello);
+        } else {
+          h.send(hello);
+          await waitFor(h.received, "probe");
+          h.viewerCtl.close();
+        }
+        await waitFor(h.received, "config", 0, (m) => m.tier === "live").catch(
+          () => {},
+        );
+        expect(host.getView().tiers.viewer).toBe("live");
+        const from = h.received.length;
+
+        // 改上傳、改畫質、換片都不該重新發 probe。
+        host.setUploadBps(1000e6);
+        host.setRoomTarget({ targetHeight: 1080, maxBitrate: 8_000_000 });
+        await host.setFile(fixture("h264-2160p-aac.mp4"));
+        await new Promise((r) => setTimeout(r, 20));
+        expect(h.received.slice(from).some((m) => m.type === "probe")).toBe(
+          false,
+        );
+        expect(host.getView().tiers.viewer).toBe("live");
+      } finally {
+        host.destroy();
+      }
+    }
+  });
+});

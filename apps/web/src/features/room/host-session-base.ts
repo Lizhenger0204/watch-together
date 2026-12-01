@@ -5,7 +5,11 @@ import {
   type Quality,
 } from "@project/shared";
 import { SignalTimeoutError } from "../../lib/signal";
-import { passthroughPreference, swarmPreference } from "../../lib/storage";
+import {
+  passthroughPreference,
+  passthroughUploadPreference,
+  swarmPreference,
+} from "../../lib/storage";
 import { PassthroughHost } from "../passthrough/host/engine";
 import {
   type CreateHostTransport,
@@ -62,7 +66,11 @@ export abstract class HostSessionBase {
   /** Safari 模式（streaming.md §2）：只在房主本機，建立傳輸時帶入，切換時套用到現有傳輸。 */
   protected safariMode = false;
   /** 原片直送引擎（docs/specs/passthrough.md）；房間頁把房主 `<video>` 與片源檔交給它。 */
-  readonly passthrough = new PassthroughHost();
+  readonly passthrough = (() => {
+    const engine = new PassthroughHost();
+    engine.setUploadBps(passthroughUploadPreference.get() * 1e6);
+    return engine;
+  })();
   protected passthroughOn = passthroughPreference.get();
 
   protected abstract publish(): void;
@@ -94,6 +102,13 @@ export abstract class HostSessionBase {
     this.passthroughOn = on;
     passthroughPreference.set(on);
     this.publish();
+  }
+
+  /** 房主調整原片直送的上傳頻寬（bit/s），同步存進 localStorage。 */
+  setPassthroughUploadBps(bps: number): void {
+    if (this.destroyed || !(bps > 0)) return;
+    passthroughUploadPreference.set(Math.round(bps / 1e6));
+    this.passthrough.setUploadBps(bps);
   }
 
   /**
@@ -218,7 +233,10 @@ export abstract class HostSessionBase {
       roomId: this.options.roomId,
       token: this.options.token,
     });
-    this.passthrough.setRoomTarget(this.appliedTarget);
+    this.passthrough.setRoomTarget({
+      ...this.appliedTarget,
+      sourceBitrate: this.quality.bitrate === "source",
+    });
     transport.onStats((stats) => {
       if (current()) this.handleStats(stats);
     });

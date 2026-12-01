@@ -114,6 +114,10 @@ function finish(
     0.001,
     timeline.interval.end - timeline.interval.start,
   );
+  // 以實際選用的影音軌封裝大小計算平均位元率，不被 MKV 未選用的多音軌或字幕灌水。
+  let selectedBytes = 0;
+  for (const slice of plan.plan.video) selectedBytes += slice.bytes;
+  for (const slice of plan.plan.audio ?? []) selectedBytes += slice.bytes;
   return {
     ok: true,
     model: {
@@ -132,7 +136,9 @@ function finish(
       audioNotice,
       timeline,
       plan: plan.plan,
-      bitrate: Math.round((size * 8) / seconds),
+      bitrate: Math.round(
+        ((selectedBytes > 0 ? selectedBytes : size) * 8) / seconds,
+      ),
     },
   };
 }
@@ -259,11 +265,33 @@ async function openMp4(blob: Blob): Promise<SourceModelResult> {
   );
 }
 
-/** MKV：依 PTS（唯一）找到 sample，再依解碼順序往後讀。 */
-function mkvReader(sink: EncodedPacketSink, pts: readonly number[]) {
+const MKV_CHECKPOINT_STRIDE = 32;
+
+/** MKV：依解碼順序讀取樣本（稀疏 metadataOnly checkpoint＋getNextPacket，避開 B 幀下依 PTS 查錯封包）。 */
+function mkvReader(
+  sink: EncodedPacketSink,
+  checkpoints: ReadonlyMap<number, EncodedPacket>,
+) {
   return async (first: number, count: number) => {
+    if (count <= 0) return [];
+    let packet: EncodedPacket | null;
+    if (first === 0) {
+      packet = await sink.getFirstPacket();
+    } else {
+      const cpIdx =
+        Math.floor(first / MKV_CHECKPOINT_STRIDE) * MKV_CHECKPOINT_STRIDE - 1;
+      let cursor: EncodedPacket | null =
+        cpIdx >= 0
+          ? (checkpoints.get(cpIdx) ?? null)
+          : await sink.getFirstPacket({ metadataOnly: true });
+      let curIdx = cpIdx >= 0 ? cpIdx : 0;
+      while (cursor && curIdx < first - 1) {
+        cursor = await sink.getNextPacket(cursor, { metadataOnly: true });
+        curIdx++;
+      }
+      packet = cursor ? await sink.getNextPacket(cursor) : null;
+    }
     const out: Uint8Array[] = [];
-    let packet: EncodedPacket | null = await sink.getPacket(pts[first]! / 1000);
     for (let i = 0; i < count && packet; i++) {
       out.push(packet.data);
       if (i + 1 < count) packet = await sink.getNextPacket(packet);
@@ -273,8 +301,35 @@ function mkvReader(sink: EncodedPacketSink, pts: readonly number[]) {
   };
 }
 
+/** 分析入口用：按遞增順序推進游標，非目標格只讀 metadata，避免重複尋軌。 */
+function mkvSequentialReader(sink: EncodedPacketSink) {
+  let cursor: EncodedPacket | null = null;
+  let cursorIndex = -1;
+  return async (index: number) => {
+    if (index === 0) {
+      cursor = await sink.getFirstPacket();
+      cursorIndex = 0;
+      if (!cursor) throw new Error("讀不到 MKV 樣本");
+      return cursor.data;
+    }
+    if (!cursor || index <= cursorIndex) {
+      cursor = await sink.getFirstPacket({ metadataOnly: true });
+      cursorIndex = 0;
+    }
+    while (cursor && cursorIndex < index - 1) {
+      cursor = await sink.getNextPacket(cursor, { metadataOnly: true });
+      cursorIndex++;
+    }
+    cursor = cursor ? await sink.getNextPacket(cursor) : null;
+    cursorIndex = index;
+    if (!cursor) throw new Error("讀不到 MKV 樣本");
+    return cursor.data;
+  };
+}
+
 async function mkvPackets(track: InputVideoTrack | InputAudioTrack) {
   const sink = new EncodedPacketSink(track);
+  const checkpoints = new Map<number, EncodedPacket>();
   const samples: {
     dts: null;
     cts: number;
@@ -282,11 +337,14 @@ async function mkvPackets(track: InputVideoTrack | InputAudioTrack) {
     size: number;
     key: boolean;
   }[] = [];
+  let index = 0;
   for await (const p of sink.packets(undefined, undefined, {
     metadataOnly: true,
   })) {
     const ms = p.timestamp * 1000;
     if (Math.abs(ms - Math.round(ms)) > 1e-3) return null;
+    if (index % MKV_CHECKPOINT_STRIDE === MKV_CHECKPOINT_STRIDE - 1)
+      checkpoints.set(index, p);
     samples.push({
       dts: null,
       cts: Math.round(ms),
@@ -294,8 +352,9 @@ async function mkvPackets(track: InputVideoTrack | InputAudioTrack) {
       size: p.byteLength,
       key: p.type === "key",
     });
+    index++;
   }
-  return { sink, samples };
+  return { sink, checkpoints, samples };
 }
 
 async function mkvAudioEntry(
@@ -385,17 +444,14 @@ async function openMkv(blob: Blob): Promise<SourceModelResult> {
       1000 / ((await vTrack.computePacketStats(50)).averagePacketRate || 30),
     ),
   );
-  const readVideo = mkvReader(
-    video.sink,
-    video.samples.map((s) => s.cts),
-  );
+  const readVideo = mkvReader(video.sink, video.checkpoints);
   const analyzed = await analyzeMkv(
     {
       codec: info.codec,
       lengthSize: nalLengthSize(info.codec, description),
       timescale: 1000,
       samples: video.samples,
-      sampleData: async (i) => (await readVideo(i, 1))[0]!,
+      sampleData: mkvSequentialReader(video.sink),
       defaultDuration: frameMs,
       ticksPerMs: 1,
     },
@@ -435,10 +491,7 @@ async function openMkv(blob: Blob): Promise<SourceModelResult> {
           timescale: 1000,
           entry: audio.entry.entry,
           mime: audio.entry.mime,
-          readSlice: mkvReader(
-            audioPackets.sink,
-            audioPackets.samples.map((s) => s.cts),
-          ),
+          readSlice: mkvReader(audioPackets.sink, audioPackets.checkpoints),
         }
       : null,
     audioTracks.length > 0 && !audio ? "audio-codec" : null,

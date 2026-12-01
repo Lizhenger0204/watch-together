@@ -22,6 +22,7 @@ export class PassthroughViewer {
   private video: HTMLVideoElement | null = null;
   private armed = false;
   private tier: ViewerTier = "pending";
+  private liveReason: string | null = null;
   private link: ViewerPeerLink | null = null;
   private relay: RelayInfo | null = null;
   private listeners = new Set<() => void>();
@@ -37,14 +38,23 @@ export class PassthroughViewer {
 
   /** 第一層時為 `passthrough`；其他（含尚未決定）播放器用 `srcObject`。 */
   getTier = () => this.tier;
+  /** 落到第三層的原因（房主有開原片直送但降層時非 null；房主未開時 null）。 */
+  getLiveReason = () => this.liveReason;
   /** MSE 模式時是原片或第二層（換 config 時也會通知）。 */
   getMseTier = () => this.session?.mseTier() ?? "passthrough";
   /** 自己到房主的路徑是 relay 且在第二、三層時的提示資料；否則 null。 */
   getRelay = () => this.relay;
 
-  private setTier(tier: ViewerTier) {
-    if (tier === this.tier && tier !== "passthrough") return;
+  private setTier(tier: ViewerTier, reason?: string) {
+    const nextReason = tier === "live" ? (reason ?? null) : null;
+    if (
+      tier === this.tier &&
+      tier !== "passthrough" &&
+      this.liveReason === nextReason
+    )
+      return;
     this.tier = tier;
+    this.liveReason = nextReason;
     this.refreshRelay();
     this.notify();
   }
@@ -94,8 +104,8 @@ export class PassthroughViewer {
       armed: () => this.armed,
       selfId: () => this.selfId,
       swarm: this.swarm,
-      onTier: (tier) => {
-        if (this.session === session) this.setTier(tier);
+      onTier: (tier, reason) => {
+        if (this.session === session) this.setTier(tier, reason);
       },
       onBlocked: () => {
         this.armed = false;

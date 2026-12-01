@@ -331,7 +331,7 @@ describe("entries", () => {
     expect(isRandomAccessCandidate([1], "hevc")).toBe(false);
   });
 
-  it("rejects a CRA with RASL and an IDR_W_RADL with RADL, keeps IDR_N_LP", () => {
+  it("rejects leading pictures for H.264, but accepts CRA with RASL and IDR_W_RADL for HEVC", () => {
     // 解碼順序：IDR_N_LP(0) TRAIL(40) | CRA(160) RASL(80) RASL(120) TRAIL(200) | IDR_W_RADL(320) RADL(280) TRAIL(360)
     const samples = [
       { pts: 0, candidate: true },
@@ -344,7 +344,8 @@ describe("entries", () => {
       { pts: 280, candidate: false },
       { pts: 360, candidate: false },
     ];
-    expect(findEntries(samples)).toEqual([0]);
+    expect(findEntries(samples, "avc")).toEqual([0]);
+    expect(findEntries(samples, "hevc")).toEqual([0, 2, 6]);
     expect([...leadingPictures(samples, 2)]).toEqual([3, 4]);
   });
 
@@ -361,7 +362,7 @@ describe("common interval and packaging offset", () => {
     { dts: 0, pts: 40, duration: 40, size: 1, key: false },
   ];
 
-  it("passes when head and tail differ by at most one audio frame and takes the earlier end", () => {
+  it("trims head and tail to the common overlap when within 1 second", () => {
     const video = videoRange(v, 0, 1000);
     expect(video).toEqual({ start: 0, end: 0.08 });
     const audio = audioRange(
@@ -374,14 +375,40 @@ describe("common interval and packaging offset", () => {
       ok: true,
       interval: { start: 0, end: 0.06, audioStart: 0, audioEnd: 0.06 },
     });
+    // 音訊晚 50 ms 開始、早 50 ms 結束：共同區間裁齊，並以音訊 appendWindow 對齊頭尾。
+    expect(
+      commonInterval({ start: 0, end: 60 }, { start: 0.05, end: 59.95 }, 0.021),
+    ).toEqual({
+      ok: true,
+      interval: { start: 0.05, end: 59.95, audioStart: 0.05, audioEnd: 59.95 },
+    });
+    // 音訊比影像早 50 ms 開始、晚 50 ms 結束：以影像範圍裁掉音訊多出的頭尾。
+    expect(
+      commonInterval({ start: 0.05, end: 59.95 }, { start: 0, end: 60 }, 0.021),
+    ).toEqual({
+      ok: true,
+      interval: { start: 0.05, end: 59.95, audioStart: 0.05, audioEnd: 59.95 },
+    });
   });
 
-  it("fails when audio ends a full frame earlier than video (audio edit ends early)", () => {
+  it("fails when head or tail differs by more than 1 second, or overlap is empty", () => {
+    expect(
+      commonInterval({ start: 0, end: 30 }, { start: 1.05, end: 30 }, 0.021),
+    ).toMatchObject({
+      ok: false,
+      reason: "interval-start-mismatch",
+    });
     expect(
       commonInterval({ start: 0, end: 30 }, { start: 0, end: 28 }, 0.021),
     ).toMatchObject({
       ok: false,
       reason: "interval-end-mismatch",
+    });
+    expect(
+      commonInterval({ start: 0, end: 0.5 }, { start: 0.6, end: 1.1 }, 0.021),
+    ).toMatchObject({
+      ok: false,
+      reason: "interval-empty",
     });
   });
 
@@ -457,5 +484,96 @@ describe("analyzeMp4 offset range", () => {
       1000,
     );
     expect(audio).toEqual({ ok: false, reason: "cts-offset-range" });
+  });
+
+  it("skips non-key HEVC frames when container marks keyframes, and falls back to full scan when unmarked", async () => {
+    const { analyzeMkv } = await import("./analyze");
+    // HEVC IDR_N_LP (NAL 20 -> 0x28), non-IRAP TRAIL (NAL 1 -> 0x02), CRA (NAL 21 -> 0x2a)
+    const idr = Uint8Array.of(0, 0, 0, 2, 0x28, 0);
+    const trail = Uint8Array.of(0, 0, 0, 2, 0x02, 0);
+    const cra = Uint8Array.of(0, 0, 0, 2, 0x2a, 0);
+    const markedSamples = Array.from({ length: 10 }, (_, i) => ({
+      dts: null,
+      cts: i * 1000,
+      duration: null,
+      size: 6,
+      key: i === 0 || i === 5,
+    }));
+    const readMarked: number[] = [];
+    const r1 = await analyzeMkv(
+      {
+        codec: "hevc",
+        lengthSize: 4,
+        timescale: 1000,
+        samples: markedSamples,
+        sampleData: async (i) => {
+          readMarked.push(i);
+          return i === 0 ? idr : i === 5 ? cra : trail;
+        },
+        defaultDuration: 1000,
+        ticksPerMs: 1,
+      },
+      null,
+    );
+    expect(r1.ok).toBe(true);
+    expect(readMarked).toEqual([0, 5]);
+    if (r1.ok) expect(r1.timeline.video.entries).toEqual([0, 5]);
+
+    // 長片只有第 0 格標 key（模擬未將 CRA 寫入 stss 的容器）：退回全掃找出 CRA。
+    const unmarkedSamples = Array.from({ length: 15 }, (_, i) => ({
+      dts: null,
+      cts: i * 1000,
+      duration: null,
+      size: 6,
+      key: i === 0,
+    }));
+    const readUnmarked: number[] = [];
+    const r2 = await analyzeMkv(
+      {
+        codec: "hevc",
+        lengthSize: 4,
+        timescale: 1000,
+        samples: unmarkedSamples,
+        sampleData: async (i) => {
+          readUnmarked.push(i);
+          return i === 0 ? idr : i === 8 ? cra : trail;
+        },
+        defaultDuration: 1000,
+        ticksPerMs: 1,
+      },
+      null,
+    );
+    expect(r2.ok).toBe(true);
+    expect(readUnmarked.length).toBe(15);
+    if (r2.ok) expect(r2.timeline.video.entries).toEqual([0, 8]);
+
+    // 兩個 key（0s 與 15s）之間距超過 10 秒（如 MP4Box 把 CRA 放進 rap 而不放 stss），
+    // 只補掃超標區間 0..15 找出 7s 的未標記 CRA，正常區間 15..20 仍略過非 key 樣本。
+    const sparseKeySamples = Array.from({ length: 21 }, (_, i) => ({
+      dts: null,
+      cts: i * 1000,
+      duration: null,
+      size: 6,
+      key: i === 0 || i === 15 || i === 20,
+    }));
+    const readSparse: number[] = [];
+    const r3 = await analyzeMkv(
+      {
+        codec: "hevc",
+        lengthSize: 4,
+        timescale: 1000,
+        samples: sparseKeySamples,
+        sampleData: async (i) => {
+          readSparse.push(i);
+          return i === 0 || i === 15 || i === 20 ? idr : i === 7 ? cra : trail;
+        },
+        defaultDuration: 1000,
+        ticksPerMs: 1,
+      },
+      null,
+    );
+    expect(r3.ok).toBe(true);
+    if (r3.ok) expect(r3.timeline.video.entries).toEqual([0, 7, 15, 20]);
+    expect(readSparse).not.toContain(17);
   });
 });
