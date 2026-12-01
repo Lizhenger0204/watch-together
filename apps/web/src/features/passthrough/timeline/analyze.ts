@@ -91,15 +91,24 @@ async function candidates(video: VideoInput): Promise<boolean[]> {
     for (let i = 0; i < n; i++) if (video.samples[i]!.key) scan[i] = 1;
   }
 
-  for (let i = 0; i < n; i++) {
-    if (!scan[i]) continue;
-    const types = nalUnitTypes(
-      await video.sampleData(i),
-      video.lengthSize,
-      video.codec,
-    );
-    out[i] = types !== null && isRandomAccessCandidate(types, video.codec);
-  }
+  const indices: number[] = [];
+  for (let i = 0; i < n; i++) if (scan[i]) indices.push(i);
+  const CONCURRENCY = 8;
+  let cursor = 0;
+  const worker = async () => {
+    while (cursor < indices.length) {
+      const i = indices[cursor++]!;
+      const types = nalUnitTypes(
+        await video.sampleData(i),
+        video.lengthSize,
+        video.codec,
+      );
+      out[i] = types !== null && isRandomAccessCandidate(types, video.codec);
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(CONCURRENCY, indices.length) }, worker),
+  );
   return out;
 }
 
