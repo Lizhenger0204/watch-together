@@ -501,7 +501,12 @@ export class HostPeerSession {
         if (this.env.onSegment) this.env.onSegment(this, seg);
         else this.send(seg);
       },
-      () => {
+      (error: unknown) => {
+        ptLog(
+          "host packageSeg failed",
+          index,
+          error instanceof Error ? error.message : String(error),
+        );
         if (this.source === source) this.announced.delete(index);
       },
     );

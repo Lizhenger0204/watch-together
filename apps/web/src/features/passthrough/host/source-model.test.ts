@@ -41,6 +41,32 @@ describe("openSource", () => {
     expect(result.model.audioNotice).toBeNull();
   });
 
+  it("reads every MKV video and audio sample accurately across B-frame and checkpoint boundaries", async () => {
+    const result = await openSource(
+      blob("passthrough/h264-vfr-bframes-aac.mkv"),
+    );
+    if (!result.ok) throw new Error(result.reason);
+    const { video, audio } = result.model;
+    for (const first of [0, 1, 2, 17, 31, 32, 33, 63, 64]) {
+      if (first >= video.samples.length) continue;
+      const count = Math.min(5, video.samples.length - first);
+      const data = await video.readSlice(first, count);
+      expect(data.map((d) => d.byteLength)).toEqual(
+        video.samples.slice(first, first + count).map((s) => s.size),
+      );
+    }
+    if (audio) {
+      for (const first of [0, 1, 31, 32, 64]) {
+        if (first >= audio.samples.length) continue;
+        const count = Math.min(4, audio.samples.length - first);
+        const data = await audio.readSlice(first, count);
+        expect(data.map((d) => d.byteLength)).toEqual(
+          audio.samples.slice(first, first + count).map((s) => s.size),
+        );
+      }
+    }
+  });
+
   it("refuses non-media input with a reason", async () => {
     const result = await openSource(new Blob([new Uint8Array(64)]));
     expect(result.ok).toBe(false);
