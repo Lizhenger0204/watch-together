@@ -2,7 +2,7 @@
  * Matroska（MKV／WebM）低階 EBML 解析、滑動視窗讀取器與 Lacing 展開（docs/specs/passthrough.md §3）。
  */
 
-const BUFFER_SIZE = 16 * 1024;
+const BUFFER_SIZE = 4 * 1024 * 1024;
 
 export const ID_EBML = 0x1a45dfa3;
 export const ID_SEGMENT = 0x18538067;
@@ -128,7 +128,7 @@ function iterateChildren(buf: Uint8Array, start: number, end: number) {
   return out;
 }
 
-/** 固定 16 KiB 滑動視窗讀取器：跳過大型 payload 時不把資料載入記憶體。 */
+/** 固定 4 MiB 滑動視窗讀取器：合併相鄰 block 的讀取次數並避免長片將整檔常駐記憶體。 */
 export class BlobScanner {
   private buf = new Uint8Array(0);
   private bufStart = 0;

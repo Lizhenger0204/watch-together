@@ -4,62 +4,37 @@
  * 房間層在「原片直送（實驗）」開啟時，把 `hook` 交給 `createHostTransport({ passthrough })`；
  * 關閉時不交（傳輸層行為完全不變）。每次換片配發新的 `config`。
  */
-import { sentVideoHeight } from "@project/shared";
-import { ptLog } from "../protocol/debug";
+import type { SignalAck } from "../../../lib/signal";
 import { resolvePassthroughSource } from "../../source/passthrough-source";
 import type { HostPassthroughHook, HostPeerLink } from "../../transport";
-import { allocateBudget } from "../budget/allocate";
+import { ptLog } from "../protocol/debug";
 import type { StateMessage } from "../protocol/messages";
-import { RoomWaitController } from "../sync/room-wait";
 import { SwarmHost } from "../swarm/host";
 import type { SwarmHostRequest } from "../swarm/host-pairs";
-import type { SignalAck } from "../../../lib/signal";
 import {
   TranscodeManager,
   type TranscodeStoreFactory,
 } from "../transcode/manager";
-import { sourceHeight } from "./config-message";
+import {
+  allocateSessionSeat,
+  computeRelayedLabels,
+  relayLabelsEqual,
+} from "./engine-allocation";
+import {
+  initialHostView,
+  realEnv,
+  type MemberTier,
+  type PassthroughHostEnv,
+  type PassthroughHostView,
+} from "./engine-view";
 import { HostWaitGlue } from "./engine-wait";
-import { HostStateTracker, type HostStateEnv } from "./host-state";
+import { HostStateTracker } from "./host-state";
 import { HostPeerSession, type PeerSource } from "./peer-session";
 import { SegmentStore } from "./segment-store";
 import { openSource } from "./source-model";
 import type { RoomTarget } from "./source-quality";
 
-export type MemberTier = "pending" | "passthrough" | "transcode" | "live";
-
-export interface PassthroughHostView {
-  /** 片源分析中。 */
-  analyzing: boolean;
-  /** 片源不能原片直送的原因（全房走第三層）；null = 可以或沒有片源。 */
-  sourceIssue: string | null;
-  /** 有音軌但不支援，只送影像（ADR D5）。 */
-  audioNotice: string | null;
-  /** 每位收看者目前的層級（只在房主本機顯示）。 */
-  tiers: Readonly<Record<string, MemberTier>>;
-  /** 每位收看者改第三層的原因（budget、relay、codec……），只在房主本機顯示。 */
-  reasons: Readonly<Record<string, string>>;
-  /** 房主選的上傳頻寬（bit/s，ADR 0007 D4：第一版由房主自選）。 */
-  uploadBps: number;
-  /** 全房等待中的名單（附錄 I）；沒有等待時 null。 */
-  waiting: readonly string[] | null;
-  /** 經 TURN 的第二、三層收看者 → 送出解析度（如 `1080P`，不明時空字串）；只在房主本機（附錄 H）。 */
-  relayed: Readonly<Record<string, string>>;
-}
-
-const realEnv = (): HostStateEnv & {
-  setTimeout(fn: () => void, ms: number): unknown;
-  clearTimeout(id: unknown): void;
-  sleep(ms: number): Promise<void>;
-} => ({
-  now: () => performance.now(),
-  hostClock: () => performance.timeOrigin + performance.now(),
-  setInterval: (fn, ms) => setInterval(fn, ms),
-  clearInterval: (id) => clearInterval(id as ReturnType<typeof setInterval>),
-  setTimeout: (fn, ms) => setTimeout(fn, ms),
-  clearTimeout: (id) => clearTimeout(id as ReturnType<typeof setTimeout>),
-  sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-});
+export type { MemberTier, PassthroughHostView } from "./engine-view";
 
 export class PassthroughHost {
   readonly hook: HostPassthroughHook = {
@@ -70,18 +45,7 @@ export class PassthroughHost {
   private config = 0;
   private tracker: HostStateTracker | null = null;
   private fileToken = 0;
-  private view: PassthroughHostView = {
-    analyzing: false,
-    sourceIssue: null,
-    audioNotice: null,
-    tiers: {},
-    reasons: {},
-    uploadBps: 100e6,
-    waiting: null,
-    relayed: {},
-  };
-  private wait = new RoomWaitController();
-  private waitTimer: unknown = null;
+  private view: PassthroughHostView = initialHostView();
   private waitGlue: HostWaitGlue;
   /** 第三層的現行 P2P maxBitrate（房間畫質解析後）。 */
   private liveBitrate = 8_000_000;
@@ -95,6 +59,8 @@ export class PassthroughHost {
   private transcode: TranscodeManager;
   /** 這個片源上已試過原片並降到第二層的連線：第二層變慢時不回頭再試原片。 */
   private rejectedOriginal = new WeakMap<HostPeerSession, PeerSource>();
+  /** 等第二層試轉結果的收看者（試轉完成時 setSource，失敗時第三層）。 */
+  private awaiting = new Set<HostPeerSession>();
   private listeners = new Set<() => void>();
   private swarmRequest: ((m: SwarmHostRequest) => Promise<SignalAck>) | null =
     null;
@@ -119,14 +85,16 @@ export class PassthroughHost {
   }
 
   constructor(
-    private readonly env = realEnv(),
+    private readonly env: PassthroughHostEnv = realEnv(),
     createTranscodeStore?: TranscodeStoreFactory,
   ) {
     this.waitGlue = new HostWaitGlue({
+      now: () => this.env.now(),
+      setInterval: (fn, ms) => this.env.setInterval(fn, ms),
+      clearInterval: (id) => this.env.clearInterval(id),
       tracker: () => this.tracker,
+      state: () => this.state(),
       isWaiting: () => this.view.waiting !== null,
-      onManualSkip: () => this.waitGlue.apply(this.wait.skip(this.env.now())),
-      onManualSeek: () => this.waitGlue.apply(this.wait.hostSeek()),
       onWaitingChange: (waiting) => this.update({ waiting }),
       onDegrade: (memberId, reason) => {
         for (const s of this.sessions.values())
@@ -184,9 +152,6 @@ export class PassthroughHost {
     return this.source;
   }
 
-  /** 等第二層試轉結果的收看者（試轉完成時 setSource，失敗時第三層）。 */
-  private awaiting = new Set<HostPeerSession>();
-
   /** 降一層的下一個來源：原片 → 第二層（試轉中先等）；第二層 → null（第三層）。 */
   private nextSource(
     session: HostPeerSession,
@@ -214,11 +179,6 @@ export class PassthroughHost {
   attachVideo(video: HTMLVideoElement | null) {
     this.tracker?.destroy();
     this.waitGlue.attach(video);
-    if (!this.waitTimer)
-      this.waitTimer = this.env.setInterval(
-        () => this.waitGlue.apply(this.wait.tick(this.env.now())),
-        1000,
-      );
     this.tracker = video
       ? new HostStateTracker(video, this.env, (state) => this.broadcast(state))
       : null;
@@ -334,33 +294,13 @@ export class PassthroughHost {
     this.refreshRelay();
   }
 
-  /** 房主成員列表的「中繼・轉碼／即時轉播 {解析度}」（附錄 H）：路徑判定與原片閘門同一份。 */
   private refreshRelay() {
-    const relayed: Record<string, string> = {};
-    for (const s of this.sessions.values()) {
-      const tier = s.tier;
-      if (
-        s.link.path() !== "relay" ||
-        (tier !== "transcode" && tier !== "live")
-      )
-        continue;
-      const source = tier === "transcode" ? s.currentSource : this.source;
-      const height =
-        tier === "transcode"
-          ? source && sourceHeight(source)
-          : sentVideoHeight(
-              (source && sourceHeight(source)) ?? 0,
-              this.liveHeight,
-            );
-      relayed[s.link.memberId] = height ? `${height}P` : "";
-    }
-    const old = this.view.relayed;
-    const keys = Object.keys(relayed);
-    if (
-      keys.length !== Object.keys(old).length ||
-      keys.some((k) => old[k] !== relayed[k])
-    )
-      this.update({ relayed });
+    const relayed = computeRelayedLabels(
+      this.sessions.values(),
+      this.source,
+      this.liveHeight,
+    );
+    if (!relayLabelsEqual(this.view.relayed, relayed)) this.update({ relayed });
   }
 
   /** 房主在畫質面板選的上傳頻寬；改了就重新選層與分配。 */
@@ -386,31 +326,20 @@ export class PassthroughHost {
     // 開啟散布且這一群排得出轉送時，依附錄 D §8 配速；否則照附錄 C §5。
     const shared = this.swarm.rate(session, catchingUp);
     if (shared !== undefined) return shared;
-    const sessions = [...this.sessions.values()];
-    const result = allocateBudget({
+    const decision = allocateSessionSeat({
+      sessions: [...this.sessions.values()],
+      session,
+      catchingUp,
       uploadBps: this.view.uploadBps,
       sourceBps: model.bitrate,
       transcodeBps: this.transcode.bitrate,
       liveMaxBitrate: this.liveBitrate,
-      viewers: sessions.map((s) => ({
-        id: s.link.memberId,
-        candidate:
-          s.tier === "live" || !s.capable
-            ? 3
-            : s.currentSource?.tier === "transcode"
-              ? 2
-              : 1,
-        catchingUp: s === session ? catchingUp : s.catchingUp,
-        relayed: s.link.path() === "relay",
-      })),
     });
-    const seat = result.seats[sessions.indexOf(session)];
-    const mine = session.currentSource?.tier === "transcode" ? 2 : 1;
-    if (seat?.tier === 2 && mine === 1 && session.h264) {
+    if (decision.kind === "transcode") {
       const current = session.currentSource;
       return current ? this.nextSource(session, current) : null;
     }
-    return seat?.tier === mine ? seat.rateBps : null;
+    return decision.kind === "rate" ? decision.rateBps : null;
   }
 
   private rebalance() {
@@ -433,7 +362,7 @@ export class PassthroughHost {
       state: () => this.state(),
       onTier: (memberId, tier, reason) => {
         this.setTier(memberId, tier, reason);
-        if (tier === "live") this.waitGlue.apply(this.wait.remove(memberId));
+        if (tier === "live") this.waitGlue.remove(memberId);
       },
       budget: (s, catchingUp) => this.budget(s, catchingUp),
       nextSource: (s, current) => this.nextSource(s, current),
@@ -449,29 +378,11 @@ export class PassthroughHost {
       paceSwarm: this.swarm.pace,
       onStatus: (s, m) => {
         this.swarm.status(s, m);
-        const state = this.state();
-        this.waitGlue.apply(
-          this.wait.status(
-            this.env.now(),
-            s.link.memberId,
-            {
-              epoch: m.epoch,
-              seekId: m.seekId,
-              lagMs: m.lagMs,
-              readyWaitId: m.readyWaitId,
-            },
-            {
-              hostPlaying: state?.playing ?? false,
-              ended: state?.ended ?? false,
-              seekId: state?.seekId ?? 0,
-              participant: s.waitParticipant,
-            },
-          ),
-        );
+        this.waitGlue.onStatus(s.link.memberId, m, s.waitParticipant);
       },
       onNewEpoch: (s, epoch) => {
         this.swarm.newEpoch(s);
-        this.wait.newEpoch(s.link.memberId, epoch);
+        this.waitGlue.onNewEpoch(s.link.memberId, epoch);
       },
     });
     this.sessions.set(link, session);
@@ -485,7 +396,7 @@ export class PassthroughHost {
         this.sessions.delete(link);
         this.awaiting.delete(session);
         this.swarm.update(session, true);
-        this.waitGlue.apply(this.wait.remove(link.memberId));
+        this.waitGlue.remove(link.memberId);
         this.rebalance();
         if (
           ![...this.sessions.keys()].some((l) => l.memberId === link.memberId)
@@ -504,19 +415,18 @@ export class PassthroughHost {
 
   /** 房主按「略過並繼續」。 */
   skipWait() {
-    this.waitGlue.apply(this.wait.skip(this.env.now()));
+    this.waitGlue.skip();
   }
 
   /** 房主按「保持暫停」。 */
   keepPaused() {
-    this.waitGlue.apply(this.wait.keepPaused());
+    this.waitGlue.keepPaused();
   }
 
   destroy() {
     this.swarm.disconnected();
     this.swarmRequest = null;
     this.transcode.close();
-    this.env.clearInterval(this.waitTimer);
     this.waitGlue.destroy();
     this.fileToken++;
     this.tracker?.destroy();
