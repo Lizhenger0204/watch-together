@@ -143,9 +143,9 @@
 
 ## §8 `protocol.md` 變動（各任務搬入）
 
-- `MemberStatus` 加選填欄位（`memberStatusSchema` 是 `z.object`，舊版略過未知欄位，**不升版**）：`tier?: 'passthrough' | 'transcode' | 'live'`、`driftMs?: number`（正值＝收看端超前房主）。
+- `MemberStatus` 加選填欄位（`memberStatusSchema` 是 `z.object`，舊版略過未知欄位；T-149 已升 v3，見 §8）：`tier?: 'passthrough' | 'transcode' | 'live'`、`driftMs?: number`（正值＝收看端超前房主）。
 - **伺服器要改**：`apps/signal/src/signaling/process.ts` 目前逐欄重組 `member:status` 再轉給房主，要加上這兩欄。
-- **是否升版依向後相容判斷**：`roomInfoSchema` 本身是 `z.object`（舊版略過新欄位），但 `qualitySchema` 是 `strictObject`。在 `RoomInfo` 加新的選填欄位不必升版；改動 `Quality` 或讓舊版會誤判的欄位才升 `PROTOCOL_VERSION = 3`。
+- **是否升版依向後相容判斷**：`roomInfoSchema` 本身是 `z.object`（舊版略過新欄位），但 `qualitySchema` 是 `strictObject`。單看相容性，加選填欄位不必升版；T-149 已把 `PROTOCOL_VERSION` 升到 3，讓舊分頁 `auth` 時收到 `4400`、重新整理，確保同房的人都用支援原片直送的版本。
 
 - **種子式散布（T-146）**：訊息與條件見附錄 G §6。收看者之間的信令用新的 `peer:signal`（不沿用 `signal`，避免舊版收看端誤收）；`signal` 的「收看者只能送給 host」不變。伺服器不記錄信令內容。`AGENTS.md` 的對應句子在採用時由協調者更新。
 

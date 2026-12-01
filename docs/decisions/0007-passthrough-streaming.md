@@ -105,7 +105,7 @@ WebRTC 是通話用的即時編碼：先顧延遲、位元率只是上限、不�
   - `transport/p2p/`：房主端每位收看者的 DataChannel 掛勾與 sender `replaceTrack(null)`；收看端暴露 DataChannel（現行 `ViewerTransport` 只有 `remoteStream`）。
   - `features/source/`：對外提供實際採用的 Blob（含 T-138 修正）與 T-138 偵測結果。
   - `features/player/`、`features/room/`：`<video>` 在 MSE 與 `srcObject` 間切換、成員列表標籤。
-  - 伺服器：`signaling/process.ts` 逐欄重組 `member:status`，要加 `tier`、`driftMs` 才轉得到房主；種子式散布另加配對登記（存 RoomDO storage）與收看者之間 `peer:signal` 的轉送條件（附錄 G）；`packages/shared` 同步更新。新欄位都是選填（`z.object` 舊版略過），不必升版；改動 strict 的 `Quality` 才升 v3（附錄 B §8）。
+  - 伺服器：`signaling/process.ts` 逐欄重組 `member:status`，要加 `tier`、`driftMs` 才轉得到房主；種子式散布另加配對登記（存 RoomDO storage）與收看者之間 `peer:signal` 的轉送條件（附錄 G）；`packages/shared` 同步更新。新欄位都是選填（`z.object` 舊版略過）；T-149 已升 v3，讓舊分頁重新整理（protocol.md 版本紀錄）。
 - **`runtime/` 邊界不受影響**：伺服器只多轉欄位與信令。
 
 ## D11. 分階段實作計畫
