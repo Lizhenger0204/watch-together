@@ -45,7 +45,8 @@ export class ViewerLinkSession {
   private assemblers = new Map<RtcDataChannel, PieceAssembler>();
   private clockSync = new ClockSync();
   private tier: ViewerTier = "pending";
-  private config: ConfigMessage | null = null;
+  /** 引擎讀 height／videoBitrate 給中繼提示。 */
+  config: ConfigMessage | null = null;
   private rows: SegRow[] = [];
   private rowsComplete = false;
   private segs = new Map<number, Map<TrackId, SegInfo>>();
@@ -502,7 +503,7 @@ export class ViewerLinkSession {
     }
   }
 
-  /** 給 member:status 用（ADR 0007 附錄 B §9 第 6 點）：最近的偏差與累計收到的位元組。 */
+  /** member:status 用（附錄 B §9）：最近的偏差與累計收到的位元組。 */
   stats(): { driftMs: number | null; receivedBytes: number } {
     return {
       driftMs: this.lastDriftMs,

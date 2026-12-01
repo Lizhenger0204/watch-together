@@ -5,6 +5,7 @@ import {
   Emitter,
   isIceConnected,
   loadIceServers,
+  peerPath,
   TransportError,
   type RtcDataChannel,
   type RtcPeerConnection,
@@ -31,6 +32,7 @@ interface LinkState {
   lifetime: AbortController;
   channels: RtcDataChannel[];
   handlers: Set<(channel: RtcDataChannel) => void>;
+  pathHandlers: Set<() => void>;
 }
 
 function openLink(
@@ -42,6 +44,7 @@ function openLink(
     lifetime: new AbortController(),
     channels: [],
     handlers: new Set(),
+    pathHandlers: new Set(),
   };
   pc.ondatachannel = ({ channel }) => {
     if (state.lifetime.signal.aborted) return;
@@ -61,9 +64,22 @@ function openLink(
       return pc.sctpMaxMessageSize;
     },
     getStats: () => pc.getStats(),
+    path: () => peerPath(pc),
+    onPathChange(handler) {
+      if (state.lifetime.signal.aborted) return () => {};
+      state.pathHandlers.add(handler);
+      return () => state.pathHandlers.delete(handler);
+    },
     closed: state.lifetime.signal,
   });
+  const stopPair = pc.onSelectedCandidatePairChange(() => notifyPath(state));
+  state.lifetime.signal.addEventListener("abort", stopPair, { once: true });
   return state;
+}
+
+function notifyPath(state: LinkState | undefined) {
+  if (state?.lifetime.signal.aborted) return;
+  for (const handler of [...(state?.pathHandlers ?? [])]) handler();
 }
 
 export const createP2PViewerTransport: CreateViewerTransport = (options) => {
@@ -95,6 +111,7 @@ export const createP2PViewerTransport: CreateViewerTransport = (options) => {
     const pc = current.pc;
     current.link?.lifetime.abort();
     current.link?.handlers.clear();
+    current.link?.pathHandlers.clear();
     if (pc) {
       pc.ondatachannel = null;
       pc.ontrack = null;
@@ -117,6 +134,7 @@ export const createP2PViewerTransport: CreateViewerTransport = (options) => {
 
   function observe(reception: Reception, pc: RtcPeerConnection) {
     if (!reception.round.active) return;
+    notifyPath(reception.link);
     if (pc.connectionState === "failed" && isIceConnected(pc)) {
       fail(reception.round, new TransportError("PEER_FAILED", "影音連線失敗"));
     } else if (pc.iceConnectionState === "failed") {

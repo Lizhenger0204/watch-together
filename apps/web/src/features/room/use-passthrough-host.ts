@@ -34,11 +34,21 @@ export function usePassthroughHost(
   const tierLabels: Record<string, string> = {};
   if (enabled) {
     for (const [memberId, tier] of Object.entries(view.tiers)) {
-      if (tier === "passthrough") tierLabels[memberId] = "原片直送";
-      else if (tier === "transcode") tierLabels[memberId] = "轉碼";
-      else if (tier === "live")
-        tierLabels[memberId] =
-          view.reasons[memberId] === "relay" ? "中繼・即時轉播" : "即時轉播";
+      // 經 TURN（附錄 H）：「中繼・轉碼 1080P」「中繼・即時轉播 1080P」；判斷只在房主本機。
+      const relay = view.relayed[memberId];
+      const name =
+        tier === "passthrough"
+          ? "原片直送"
+          : tier === "transcode"
+            ? "轉碼"
+            : tier === "live"
+              ? "即時轉播"
+              : null;
+      if (!name) continue;
+      tierLabels[memberId] =
+        relay === undefined || tier === "passthrough"
+          ? name
+          : `中繼・${name}${relay ? ` ${relay}` : ""}`;
     }
   }
   const switchProps: PassthroughSwitchProps = {

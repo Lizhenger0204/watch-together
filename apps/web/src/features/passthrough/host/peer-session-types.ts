@@ -18,6 +18,8 @@ export interface PeerSource {
   tier?: "passthrough" | "transcode";
   videoMime?: string;
   videoBitrate?: number;
+  /** 第二層的轉碼目標高度（像素）；原片時省略，用片源高度。 */
+  videoHeight?: number;
 }
 
 export interface PeerEnv {

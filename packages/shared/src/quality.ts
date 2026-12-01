@@ -134,5 +134,15 @@ export function parseStoredQuality(value: unknown): Quality {
 
 export const AUDIO_MAX_BITRATE = 128_000;
 
+/** 經 TURN（中繼）的影像上限（ADR 0007 附錄 H）：第二層的轉碼目標與第三層的 `maxBitrate` 都不超過這個值。 */
+export const RELAY_MAX_BITRATE = 8_000_000;
+
+/** 經 TURN 時的編碼目標：位元率壓到 `RELAY_MAX_BITRATE`，其他不變。 */
+export function relayEncodingTarget(target: EncodingTarget): EncodingTarget {
+  return target.maxBitrate <= RELAY_MAX_BITRATE
+    ? target
+    : { ...target, maxBitrate: RELAY_MAX_BITRATE };
+}
+
 /** P2P 預估總上傳量超過此值時提示房主（streaming.md §2）。 */
 export const P2P_TOTAL_BITRATE_WARNING = 60_000_000;

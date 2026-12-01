@@ -1,3 +1,5 @@
+import { RELAY_MAX_BITRATE } from "@project/shared";
+
 /**
  * 房間預算分配（ADR 0007 附錄 C §5；未開種子式散布時）。位元率一律 bit/s。
  *
@@ -65,8 +67,8 @@ export function reserveFor(tier: Tier, input: BudgetInput): number {
   return BUDGET.overhead * (input.liveMaxBitrate + BUDGET.liveAudioBps);
 }
 
-/** 經 TURN 的第二層影像上限（附錄 H）。 */
-export const RELAY_VIDEO_BPS = 8_000_000;
+/** 經 TURN 的第二層影像上限（附錄 H）；與第三層的上限同一個值。 */
+export const RELAY_VIDEO_BPS = RELAY_MAX_BITRATE;
 
 function relayTranscodeBps(input: BudgetInput): number | null {
   if (input.transcodeBps === null) return null;

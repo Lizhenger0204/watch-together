@@ -13,9 +13,11 @@ import {
   usePlayerVolume,
   type PlayerControlsProps,
 } from "../../components/player";
+import type { Quality } from "@project/shared";
 import type { ViewerSession } from "../room/viewer-session";
 import { watchPlaybackProgress } from "./playback-progress";
 import { playerStatus } from "./player-status";
+import { relayHintText } from "./relay-hint";
 import { usePassthroughPlayback } from "./use-passthrough-playback";
 
 // 收看端播放器（streaming.md §7）：原生 <video srcObject>，只有音量與全螢幕。
@@ -47,8 +49,11 @@ export function ViewerPlayer({
   danmaku,
   danmakuOverlay,
   chat,
+  quality = null,
 }: {
   viewer: ViewerSession;
+  /** 房間畫質（經 TURN 第三層時的提示要用，附錄 H）。 */
+  quality?: Quality | null;
   hostName: string | null;
   hostOnline: boolean;
   /** 房主是否仍在房間成員名單內。 */
@@ -76,12 +81,16 @@ export function ViewerPlayer({
   const [fullscreenError, setFullscreenError] = useState("");
   const { remoteStream, state } = view;
   // 原片直送時 <video> 交給 MSE（ADR 0007），不綁 srcObject。
-  const { passthrough, waitNotice, degraded, label } = usePassthroughPlayback(
-    viewer.passthrough,
-    videoRef,
-    armed,
-    useCallback(() => setArmed(false), []),
-  );
+  const { passthrough, waitNotice, degraded, label, relay } =
+    usePassthroughPlayback(
+      viewer.passthrough,
+      videoRef,
+      armed,
+      useCallback(() => setArmed(false), []),
+    );
+  // 經 TURN 觀看時的提示（附錄 H）：第三層的解析度取畫面高度（onResize 更新）。
+  const [videoHeight, setVideoHeight] = useState(0);
+  const relayHint = relayHintText(relay, { quality, videoHeight });
 
   // 靜音用 muted 屬性（見下方 JSX），音量另外套到 <video> 與備援 <audio>。
   const level = volume.volume;
@@ -172,6 +181,7 @@ export function ViewerPlayer({
           onResize={(event) => {
             if (event.currentTarget.videoWidth > 0)
               setAudioFallbackStream(null);
+            setVideoHeight(event.currentTarget.videoHeight);
           }}
         />
         <audio ref={audioRef} hidden muted={volume.muted} />
@@ -181,6 +191,15 @@ export function ViewerPlayer({
             data-testid="viewer-tier"
           >
             {passthrough ? label : "已改用即時轉播"}
+          </p>
+        )}
+        {relayHint && (
+          <p
+            className="absolute top-9 right-2 left-2 z-10 rounded bg-black/70 px-2 py-1 text-center text-xs"
+            role="status"
+            data-testid="relay-hint"
+          >
+            {relayHint}
           </p>
         )}
         {waitNotice && (

@@ -1,4 +1,9 @@
-import type { EncodingTarget, MemberState, SignalData } from "@project/shared";
+import {
+  relayEncodingTarget,
+  type EncodingTarget,
+  type MemberState,
+  type SignalData,
+} from "@project/shared";
 import type { HostTransportOptions } from "../index";
 import {
   applyAudioEncoding,
@@ -9,6 +14,7 @@ import {
   isIceConnected,
   loadIceServers,
   mapH264BaselineOffer,
+  peerPath,
   PT_CONTROL_LABEL,
   PT_DATA_LABEL,
   restoreH264BaselineAnswer,
@@ -73,8 +79,21 @@ export class HostPeer {
   private readonly linkLifetime = new AbortController();
   private readonly pathHandlers = new Set<() => void>();
   private restartingIce = false;
+  /** 最近一次確認的路徑是 relay（`unknown` 時沿用）；開原片直送時影像上限 8 Mbps（附錄 H）。 */
+  private relayed = false;
+
+  private path() {
+    return this.pc ? peerPath(this.pc, this.restartingIce) : "unknown";
+  }
 
   private notifyPath() {
+    const path = this.path();
+    const relayed = path === "unknown" ? this.relayed : path === "relay";
+    if (relayed !== this.relayed && this.options.passthrough) {
+      this.relayed = relayed;
+      // 經過 enqueue，與換片、setQuality、restart offer 依序套用，不會互相覆蓋。
+      void this.updateMedia("quality").catch(() => {});
+    }
     for (const handler of [...this.pathHandlers]) handler();
   }
 
@@ -155,14 +174,7 @@ export class HostPeer {
         return pc.sctpMaxMessageSize;
       },
       getStats: () => pc.getStats(),
-      path: () => {
-        if (this.restartingIce || !isIceConnected(pc)) return "unknown";
-        const pair = pc.selectedCandidatePairTypes();
-        if (!pair) return "unknown";
-        return pair.local === "relay" || pair.remote === "relay"
-          ? "relay"
-          : "direct";
-      },
+      path: () => this.path(),
       onPathChange: (handler) => {
         if (lifetime.aborted) return () => {};
         this.pathHandlers.add(handler);
@@ -265,7 +277,9 @@ export class HostPeer {
       } else {
         await applyVideoEncoding(
           sender,
-          this.source.quality,
+          this.relayed
+            ? relayEncodingTarget(this.source.quality)
+            : this.source.quality,
           sender.track?.getSettings().height ?? 0,
         );
       }
