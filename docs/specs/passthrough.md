@@ -48,7 +48,7 @@
 | | `fail` | `reason`：`mse`、`append`、`quota`、`position`（T-144 前第二層不可用，全部改第三層） |
 | | `quota`、`streaming`、`ping` | 同附錄 |
 | 房主 → 收看者 | `probe` | `{ config, video: MIME, audio?: MIME }` |
-| | `config` | `tier: 'passthrough'` 時帶 `chunk`、`video`／`audio`（`mime`、`init: { size, pieces }`）、`offset`（整數秒 O）、`start`、`end`、`audioStart`／`audioEnd`、`bitrate`、`frame`、`lastFrame`、`segments`；`tier: 'live'` 時只有 `reason` |
+| | `config` | `tier: 'passthrough'`／`'transcode'` 時帶 `chunk`、`video`／`audio`（`mime`、`init: { size, pieces }`）、`offset`（整數秒 O）、`start`、`end`、`audioStart`／`audioEnd`、`bitrate`、`frame`、`lastFrame`、`segments`，以及送出影像的 `height`（像素）與 `videoBitrate`（bit/s，第二層是編碼目標；T-148，附錄 H 的收看端提示用）；`tier: 'live'` 時只有 `reason` |
 | | `segtable` | `{ config, page, first, segs: [[start, end, flags], …], last }`，每頁最多 300 列 |
 | | `seg` | `{ config, index, tracks: [{ track, size, pieces: [sha256…] }] }`；T-142 沒有 `sources`（來源只有房主） |
 | | `position` | `{ config, epoch, entry, until, rateHint }`；`entry` 是入口段的**時段序號** |
@@ -87,3 +87,14 @@
 - **不可重現**：已公布的段被清出快取後若又被要，房主回 `nack` 並開新的 config（第二層的收看者重新握手），不再當成協定錯誤。編碼器輸出的 `decoderConfig`（SPS／PPS）改變時同樣開新 config，舊的 init 與段不再使用。
 - `config.tier = 'transcode'`；`member:status.tier = 'transcode'`；房主成員列表顯示「轉碼」，收看端右上角顯示「轉碼」。
 - **尚未實作**：Windows 硬體在高 QP 時改試軟體編碼（附錄 A §7 的建議）。
+
+## 9. 經 TURN（中繼）的上限與提示（T-148，ADR 0007 附錄 H）
+
+- **路徑判定只有一份**：`features/transport/common/path.ts` 的 `peerPath(pc, restarting)`（ICE 連通且選中的 pair 兩端都不是 `relay` ⇒ `direct`；任一端 `relay` ⇒ `relay`；ICE restart 中、沒連通或讀不到 ⇒ `unknown`）。房主的原片閘門（`HostPeerLink.path()`）、第三層上限與收看端的 `ViewerPeerLink.path()` 都用它。
+- **第三層經 TURN 的影像上限**：房主開「原片直送」時（傳輸層有 `passthrough` 選項），某位收看者的路徑判為 `relay`，房主就把他的影像 `maxBitrate` 壓到 `min(房間畫質, 8 Mbps)`（shared 的 `RELAY_MAX_BITRATE`，與第二層的 `RELAY_VIDEO_BPS` 是同一個值）；判為 `direct` 時恢復房間畫質；`unknown`（ICE restart、斷線中）維持上一次的判斷。換片 `replaceTrack`、`setQuality`、ICE restart 的 offer 都經過同一個套用函式，所以上限不會被覆蓋。原片直送關閉時傳輸層行為不變（附錄 H：第三層的現行行為不變）。
+- **房主成員列表**：路徑為 `relay` 的收看者顯示「中繼・轉碼 {解析度}」或「中繼・即時轉播 {解析度}」。解析度：第二層取轉碼目標高度；第三層取房間畫質的目標高度（「原片」時取片源高度），格式 `1080P`。中繼的判斷只在房主本機。
+- **收看端提示**：自己對房主的路徑是 `relay`、而且房主已送過 `config`（第二層或第三層）時，在畫面上方顯示：
+  - 第二層：「你的網路無法和房主直接連線，正透過中繼伺服器觀看，畫質改為 {解析度}・{位元率}（轉碼）。」解析度、位元率取 `config` 的 `height`、`videoBitrate`。
+  - 第三層：「…畫質改為 {解析度}・{位元率}（即時轉播）。」解析度取 `<video>.videoHeight`（等同 `getStats()` 的 `frameHeight`，還沒有畫面時省略）；位元率是 `min(房間畫質, 8 Mbps)` 的目標值；房間畫質是「原片」時顯示「上限 8 Mbps」。
+  - 位元率格式 `8 Mbps`（取到小數一位、去掉 `.0`）。路徑變回 `direct` 時提示消失。
+- **限制**：房主開了原片直送但 `pt-ctl` 從沒開成時，收看端不知道房主的設定，不顯示提示（上限照樣生效）。
