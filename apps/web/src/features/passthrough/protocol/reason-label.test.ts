@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { fallbackReasonLabel, sourceIssueLabel } from "./reason-label";
+import {
+  fallbackReasonLabel,
+  sourceIssueDetail,
+  sourceIssueLabel,
+} from "./reason-label";
 
 describe("fallbackReasonLabel", () => {
   it("maps known fallback reasons to Traditional Chinese explanations", () => {
@@ -36,5 +40,14 @@ describe("sourceIssueLabel", () => {
       "單一影格超過 4 MiB 上限",
     );
     expect(sourceIssueLabel("mkv-reorder-depth")).toBe("時間軸驗證沒通過");
+    expect(sourceIssueLabel("no-file")).toBe("尚未選擇影片");
+    expect(sourceIssueLabel("mkv-encrypted")).toBe("片源軌道已加密");
+    expect(sourceIssueLabel("mkv-content-encoding")).toBe(
+      "片源軌道使用不支援的容器壓縮",
+    );
+    expect(sourceIssueLabel("demux: bad box")).toBe("容器解析失敗");
+    expect(sourceIssueDetail("mkv-reorder-depth")).toBe(
+      "時間軸驗證沒通過・mkv-reorder-depth",
+    );
   });
 });

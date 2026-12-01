@@ -2,17 +2,15 @@
  * 房主端拆檔：把片源 Blob 變成原片直送需要的模型（時間軸、片段表、每軌的 init 與樣本讀取）。
  *
  * - MP4／MOV：自己讀 `moov` 樣本表（附錄 B §3 需要 DTS 與 edit list），樣本資料以 `Blob.slice` 讀。
- * - MKV／WebM：用 mediabunny 取區塊時間與資料，DTS 依附錄 B §3 推導；時間以毫秒為 tick。
+ * - MKV／WebM：用 mediabunny 讀檔頭與軌道設定，搭配單次串流 Cluster 掃描器建樣本偏移表，
+ *   以 `Blob.slice` 隨機讀取（零 Cluster 記憶體常駐），DTS 依附錄 B §3 推導。
  * 驗證不過就回原因，該片源停用第一、二層（第三層照常）。
  */
 import {
   ALL_FORMATS,
   BlobSource,
-  EncodedPacketSink,
   Input,
-  type EncodedPacket,
   type InputAudioTrack,
-  type InputVideoTrack,
 } from "mediabunny";
 import {
   aacCodecString,
@@ -28,6 +26,7 @@ import {
   type Timeline,
 } from "../timeline/analyze";
 import type { VideoCodec } from "../timeline/entries";
+import { scanMkvClusters, type MkvTrackScan } from "../timeline/mkv-reader";
 import {
   parseEsds,
   parseMoov,
@@ -265,96 +264,47 @@ async function openMp4(blob: Blob): Promise<SourceModelResult> {
   );
 }
 
-const MKV_CHECKPOINT_STRIDE = 32;
-
-/** MKV：依解碼順序讀取樣本（稀疏 metadataOnly checkpoint＋getNextPacket，避開 B 幀下依 PTS 查錯封包）。 */
-function mkvReader(
-  sink: EncodedPacketSink,
-  checkpoints: ReadonlyMap<number, EncodedPacket>,
-) {
+/** MKV：直接依掃描出的檔案位移表以 `Blob.slice` 隨機讀取，不常駐任何 Cluster 記憶體。 */
+function mkvBlobReader(blob: Blob, track: MkvTrackScan) {
+  const prefix = track.headerPrefix;
+  const prefixLen = prefix?.byteLength ?? 0;
   return async (first: number, count: number) => {
-    if (count <= 0) return [];
-    let packet: EncodedPacket | null;
-    if (first === 0) {
-      packet = await sink.getFirstPacket();
-    } else {
-      const cpIdx =
-        Math.floor(first / MKV_CHECKPOINT_STRIDE) * MKV_CHECKPOINT_STRIDE - 1;
-      let cursor: EncodedPacket | null =
-        cpIdx >= 0
-          ? (checkpoints.get(cpIdx) ?? null)
-          : await sink.getFirstPacket({ metadataOnly: true });
-      let curIdx = cpIdx >= 0 ? cpIdx : 0;
-      while (cursor && curIdx < first - 1) {
-        cursor = await sink.getNextPacket(cursor, { metadataOnly: true });
-        curIdx++;
-      }
-      packet = cursor ? await sink.getNextPacket(cursor) : null;
-    }
     const out: Uint8Array[] = [];
-    for (let i = 0; i < count && packet; i++) {
-      out.push(packet.data);
-      if (i + 1 < count) packet = await sink.getNextPacket(packet);
+    for (let i = first; i < first + count; i++) {
+      const s = track.samples[i]!;
+      const raw = await blobBytes(
+        blob,
+        s.offset,
+        s.offset + s.size - prefixLen,
+      );
+      if (prefix && prefixLen > 0) {
+        const full = new Uint8Array(prefixLen + raw.byteLength);
+        full.set(prefix, 0);
+        full.set(raw, prefixLen);
+        out.push(full);
+      } else {
+        out.push(raw);
+      }
     }
-    if (out.length !== count) throw new Error("讀不到 MKV 樣本");
     return out;
   };
 }
 
-/** 分析入口用：按遞增順序推進游標，非目標格只讀 metadata，避免重複尋軌。 */
-function mkvSequentialReader(sink: EncodedPacketSink) {
-  let cursor: EncodedPacket | null = null;
-  let cursorIndex = -1;
-  return async (index: number) => {
-    if (index === 0) {
-      cursor = await sink.getFirstPacket();
-      cursorIndex = 0;
-      if (!cursor) throw new Error("讀不到 MKV 樣本");
-      return cursor.data;
-    }
-    if (!cursor || index <= cursorIndex) {
-      cursor = await sink.getFirstPacket({ metadataOnly: true });
-      cursorIndex = 0;
-    }
-    while (cursor && cursorIndex < index - 1) {
-      cursor = await sink.getNextPacket(cursor, { metadataOnly: true });
-      cursorIndex++;
-    }
-    cursor = cursor ? await sink.getNextPacket(cursor) : null;
-    cursorIndex = index;
-    if (!cursor) throw new Error("讀不到 MKV 樣本");
-    return cursor.data;
-  };
-}
-
-async function mkvPackets(track: InputVideoTrack | InputAudioTrack) {
-  const sink = new EncodedPacketSink(track);
-  const checkpoints = new Map<number, EncodedPacket>();
-  const samples: {
-    dts: null;
-    cts: number;
-    duration: null;
-    size: number;
-    key: boolean;
-  }[] = [];
-  let index = 0;
-  for await (const p of sink.packets(undefined, undefined, {
-    metadataOnly: true,
-  })) {
-    const ms = p.timestamp * 1000;
-    if (Math.abs(ms - Math.round(ms)) > 1e-3) return null;
-    if (index % MKV_CHECKPOINT_STRIDE === MKV_CHECKPOINT_STRIDE - 1)
-      checkpoints.set(index, p);
-    samples.push({
-      dts: null,
-      cts: Math.round(ms),
-      duration: null,
-      size: p.byteLength,
-      key: p.type === "key",
-    });
-    index++;
+function estimateMkvFrameTicks(track: MkvTrackScan): number {
+  if (track.defaultDuration !== null && track.defaultDuration > 0)
+    return track.defaultDuration;
+  const head = track.samples
+    .slice(0, 64)
+    .map((s) => s.pts)
+    .sort((a, b) => a - b);
+  const diffs: number[] = [];
+  for (let i = 1; i < head.length; i++) {
+    const d = head[i]! - head[i - 1]!;
+    if (d > 0) diffs.push(d);
   }
-  return { sink, checkpoints, samples };
+  if (diffs.length === 0) return Math.max(1, Math.round(track.timescale / 30));
+  diffs.sort((a, b) => a - b);
+  return diffs[Math.floor(diffs.length / 2)]!;
 }
 
 async function mkvAudioEntry(
@@ -412,58 +362,100 @@ async function openMkv(blob: Blob): Promise<SourceModelResult> {
     source: new BlobSource(blob),
     formats: ALL_FORMATS,
   });
-  const vTrack = await input.getPrimaryVideoTrack();
-  if (!vTrack) return { ok: false, reason: "no-video" };
-  const vConfig = await vTrack.getDecoderConfig();
-  const description = vConfig?.description
-    ? new Uint8Array(vConfig.description as ArrayBuffer)
-    : null;
-  if (!description) return { ok: false, reason: "video-config" };
-  const info = videoInfo(vTrack.codec ?? "", description);
-  if (!info) return { ok: false, reason: "video-codec" };
-  const video = await mkvPackets(vTrack);
-  if (!video) return { ok: false, reason: "mkv-timescale" };
-  // 多音軌時選第一條支援的（ADR D5）。
+  let videoTrackId: number;
+  let videoWidth: number;
+  let videoHeight: number;
+  let description: Uint8Array;
+  let info: { codec: VideoCodec; mime: string };
   let audio: {
-    track: InputAudioTrack;
+    trackId: number;
+    sampleRate: number;
     entry: { entry: TrackEntry; mime: string };
   } | null = null;
-  const audioTracks = await input.getAudioTracks();
-  for (const t of audioTracks) {
-    const entry = await mkvAudioEntry(t);
-    if (entry) {
-      audio = { track: t, entry };
-      break;
+  let audioTrackCount: number;
+
+  try {
+    const vTrack = await input.getPrimaryVideoTrack();
+    if (!vTrack) return { ok: false, reason: "no-video" };
+    const vConfig = await vTrack.getDecoderConfig();
+    const desc = vConfig?.description
+      ? new Uint8Array(vConfig.description as ArrayBuffer)
+      : null;
+    if (!desc) return { ok: false, reason: "video-config" };
+    const parsedInfo = videoInfo(vTrack.codec ?? "", desc);
+    if (!parsedInfo) return { ok: false, reason: "video-codec" };
+    videoTrackId = vTrack.id;
+    videoWidth = vTrack.codedWidth;
+    videoHeight = vTrack.codedHeight;
+    description = desc;
+    info = parsedInfo;
+
+    // 多音軌時選第一條支援的（ADR D5）。
+    const audioTracks = await input.getAudioTracks();
+    audioTrackCount = audioTracks.length;
+    for (const t of audioTracks) {
+      const entry = await mkvAudioEntry(t);
+      if (entry) {
+        audio = { trackId: t.id, sampleRate: t.sampleRate, entry };
+        break;
+      }
     }
+  } finally {
+    input.dispose();
   }
-  const audioPackets = audio ? await mkvPackets(audio.track) : null;
-  if (audio && !audioPackets) return { ok: false, reason: "mkv-timescale" };
-  const frameMs = Math.max(
-    1,
-    Math.round(
-      1000 / ((await vTrack.computePacketStats(50)).averagePacketRate || 30),
-    ),
-  );
-  const readVideo = mkvReader(video.sink, video.checkpoints);
+
+  const audioFallbackFrameUs =
+    audio && audio.sampleRate > 0
+      ? Math.round((1024 * 1_000_000) / audio.sampleRate)
+      : 21_333;
+  const scanned = await scanMkvClusters(blob, {
+    videoTrackNumber: videoTrackId,
+    audioTrackNumber: audio ? audio.trackId : null,
+    audioFallbackFrameUs,
+  });
+  if (!scanned.ok) return scanned;
+
+  const vScan = scanned.video;
+  const aScan = scanned.audio;
+  const readVideo = mkvBlobReader(blob, vScan);
+  const frameTicks = estimateMkvFrameTicks(vScan);
+  const audioFrameTicks = aScan
+    ? (aScan.defaultDuration ??
+      Math.max(
+        1,
+        (aScan.samples[1]?.pts ??
+          Math.round((audioFallbackFrameUs * aScan.timescale) / 1_000_000)) -
+          (aScan.samples[0]?.pts ?? 0),
+      ))
+    : 0;
+
   const analyzed = await analyzeMkv(
     {
       codec: info.codec,
       lengthSize: nalLengthSize(info.codec, description),
-      timescale: 1000,
-      samples: video.samples,
-      sampleData: mkvSequentialReader(video.sink),
-      defaultDuration: frameMs,
-      ticksPerMs: 1,
+      timescale: vScan.timescale,
+      samples: vScan.samples.map((s) => ({
+        dts: null,
+        cts: s.pts,
+        duration: null,
+        size: s.size,
+        key: s.key,
+      })),
+      sampleData: async (i) => (await readVideo(i, 1))[0]!,
+      defaultDuration: frameTicks,
+      ticksPerMs: vScan.ticksPerMs,
     },
-    audioPackets
+    aScan && aScan.samples.length > 0
       ? {
-          timescale: 1000,
-          samples: audioPackets.samples,
-          frameTicks: Math.max(
-            1,
-            (audioPackets.samples[1]?.cts ?? 21) -
-              (audioPackets.samples[0]?.cts ?? 0),
-          ),
+          timescale: aScan.timescale,
+          samples: aScan.samples.map((s) => ({
+            dts: null,
+            cts: s.pts,
+            duration: null,
+            size: s.size,
+            key: true,
+          })),
+          frameTicks: audioFrameTicks,
         }
       : null,
   );
@@ -474,27 +466,27 @@ async function openMkv(blob: Blob): Promise<SourceModelResult> {
     analyzed.timeline,
     {
       track: 0,
-      timescale: 1000,
+      timescale: vScan.timescale,
       entry: {
         kind: "video",
         format: info.codec === "avc" ? "avc1" : "hev1",
-        width: vTrack.codedWidth,
-        height: vTrack.codedHeight,
+        width: videoWidth,
+        height: videoHeight,
         config: description,
       },
       mime: info.mime,
       readSlice: readVideo,
     },
-    audio && audioPackets
+    audio && aScan && aScan.samples.length > 0
       ? {
           track: 1,
-          timescale: 1000,
+          timescale: aScan.timescale,
           entry: audio.entry.entry,
           mime: audio.entry.mime,
-          readSlice: mkvReader(audioPackets.sink, audioPackets.checkpoints),
+          readSlice: mkvBlobReader(blob, aScan),
         }
       : null,
-    audioTracks.length > 0 && !audio ? "audio-codec" : null,
+    audioTrackCount > 0 && !audio ? "audio-codec" : null,
   );
 }
 

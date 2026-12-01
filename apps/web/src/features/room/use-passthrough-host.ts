@@ -1,5 +1,8 @@
 import { useEffect, useSyncExternalStore, type RefObject } from "react";
-import { fallbackReasonLabel } from "../passthrough/protocol/reason-label";
+import {
+  fallbackReasonLabel,
+  sourceIssueDetail,
+} from "../passthrough/protocol/reason-label";
 import type { HostSession } from "./host-session";
 import type {
   FallbackNotice,
@@ -54,9 +57,22 @@ export function usePassthroughHost(
           ? name
           : `中繼・${name}${relay ? ` ${relay}` : ""}`;
       const rawReason = tier === "live" ? view.reasons[memberId] : undefined;
-      const reason = rawReason ? fallbackReasonLabel(rawReason) : null;
+      const noSourceDetail =
+        rawReason === "no-source"
+          ? view.sourceIssue
+            ? sourceIssueDetail(view.sourceIssue)
+            : !file
+              ? sourceIssueDetail("no-file")
+              : "片源尚未就緒・no-source"
+          : null;
+      const reason =
+        noSourceDetail ?? (rawReason ? fallbackReasonLabel(rawReason) : null);
       tierLabels[memberId] = reason ? `${base}（${reason}）` : base;
-      if (tier === "live" && reason && !view.sourceIssue) {
+      if (
+        tier === "live" &&
+        reason &&
+        !(rawReason === "no-source" && view.sourceIssue)
+      ) {
         const nickname =
           members.find((m) => m.memberId === memberId)?.nickname ?? "收看者";
         fallbackNotices.push({ memberId, nickname, reason });

@@ -290,18 +290,37 @@ export function parseMoov(moov: Uint8Array): Mp4TrackTable[] {
     const stbl = find(view, trak, "mdia", "minf", "stbl");
     const stsd = stbl && find(view, stbl, "stsd");
     if (!tkhd || !mdhd || !hdlr || !stbl || !stsd) continue;
+    const handler = String.fromCharCode(
+      ...moov.subarray(hdlr.body + 8, hdlr.body + 12),
+    );
+    // 只解析影像與音訊軌：略過字幕（sbtl／text／subt）、章節、timecode（tmcd）與 metadata 軌，
+    // 避免非影音軌的多 sample entry 或特殊 stsd／stts 打斷整支 MP4 的拆檔。
+    if (handler !== "vide" && handler !== "soun") continue;
     const tkVersion = view.getUint8(tkhd.body);
     const mdVersion = view.getUint8(mdhd.body);
+    let entry: Mp4SampleEntryInfo;
+    let samples: Mp4SampleRef[];
+    try {
+      entry = readEntry(view, stsd);
+      samples = readSamples(view, stbl);
+    } catch (error) {
+      // 單條不支援的音軌（如 QuickTime v1/v2 特殊格式）標為不可用，不打斷影片或其他合法音軌，
+      // 同時保留 soun 軌計數讓房主看到「音軌格式不支援」提示。
+      if (handler === "soun") {
+        entry = { format: "unknown" };
+        samples = [];
+      } else {
+        throw error;
+      }
+    }
     tracks.push({
       trackId: view.getUint32(tkhd.body + (tkVersion === 1 ? 20 : 12)),
-      handler: String.fromCharCode(
-        ...moov.subarray(hdlr.body + 8, hdlr.body + 12),
-      ),
+      handler,
       timescale: view.getUint32(mdhd.body + (mdVersion === 1 ? 20 : 12)),
       movieTimescale,
       edits: readEdits(view, trak),
-      entry: readEntry(view, stsd),
-      samples: readSamples(view, stbl),
+      entry,
+      samples,
     });
   }
   return tracks;
