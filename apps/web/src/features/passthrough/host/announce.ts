@@ -62,3 +62,60 @@ export async function packageSeg(
   );
   return { type: "seg", config: source.config, index, tracks };
 }
+
+/**
+ * 逐段封裝與公布佇列：避免一次並行拆 20+ 段鎖死房主主執行緒與 4K 播放，
+ * 段間讓出事件迴圈，讓 `pt-ctl` 與 `<video>` 維持流暢。
+ */
+export class AnnounceQueue {
+  private seen = new Set<number>();
+  private queue: number[] = [];
+  private draining = false;
+
+  constructor(
+    private readonly env: {
+      source(): PeerSource | null | undefined;
+      active(): boolean;
+      deliver(seg: Seg): void;
+      yieldTick(): Promise<void>;
+      onError(index: number, error: unknown): void;
+    },
+  ) {}
+
+  clear() {
+    this.seen.clear();
+    this.queue = [];
+  }
+
+  enqueue(index: number) {
+    if (this.seen.has(index)) return;
+    this.seen.add(index);
+    this.queue.push(index);
+    if (!this.draining) void this.drain();
+  }
+
+  private async drain() {
+    this.draining = true;
+    try {
+      while (this.queue.length > 0) {
+        const source = this.env.source();
+        if (!source || !this.env.active()) {
+          this.queue = [];
+          return;
+        }
+        const index = this.queue.shift()!;
+        try {
+          const seg = await packageSeg(source, index);
+          if (this.env.source() !== source || !this.env.active()) return;
+          this.env.deliver(seg);
+        } catch (error: unknown) {
+          this.env.onError(index, error);
+          if (this.env.source() === source) this.seen.delete(index);
+        }
+        if (this.queue.length > 0) await this.env.yieldTick();
+      }
+    } finally {
+      this.draining = false;
+    }
+  }
+}
