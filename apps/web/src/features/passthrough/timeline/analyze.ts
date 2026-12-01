@@ -7,6 +7,7 @@ import {
   firstEntryInTime,
   isRandomAccessCandidate,
   leadingPictures,
+  MAX_ENTRY_GAP_SECONDS,
   nalUnitTypes,
   type VideoCodec,
 } from "./entries";
@@ -53,19 +54,26 @@ export interface Timeline {
 
 /** 依解碼順序判斷每個 sample 是不是入口候選（容器的同步旗標＋NAL）。 */
 async function candidates(video: VideoInput): Promise<boolean[]> {
-  const out: boolean[] = [];
-  for (const [i, sample] of video.samples.entries()) {
-    // HEVC 的 CRA 不一定被容器標成同步樣本，所以 HEVC 每個都看 NAL；H.264 只看同步樣本。
-    if (video.codec === "avc" && !sample.key) {
-      out.push(false);
-      continue;
-    }
+  const n = video.samples.length;
+  const out = new Array<boolean>(n).fill(false);
+  let keyCount = 0;
+  for (const s of video.samples) if (s.key) keyCount++;
+  // HEVC 的 CRA 在多數 MP4／MKV 都會標成 key；只在長片幾乎沒標 key（≤ 1 個）時才全掃，
+  // 避免對數十萬格長片逐格讀檔。
+  const span =
+    n > 1 ? Math.abs(video.samples[n - 1]!.cts - video.samples[0]!.cts) : 0;
+  const scanAll =
+    video.codec === "hevc" &&
+    keyCount <= 1 &&
+    span > MAX_ENTRY_GAP_SECONDS * video.timescale;
+  for (let i = 0; i < n; i++) {
+    if (!scanAll && !video.samples[i]!.key) continue;
     const types = nalUnitTypes(
       await video.sampleData(i),
       video.lengthSize,
       video.codec,
     );
-    out.push(types !== null && isRandomAccessCandidate(types, video.codec));
+    out[i] = types !== null && isRandomAccessCandidate(types, video.codec);
   }
   return out;
 }

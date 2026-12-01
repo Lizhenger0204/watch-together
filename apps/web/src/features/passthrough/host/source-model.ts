@@ -295,6 +295,32 @@ function mkvReader(
   };
 }
 
+/** 分析入口用：按遞增順序推進游標，非目標格只讀 metadata，避免重複尋軌。 */
+function mkvSequentialReader(sink: EncodedPacketSink) {
+  let cursor: EncodedPacket | null = null;
+  let cursorIndex = -1;
+  return async (index: number) => {
+    if (index === 0) {
+      cursor = await sink.getFirstPacket();
+      cursorIndex = 0;
+      if (!cursor) throw new Error("讀不到 MKV 樣本");
+      return cursor.data;
+    }
+    if (!cursor || index <= cursorIndex) {
+      cursor = await sink.getFirstPacket({ metadataOnly: true });
+      cursorIndex = 0;
+    }
+    while (cursor && cursorIndex < index - 1) {
+      cursor = await sink.getNextPacket(cursor, { metadataOnly: true });
+      cursorIndex++;
+    }
+    cursor = cursor ? await sink.getNextPacket(cursor) : null;
+    cursorIndex = index;
+    if (!cursor) throw new Error("讀不到 MKV 樣本");
+    return cursor.data;
+  };
+}
+
 async function mkvPackets(track: InputVideoTrack | InputAudioTrack) {
   const sink = new EncodedPacketSink(track);
   const checkpoints = new Map<number, EncodedPacket>();
@@ -419,7 +445,7 @@ async function openMkv(blob: Blob): Promise<SourceModelResult> {
       lengthSize: nalLengthSize(info.codec, description),
       timescale: 1000,
       samples: video.samples,
-      sampleData: async (i) => (await readVideo(i, 1))[0]!,
+      sampleData: mkvSequentialReader(video.sink),
       defaultDuration: frameMs,
       ticksPerMs: 1,
     },

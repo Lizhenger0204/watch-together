@@ -458,4 +458,66 @@ describe("analyzeMp4 offset range", () => {
     );
     expect(audio).toEqual({ ok: false, reason: "cts-offset-range" });
   });
+
+  it("skips non-key HEVC frames when container marks keyframes, and falls back to full scan when unmarked", async () => {
+    const { analyzeMkv } = await import("./analyze");
+    // HEVC IDR_N_LP (NAL 20 -> 0x28), non-IRAP TRAIL (NAL 1 -> 0x02), CRA (NAL 21 -> 0x2a)
+    const idr = Uint8Array.of(0, 0, 0, 2, 0x28, 0);
+    const trail = Uint8Array.of(0, 0, 0, 2, 0x02, 0);
+    const cra = Uint8Array.of(0, 0, 0, 2, 0x2a, 0);
+    const markedSamples = Array.from({ length: 10 }, (_, i) => ({
+      dts: null,
+      cts: i * 1000,
+      duration: null,
+      size: 6,
+      key: i === 0 || i === 5,
+    }));
+    const readMarked: number[] = [];
+    const r1 = await analyzeMkv(
+      {
+        codec: "hevc",
+        lengthSize: 4,
+        timescale: 1000,
+        samples: markedSamples,
+        sampleData: async (i) => {
+          readMarked.push(i);
+          return i === 0 ? idr : i === 5 ? cra : trail;
+        },
+        defaultDuration: 1000,
+        ticksPerMs: 1,
+      },
+      null,
+    );
+    expect(r1.ok).toBe(true);
+    expect(readMarked).toEqual([0, 5]);
+    if (r1.ok) expect(r1.timeline.video.entries).toEqual([0, 5]);
+
+    // 長片只有第 0 格標 key（模擬未將 CRA 寫入 stss 的容器）：退回全掃找出 CRA。
+    const unmarkedSamples = Array.from({ length: 15 }, (_, i) => ({
+      dts: null,
+      cts: i * 1000,
+      duration: null,
+      size: 6,
+      key: i === 0,
+    }));
+    const readUnmarked: number[] = [];
+    const r2 = await analyzeMkv(
+      {
+        codec: "hevc",
+        lengthSize: 4,
+        timescale: 1000,
+        samples: unmarkedSamples,
+        sampleData: async (i) => {
+          readUnmarked.push(i);
+          return i === 0 ? idr : i === 8 ? cra : trail;
+        },
+        defaultDuration: 1000,
+        ticksPerMs: 1,
+      },
+      null,
+    );
+    expect(r2.ok).toBe(true);
+    expect(readUnmarked.length).toBe(15);
+    if (r2.ok) expect(r2.timeline.video.entries).toEqual([0, 8]);
+  });
 });
