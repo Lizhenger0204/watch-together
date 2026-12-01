@@ -42,6 +42,8 @@ export interface PlanInput {
   urgent: { from: number; to: number } | null;
   /** 這個來源目前在途的請求數。 */
   inFlight: number;
+  /** 散布時來源總計可用的請求槽位，依來源逐一檢查。 */
+  maxInFlight?: number;
 }
 
 export interface PlannedRequest {
@@ -54,7 +56,7 @@ export interface PlannedRequest {
 
 export function planRequests(input: PlanInput): PlannedRequest[] {
   const out: PlannedRequest[] = [];
-  let slots = MAX_REQUESTS_PER_SOURCE - input.inFlight;
+  let slots = (input.maxInFlight ?? MAX_REQUESTS_PER_SOURCE) - input.inFlight;
   if (slots <= 0) return out;
   const used = input.reservedBytes + input.receivedUnappendedBytes;
   let leadUsed = input.aheadBytes + used;

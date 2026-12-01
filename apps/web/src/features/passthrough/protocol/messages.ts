@@ -3,6 +3,12 @@
  * 伺服器看不到，所以放在這裡而不是 packages/shared。單則 ≤ 16 KiB。
  */
 import { z } from "zod";
+import {
+  grantProgressSchema,
+  hostSwarmMessages,
+  sourceAssignmentSchema,
+  viewerSwarmMessages,
+} from "./swarm-messages";
 
 const uint = z.number().int().nonnegative();
 const time = z.number().finite();
@@ -63,6 +69,7 @@ export const statusSchema = z.object({
   readyWaitId: uint.nullable(),
   /** 本 epoch 每一軌下一個待附加的時段（附錄 B §4、D §4）。 */
   nextIndex: z.object({ video: uint, audio: uint.optional() }).optional(),
+  grants: grantProgressSchema.optional(),
 });
 export const reqSchema = z.object({
   type: z.literal("req"),
@@ -101,6 +108,7 @@ export const viewerMessageSchema = z.discriminatedUnion("type", [
   cancelSchema,
   quotaSchema,
   streamingSchema,
+  ...viewerSwarmMessages,
 ]);
 export type ViewerMessage = z.infer<typeof viewerMessageSchema>;
 
@@ -161,6 +169,7 @@ export const segSchema = z.object({
   tracks: z
     .array(z.object({ track, size: uint, pieces: z.array(sha256).max(16) }))
     .max(2),
+  sources: z.array(sourceAssignmentSchema).max(32).optional(),
 });
 export const positionSchema = z.object({
   type: z.literal("position"),
@@ -204,6 +213,7 @@ export const hostMessageSchema = z.discriminatedUnion("type", [
   nackSchema,
   repositionSchema,
   dataSwitchSchema,
+  ...hostSwarmMessages,
 ]);
 export type HostMessage = z.infer<typeof hostMessageSchema>;
 export type ConfigMessage = z.infer<typeof configSchema>;
@@ -211,7 +221,7 @@ export type StatusMessage = z.infer<typeof statusSchema>;
 export type StateMessage = z.infer<typeof stateSchema>;
 
 /** 可替換的訊息：控制頻道背壓時只保留最新一份（附錄 B §4）。 */
-export const REPLACEABLE = new Set(["status", "state", "ping"]);
+export const REPLACEABLE = new Set(["status", "state", "ping", "have"]);
 
 export function parseMessage<T>(schema: z.ZodType<T>, data: unknown): T | null {
   if (typeof data !== "string" || data.length > 16 * 1024) return null;

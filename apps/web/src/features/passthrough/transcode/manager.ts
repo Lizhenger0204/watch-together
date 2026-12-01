@@ -176,6 +176,7 @@ export class TranscodeManager {
             store,
             tier: "transcode",
             videoMime: store.mime,
+            videoBitrate: encodeTarget.bitrate,
           };
         else this.fail();
         done();

@@ -9,7 +9,9 @@ import {
   SignalDisconnectedError,
   SignalTimeoutError,
   type ConnectionState,
+  type SignalAck,
 } from "../../lib/signal";
+import type { SwarmHostRequest } from "../passthrough/swarm/host-pairs";
 import { TransportError, type CreateHostTransport } from "../transport";
 import type { SessionTimers } from "./viewer-session";
 
@@ -70,6 +72,8 @@ export interface HostSessionClient {
   send(message: ClientMessageOf<"signal">): boolean;
   /** 等同一 reqId 的 ack；失敗以 ApiError（斷線為 SignalDisconnectedError、逾時為 SignalTimeoutError）reject。 */
   request(message: HostRequest): Promise<void>;
+  /** 回傳 ack 內容的請求（`swarm:pair` 要 `pairId`，附錄 G）；沒有時不開散布。 */
+  requestWithAck?(message: SwarmHostRequest): Promise<SignalAck>;
   /** 關閉目前連線並建立新連線重新驗證，以取得最新 room:snapshot。 */
   resync(): void;
 }

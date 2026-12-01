@@ -1,4 +1,8 @@
-import type { StateMessage, ViewerMessage } from "../protocol/messages";
+import type {
+  HostMessage,
+  StateMessage,
+  ViewerMessage,
+} from "../protocol/messages";
 import type { HostPeerSession } from "./peer-session";
 import type { PeerStore } from "./segment-store";
 import type { SenderClock } from "./sender";
@@ -13,6 +17,7 @@ export interface PeerSource {
   /** 第二層（只轉碼畫面）時為 `transcode`，影像 MIME 改用轉碼輸出的（ADR 0007 D6）。 */
   tier?: "passthrough" | "transcode";
   videoMime?: string;
+  videoBitrate?: number;
 }
 
 export interface PeerEnv {
@@ -53,4 +58,11 @@ export interface PeerEnv {
   ): void;
   /** 這位收看者開了新 epoch（收到 ready 或送出 reposition，附錄 F §2）。 */
   onNewEpoch?(session: HostPeerSession, epoch: number): void;
+  onSwarm?(session: HostPeerSession, message: ViewerMessage): void;
+  onSegment?(
+    session: HostPeerSession,
+    message: Extract<HostMessage, { type: "seg" }>,
+  ): void;
+  onAudit?(session: HostPeerSession, data: unknown, chunk: number): void;
+  paceSwarm?(bytes: number): Promise<void>;
 }

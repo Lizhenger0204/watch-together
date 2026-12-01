@@ -76,6 +76,7 @@ const MAX_BACKOFF_MS = 15_000;
 /** 送出時不需要帶 reqId，由 request() 自動加上。 */
 type Outgoing = Exclude<ClientMessage, { type: "auth" }>;
 type Requestable = Extract<Outgoing, { reqId?: string }>;
+export type SignalAck = Extract<ServerMessage, { type: "ack"; ok: true }>;
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown
   ? Omit<T, K>
   : never;
@@ -117,7 +118,11 @@ export class SignalClient {
   private session = 0;
   private readonly pending = new Map<
     string,
-    { resolve: () => void; reject: (error: Error) => void; timer: unknown }
+    {
+      resolve: (ack: SignalAck) => void;
+      reject: (error: Error) => void;
+      timer: unknown;
+    }
   >();
   private readonly messageHandlers = new Set<(m: ServerMessage) => void>();
   private readonly stateHandlers = new Set<(s: ConnectionState) => void>();
@@ -209,6 +214,12 @@ export class SignalClient {
 
   /** 需要 ack 的請求。失敗時以 ApiError（斷線為 SignalDisconnectedError、逾時為 SignalTimeoutError）拒絕。 */
   request(message: DistributiveOmit<Requestable, "reqId">): Promise<void> {
+    return this.requestWithAck(message).then(() => {});
+  }
+
+  requestWithAck(
+    message: DistributiveOmit<Requestable, "reqId">,
+  ): Promise<SignalAck> {
     const reqId = String(this.nextReqId++);
     return new Promise((resolve, reject) => {
       if (!this.send({ ...message, reqId } as Outgoing)) {
@@ -283,7 +294,7 @@ export class SignalClient {
       if (entry) {
         this.pending.delete(message.reqId);
         this.timers.clearTimeout(entry.timer);
-        if (message.ok) entry.resolve();
+        if (message.ok) entry.resolve(message);
         else entry.reject(new ApiError(message.code));
       }
     }

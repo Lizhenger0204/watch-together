@@ -19,6 +19,10 @@ export function usePassthroughHost(
 ): { switchProps: PassthroughSwitchProps; tierLabels: Record<string, string> } {
   const engine = host.passthrough;
   const view = useSyncExternalStore(engine.subscribe, engine.getView);
+  const swarmOn = useSyncExternalStore(
+    engine.swarm.subscribe,
+    engine.swarm.getOptedIn,
+  );
   const { videoRef, videoKey, file } = source;
   useEffect(() => {
     engine.attachVideo(videoRef.current);
@@ -53,6 +57,8 @@ export function usePassthroughHost(
       : null,
     onSkipWait: () => engine.skipWait(),
     onKeepPaused: () => engine.keepPaused(),
+    swarmOn,
+    onSwarmChange: (on) => host.setSwarm(on),
   };
   return { switchProps, tierLabels };
 }

@@ -1,18 +1,11 @@
 /**
  * 收看端對一條連線的原片直送協定（附錄 B §4、F §2；docs/specs/passthrough.md §5）。
- *
- * `hello` → 回 `probeResult` → 收到 `config { tier: 'passthrough' }` 與完整 `segtable` 後建 MSE →
- * 開 epoch（先送 `ready`）→ `position` → 依規劃要片段 → 驗證、依序附加 → 同步播放。
  * `config { tier: 'live' }`、`pt-ctl` 關閉、或 5 秒沒有 `state`／`pong` 時改回 `srcObject`（第三層）。
  */
 import { ptLog } from "../protocol/debug";
 import type { RtcDataChannel, ViewerPeerLink } from "../../transport";
 import { ClockSync } from "../sync/clock";
-import {
-  LEAD_BYTES_DEFAULT,
-  LEAD_BYTES_MIN,
-  leadSeconds,
-} from "../protocol/constants";
+import { LEAD_BYTES_DEFAULT, LEAD_BYTES_MIN } from "../protocol/constants";
 import { PieceAssembler } from "../protocol/frame";
 import {
   hostMessageSchema,
@@ -25,7 +18,9 @@ import {
 } from "../protocol/messages";
 import type { TrackId } from "../request/plan";
 import type { SegRow } from "../segment/segtable";
-import { createLinkReceiver } from "./link-receiver";
+import type { ViewerSwarm } from "../swarm/viewer";
+import { bindSwarm, createLinkReceiver } from "./link-receiver";
+import { stepReceiver } from "./receiver-step";
 import { isTypeSupported, MseSink } from "./mse-sink";
 import type { EpochReceiver, SegInfo } from "./receiver";
 import { buildStatus, helloMessage } from "./status";
@@ -88,6 +83,7 @@ export class ViewerLinkSession {
   /** 已結束的 epoch 收到的位元組（換 epoch 時累加）。 */
   private totalReceived = 0;
   private closed = false;
+  private detachSwarm?: () => void;
 
   constructor(
     private readonly link: ViewerPeerLink,
@@ -97,8 +93,20 @@ export class ViewerLinkSession {
       selfId(): string | null;
       onTier(tier: ViewerTier): void;
       onBlocked(): void;
+      swarm?: ViewerSwarm;
     },
   ) {
+    this.detachSwarm = bindSwarm(env.swarm, {
+      send: (m) => this.send(m),
+      receiver: () => this.receiver,
+      offset: () => this.clockSync.estimate(clock())?.offset ?? 0,
+      rows: () => this.rows,
+      segments: () => this.segs,
+      maxMessageSize: link.sctpMaxMessageSize,
+      chunk: () => this.config?.chunk ?? 0,
+      channels: () => this.assemblers.keys(),
+      piece: (header, data) => this.deliver(header, data),
+    });
     link.onDataChannel((channel) => this.onChannel(channel));
     link.closed.addEventListener("abort", () => this.destroy(), { once: true });
   }
@@ -148,6 +156,7 @@ export class ViewerLinkSession {
     if (this.closed) return;
     const m = parseMessage(hostMessageSchema, raw);
     if (!m) return this.goLive("protocol");
+    this.env.swarm?.onHost(m);
     this.handle(m);
   }
 
@@ -212,6 +221,7 @@ export class ViewerLinkSession {
     if (!m.video) return this.goLive("config");
     this.teardownMedia();
     this.config = m;
+    this.env.swarm?.configure(m.config, m.bitrate ?? 0);
     this.state = null;
     this.rows = [];
     this.rowsComplete = false;
@@ -232,7 +242,7 @@ export class ViewerLinkSession {
     this.streamingOff = false;
     this.sink.onStreaming = (on) => this.onStreaming(on);
     this.setTier("passthrough");
-    // 5 秒靜默檢查與對時從收到 config 就開始（首幅畫面前斷線也要回到第三層，附錄 F §2）。
+    // 靜默檢查與對時從收到 config 就開始（附錄 F §2）。
     this.startTimers();
     this.attachVideo();
   }
@@ -348,6 +358,7 @@ export class ViewerLinkSession {
         this.initTracks.add(track);
         this.initAppended = sink.tracks.every((t) => this.initTracks.has(t));
       },
+      swarm: this.env.swarm,
     });
     this.loop();
   }
@@ -374,7 +385,7 @@ export class ViewerLinkSession {
     return this.tier === "passthrough" ? this.wait.notice() : null;
   }
 
-  /** ManagedMediaSource（附錄 F §2）：endstreaming 時停送新請求；startstreaming 時 E 不在緩衝內就開新 epoch。 */
+  /** ManagedMediaSource（附錄 F §2）：startstreaming 時 E 不在緩衝內就開新 epoch。 */
   private onStreaming(on: boolean) {
     if (!this.config) return;
     this.send({ type: "streaming", config: this.config.config, on });
@@ -394,20 +405,24 @@ export class ViewerLinkSession {
     const result = assembler.push(raw);
     if (result.type === "violation")
       return this.goLive(`protocol-${result.reason}`);
-    if (result.type !== "piece" || !this.receiver) return;
+    if (result.type === "piece")
+      this.deliver(result.header, result.data as Uint8Array<ArrayBuffer>);
+  }
+
+  /** 收齊一塊（房主或鄰居）：本機 MSE 附加失敗就降層，不怪來源。 */
+  private deliver(...[header, data]: Parameters<EpochReceiver["piece"]>) {
     const receiver = this.receiver;
-    void receiver
-      .piece(result.header, result.data as Uint8Array<ArrayBuffer>)
-      .then(
-        () => {
-          if (this.receiver !== receiver) return;
-          if (receiver.failed) this.goLive(receiver.failed);
-          this.loop();
-        },
-        () => {
-          if (this.receiver === receiver) this.fail("append");
-        },
-      );
+    if (!receiver) return;
+    void receiver.piece(header, data).then(
+      () => {
+        if (this.receiver !== receiver) return;
+        if (receiver.failed) this.goLive(receiver.failed);
+        this.loop();
+      },
+      () => {
+        if (this.receiver === receiver) this.fail("append");
+      },
+    );
   }
 
   private loop() {
@@ -461,33 +476,18 @@ export class ViewerLinkSession {
       void this.newEpoch();
       return;
     }
-    if (receiver && !this.streamingOff) {
-      if (receiver.reachedEnd) void sink.endOfStream();
-      receiver.checkTimeouts();
-      const E = result.expected ?? entryTime;
-      const started = result.aligned;
-      const L = started
-        ? Math.min(E, result.display + 3)
-        : Math.max(entryTime, E);
-      const bitrate = config.bitrate ?? 8_000_000;
-      // 狀態機等待的範圍（waitData／跳轉落點）；定位中（尚未對齊）是 [entry, until)。
-      const urgent =
-        this.wait.urgent(end, receiver.nextUnappendedTime) ??
-        (started
-          ? (result.waitRange ?? { from: E, to: E + 0.5 })
-          : { from: entryTime, to: Math.max(receiver.until, entryTime + 0.5) });
-      receiver.plan({
-        aheadBytes: Math.round(sink.aheadSeconds(E) * (bitrate / 8)),
-        lead: {
-          from: L,
-          seconds: leadSeconds(this.leadBytes, bitrate),
-          bytes: this.leadBytes,
-        },
-        urgent,
+    if (receiver && !this.streamingOff)
+      stepReceiver({
+        receiver,
+        sink,
+        result,
+        entryTime,
+        end,
+        bitrate: config.bitrate ?? 8_000_000,
+        leadBytes: this.leadBytes,
+        wait: this.wait,
+        currentTime: this.env.video()?.currentTime ?? 0,
       });
-      if (started)
-        void sink.trim(Math.min(this.env.video()?.currentTime ?? 0, E) - 10);
-    }
     this.wait.evaluate({
       config: config.config,
       receiver,
@@ -513,6 +513,14 @@ export class ViewerLinkSession {
   private sendStatus(result: SyncResult) {
     this.lastDriftMs = result.driftMs;
     if (!this.config || !this.receiver || !this.sink) return;
+    const E = result.expected;
+    if (E !== null)
+      this.env.swarm?.sample(
+        E,
+        this.sink.aheadSeconds(E),
+        this.receiver.inFlight > 0,
+        this.totalReceived + this.receiver.receivedBytes,
+      );
     this.send(
       buildStatus({
         config: this.config.config,
@@ -522,6 +530,7 @@ export class ViewerLinkSession {
         armed: this.env.armed(),
         seekId: this.state?.seekId ?? 0,
         readyWaitId: this.wait.readyWaitId,
+        grants: this.env.swarm?.progress(),
       }),
     );
   }
@@ -537,7 +546,7 @@ export class ViewerLinkSession {
     this.failTimer = setTimeout(() => this.goLive(reason), FAIL_WAIT_MS);
   }
 
-  /** 換 config（例如第一層 → 第二層）時也通知，讓播放器更新「原片直送／轉碼」標籤。 */
+  /** 換 config 時也通知，讓播放器更新「原片直送／轉碼」標籤。 */
   private setTier(tier: ViewerTier) {
     if (this.tier === tier && tier !== "passthrough") return;
     this.tier = tier;
@@ -549,6 +558,7 @@ export class ViewerLinkSession {
     ptLog("viewer live", reason);
     if (this.tier === "live") return;
     this.teardownMedia();
+    this.env.swarm?.onHost({ type: "swarmMode", on: false });
     this.setTier("live");
   }
 
@@ -586,5 +596,6 @@ export class ViewerLinkSession {
     if (this.closed) return;
     this.closed = true;
     this.teardownMedia();
+    this.detachSwarm?.();
   }
 }

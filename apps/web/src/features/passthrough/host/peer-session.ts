@@ -26,8 +26,10 @@ import {
 import { entryAfter, entryAtOrBefore } from "../segment/segtable";
 import { estimateEntry } from "../sync/entry-select";
 import { ROOM_WAIT } from "../sync/room-wait";
+import { RELAY_VIDEO_BPS } from "../budget/allocate";
 import { DataSender } from "./sender";
 import { announceAround, announceRange, packageSeg } from "./announce";
+import { configMessages } from "./config-message";
 import type { PeerEnv, PeerSource } from "./peer-session-types";
 export type { PeerEnv, PeerSource } from "./peer-session-types";
 
@@ -47,8 +49,6 @@ const DEMOTABLE = new Set(["mse", "append", "quota"]);
 
 type Phase =
   "hello" | "probe" | "path" | "ready" | "serving" | "live" | "closed";
-
-const SEG_PAGE = 300;
 
 export class HostPeerSession {
   private phase: Phase = "hello";
@@ -98,6 +98,21 @@ export class HostPeerSession {
     return this.source;
   }
 
+  get currentEpoch() {
+    return this.epoch;
+  }
+
+  get canSwarm() {
+    return (
+      (this.phase === "ready" || this.phase === "serving") &&
+      this.link.path() === "direct"
+    );
+  }
+
+  sendSwarm(message: HostMessage) {
+    this.send(message);
+  }
+
   /** 換片或開始原片直送：新的 config 從 `probe` 重新開始。null = 不送原片。 */
   setSource(source: PeerSource | null) {
     this.source = source;
@@ -140,7 +155,7 @@ export class HostPeerSession {
     this.sender?.stop();
   }
 
-  // ── 控制頻道 ───────────────────────────────────────────
+  // ── 控制頻道
 
   private send(message: HostMessage) {
     const control = this.link.control;
@@ -273,6 +288,7 @@ export class HostPeerSession {
         this.heard();
         return;
       default:
+        this.env.onSwarm?.(this, m);
         return;
     }
   }
@@ -289,12 +305,12 @@ export class HostPeerSession {
     this.arm(HOST_TIMEOUTS.probe, "probe");
   }
 
-  // ── 原片閘門（附錄 H）──────────────────────────────────
+  // ── 原片閘門（附錄 H）
 
   private checkPath() {
     const path = this.link.path();
-    if (path === "relay") return this.fallback("relay");
-    if (path === "direct") {
+    if (path === "relay" && !this.transcodeOverRelay()) return this.useRelay();
+    if (this.gateOpen()) {
       this.capable = true;
       if (this.rate(true) === null) return;
       return void this.sendConfig();
@@ -303,66 +319,50 @@ export class HostPeerSession {
   }
 
   private onPath() {
+    this.env.onChange?.();
     if (this.phase === "path") return this.checkPath();
     if (this.phase !== "ready" && this.phase !== "serving") return;
     const path = this.link.path();
-    this.sender?.setGate(path === "direct");
-    if (path === "relay") this.fallback("relay");
+    this.sender?.setGate(this.gateOpen());
+    if (path === "relay" && !this.transcodeOverRelay()) this.useRelay();
+  }
+
+  private transcodeOverRelay() {
+    return (
+      this.source?.tier === "transcode" &&
+      (this.source.videoBitrate ?? Infinity) <= RELAY_VIDEO_BPS
+    );
+  }
+
+  private gateOpen() {
+    const path = this.link.path();
+    return path === "direct" || (path === "relay" && this.transcodeOverRelay());
+  }
+
+  private useRelay() {
+    const next = this.source && this.env.nextSource?.(this, this.source);
+    if (next === "wait") return this.arm(HOST_TIMEOUTS.transcode, "transcode");
+    if (
+      next?.tier === "transcode" &&
+      (next.videoBitrate ?? Infinity) <= RELAY_VIDEO_BPS
+    )
+      this.setSource(next);
+    else this.fallback("relay");
   }
 
   private async sendConfig() {
     const source = this.source!;
-    const { model, store } = source;
+    const { store } = source;
     const init = await Promise.all(store.tracks().map((t) => store.init(t)));
     if (this.source !== source || this.phase !== "path") return;
-    const tracks = store.tracks();
-    const conf = (t: 0 | 1, mime: string) => {
-      const packaged = init[tracks.indexOf(t)]!;
-      return {
-        mime,
-        init: { size: packaged.bytes.byteLength, pieces: packaged.pieces },
-      };
-    };
-    const { interval } = model.timeline;
-    this.send({
-      type: "config",
-      config: source.config,
-      tier: source.tier ?? "passthrough",
-      chunk: this.chunk,
-      video: conf(0, source.videoMime ?? model.video.mime),
-      ...(model.audio ? { audio: conf(1, model.audio.mime) } : {}),
-      offset: model.timeline.offset,
-      start: interval.start,
-      end: interval.end,
-      ...(interval.audioStart !== undefined
-        ? { audioStart: interval.audioStart, audioEnd: interval.audioEnd }
-        : {}),
-      bitrate: source.bitrate,
-      frame: model.video.frameSeconds,
-      lastFrame: model.video.lastFrameSeconds,
-      segments: model.plan.rows.length,
-    });
-    const rows = model.plan.rows;
-    for (
-      let first = 0, page = 0;
-      first < rows.length;
-      first += SEG_PAGE, page++
-    ) {
-      const segs = rows.slice(first, first + SEG_PAGE);
-      this.send({
-        type: "segtable",
-        config: source.config,
-        page,
-        first,
-        segs,
-        last: first + SEG_PAGE >= rows.length,
-      });
-    }
+    for (const message of configMessages(source, this.chunk, init))
+      this.send(message);
     this.phase = "ready";
     this.arm(HOST_TIMEOUTS.ready, "ready");
+    this.env.onChange?.();
   }
 
-  // ── 定位與送出 ─────────────────────────────────────────
+  // ── 定位與送出
 
   /** 預算分配的輸入：能解原片且路徑直連（第一層候選）、還在追趕（尚未對齊）。 */
   capable = false;
@@ -444,11 +444,18 @@ export class HostPeerSession {
     if (!this.data || this.data.readyState === "closed") {
       this.data = this.link.openData();
       this.sender?.stop();
-      this.sender = new DataSender(this.data, this.chunk, this.env.clock);
+      this.sender = new DataSender(
+        this.data,
+        this.chunk,
+        this.env.clock,
+        this.env.paceSwarm,
+      );
+      this.data.onmessage = ({ data }) =>
+        this.env.onAudit?.(this, data, this.chunk);
     }
     this.sender!.cancelWhere(() => true);
     this.sender!.rateBps = r;
-    this.sender!.setGate(this.link.path() === "direct");
+    this.sender!.setGate(this.gateOpen());
     this.position = {
       type: "position",
       config,
@@ -490,7 +497,9 @@ export class HostPeerSession {
     const source = this.source!;
     void packageSeg(source, index).then(
       (seg) => {
-        if (this.source === source) this.send(seg);
+        if (this.source !== source) return;
+        if (this.env.onSegment) this.env.onSegment(this, seg);
+        else this.send(seg);
       },
       () => {
         if (this.source === source) this.announced.delete(index);
@@ -505,8 +514,7 @@ export class HostPeerSession {
     if (!source || !this.sender || m.config !== source.config)
       return this.send({ type: "nack", reqId: m.reqId });
     if (m.epoch !== this.epoch) return;
-    if (this.link.path() !== "direct")
-      return this.send({ type: "nack", reqId: m.reqId });
+    if (!this.gateOpen()) return this.send({ type: "nack", reqId: m.reqId });
     const { store, model } = source;
     const tracks = store.tracks();
     if (!tracks.includes(m.track)) return this.fallback("protocol");

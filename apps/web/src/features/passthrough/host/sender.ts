@@ -17,7 +17,7 @@ import {
 import { FrameKind, framePiece, type Track } from "../protocol/frame";
 import type { PackagedSegment } from "./segment-store";
 
-export interface SendRequest {
+type RequestRange = {
   reqId: number;
   config: number;
   track: Track;
@@ -26,8 +26,19 @@ export interface SendRequest {
   pieces: [number, number];
   /** 片段開始時間（秒），INIT 為 -Infinity。 */
   start: number;
-  load: () => Promise<PackagedSegment>;
-}
+  expires?: () => boolean;
+  sent?: (bytes: number) => void;
+};
+
+export type SendRequest = RequestRange &
+  (
+    | { load: () => Promise<PackagedSegment>; ready?: never; loadPiece?: never }
+    | {
+        load?: never;
+        ready: (piece: number) => boolean;
+        loadPiece: (piece: number) => Uint8Array | undefined;
+      }
+  );
 
 export interface SenderClock {
   now(): number;
@@ -51,6 +62,7 @@ export class DataSender {
     private channel: RtcDataChannel,
     private chunk: number,
     private readonly clock: SenderClock,
+    private readonly paceShared?: (bytes: number) => Promise<void>,
   ) {
     channel.bufferedAmountLowThreshold = LOW_WATER;
   }
@@ -59,6 +71,10 @@ export class DataSender {
   setChannel(channel: RtcDataChannel) {
     this.channel = channel;
     channel.bufferedAmountLowThreshold = LOW_WATER;
+  }
+
+  setChunk(chunk: number) {
+    this.chunk = chunk;
   }
 
   setGate(open: boolean) {
@@ -102,8 +118,19 @@ export class DataSender {
 
   private pick(): SendRequest | undefined {
     let best: SendRequest | undefined;
-    for (const r of this.queue) if (!best || r.start < best.start) best = r;
+    for (const r of this.queue) {
+      if (r.expires?.()) {
+        this.cancel(r.reqId);
+        continue;
+      }
+      if (r.ready && !r.ready(this.nextPiece.get(r.reqId)!)) continue;
+      if (!best || r.start < best.start) best = r;
+    }
     return best;
+  }
+
+  wake() {
+    this.pump();
   }
 
   private pump() {
@@ -111,7 +138,7 @@ export class DataSender {
     this.running = true;
     void this.run().finally(() => {
       this.running = false;
-      if (this.queue.length > 0 && !this.stopped && this.gateOpen) this.pump();
+      if (!this.stopped && this.gateOpen && this.pick()) this.pump();
     });
   }
 
@@ -143,29 +170,34 @@ export class DataSender {
       if (this.stopped || !this.gateOpen) return;
       const request = this.pick();
       if (!request) return;
-      let segment: PackagedSegment;
+      const piece = this.nextPiece.get(request.reqId)!;
+      let bytes: Uint8Array | undefined;
       try {
-        segment = await request.load();
+        if (request.loadPiece) {
+          bytes = request.loadPiece(piece);
+        } else {
+          const segment = await request.load();
+          if (piece < pieceCount(segment.bytes.byteLength))
+            bytes = segment.bytes.subarray(
+              piece * PIECE_BYTES,
+              Math.min(segment.bytes.byteLength, (piece + 1) * PIECE_BYTES),
+            );
+        }
       } catch {
         this.cancel(request.reqId);
         continue;
       }
       if (!this.queue.includes(request) || !this.gateOpen) continue;
-      const piece = this.nextPiece.get(request.reqId)!;
-      const total = pieceCount(segment.bytes.byteLength);
-      if (piece >= Math.min(request.pieces[1], total)) {
+      if (!bytes) {
         this.cancel(request.reqId);
         continue;
       }
-      const bytes = segment.bytes.subarray(
-        piece * PIECE_BYTES,
-        Math.min(segment.bytes.byteLength, (piece + 1) * PIECE_BYTES),
-      );
       await this.pace(bytes.byteLength);
+      if (this.paceShared) await this.paceShared(bytes.byteLength);
       await this.waitDrain();
       if (this.stopped || !this.gateOpen || this.channel.readyState !== "open")
         return;
-      if (!this.queue.includes(request)) continue;
+      if (!this.queue.includes(request) || request.expires?.()) continue;
       const header = {
         kind: request.index === null ? FrameKind.init : FrameKind.segment,
         track: request.track,
@@ -177,9 +209,9 @@ export class DataSender {
       for (const frame of framePiece(header, bytes, this.chunk))
         this.channel.send(frame);
       this.sentBytes += bytes.byteLength;
+      request.sent?.(bytes.byteLength);
       this.nextPiece.set(request.reqId, piece + 1);
-      if (piece + 1 >= Math.min(request.pieces[1], total))
-        this.cancel(request.reqId);
+      if (piece + 1 >= request.pieces[1]) this.cancel(request.reqId);
     }
   }
 }

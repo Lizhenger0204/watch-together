@@ -1,4 +1,8 @@
 import { PassthroughViewer } from "../passthrough/viewer/engine";
+import { ViewerSwarm } from "../passthrough/swarm/viewer";
+import type { SwarmClientMessage } from "../passthrough/swarm/viewer-peers";
+import { fetchIceServers } from "../transport/common/ice";
+import { relayUploadPreference } from "../../lib/storage";
 import {
   MEMBER_STATUS_INTERVAL_MS,
   type ClientMessageOf,
@@ -34,7 +38,10 @@ export interface ViewerSessionClient {
   onState(handler: (state: ConnectionState) => void): () => void;
   onMessage(handler: (message: ServerMessage) => void): () => void;
   send(
-    message: ClientMessageOf<"signal"> | ClientMessageOf<"member:status">,
+    message:
+      | ClientMessageOf<"signal">
+      | ClientMessageOf<"member:status">
+      | SwarmClientMessage,
   ): boolean;
 }
 
@@ -107,11 +114,20 @@ export class ViewerSession {
   private readonly createTransport: CreateViewerTransport;
   /** 原片直送（ADR 0007）：P2P 連線一律接上；房主沒開時不會送 probe，維持第三層。 */
   readonly passthrough = new PassthroughViewer();
+  readonly swarm: ViewerSwarm;
   private readonly timers: SessionTimers;
 
   constructor(private readonly options: ViewerSessionOptions) {
     this.createTransport = options.createTransport ?? createViewerTransport;
     this.timers = options.timers ?? browserTimers;
+    this.swarm = new ViewerSwarm({
+      send: (message) => options.client.send(message),
+      iceServers: (signal) =>
+        fetchIceServers(options.roomId, options.token, { signal }),
+      savedUploadMbps: relayUploadPreference.get(),
+      saveUpload: relayUploadPreference.set,
+    });
+    this.passthrough.swarm = this.swarm;
   }
 
   /** 在 SignalClient.start() 之前呼叫，才不會漏掉驗證後馬上到的信令。 */
@@ -178,6 +194,7 @@ export class ViewerSession {
   }
 
   private resetSocket() {
+    this.swarm.reset();
     this.member = false;
     this.live = false;
     this.awaitingSnapshot = true;
@@ -190,6 +207,7 @@ export class ViewerSession {
 
   private handle(message: ServerMessage) {
     if (this.destroyed) return;
+    this.swarm.handleSignal(message);
     switch (message.type) {
       case "room:snapshot": {
         // 只有本條 socket 在首份 snapshot 前收到的信令能交給新傳輸。
@@ -202,6 +220,7 @@ export class ViewerSession {
         this.live = message.stream.live;
         this.lastReported = null;
         if (!this.member) return;
+        this.swarm.auth(message.you.memberId);
         this.startStatusTimer();
         if (this.live) {
           if (this.mode === "p2p") this.buffer = pending;
