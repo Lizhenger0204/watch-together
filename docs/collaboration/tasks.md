@@ -63,7 +63,8 @@
 | T-143 | 能力回報、房間預算選層、降到第三層、UI 標籤、`member:status` 新欄位、落後 > 5 秒全房等待。已合併（`3517a83`）；開關暫預設關閉（`28c6ccf`） | GPT（實作）、GPT 第二帳號（審查，Mac） | T-142 | DONE |
 | T-144 | 第二層：只轉碼畫面（WebCodecs，試速、降層）。已合併（`76e72da`），Gemini Mac 複審通過；Windows 待 T-113 | GPT（實作）、GPT 第二帳號（審查，Mac） | T-143 | DONE |
 | T-146 | 收看者之間的信令與配對（`peer:signal`、`swarm:*`，先改 protocol.md 與 shared）。已合併（`72d4abf`） | GPT（實作）、GPT 第二帳號（審查，Mac） | T-142 | DONE |
-| T-147 | 種子式散布（房主開關，預設關閉）：房主協調排程、小塊雜湊、邊收邊轉、收看者「幫忙轉送」設定 | Claude Opus、GPT（審查，Windows） | T-142, T-146 | DOING |
+| T-147 | 種子式散布（房主開關，預設關閉）：房主協調排程、小塊雜湊、邊收邊轉、收看者「幫忙轉送」設定。已合併（`61c5b8e`），Gemini Mac 複審通過；多機 4K／7 人與改走 TURN 撤銷配對待 T-113 | Claude Opus（實作）、Gemini（審查，Mac） | T-142, T-146 | DONE |
+| T-148 | 收尾：ADR 0007 附錄 H 收看端中繼提示與房主「中繼・轉碼」標籤 | Claude Opus | T-147 | TODO |
 
 ## 交接備註
 
