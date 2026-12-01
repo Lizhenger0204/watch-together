@@ -16,6 +16,8 @@
 | BUG-007 | Windows 房主 P2P 開播，同機無痕視窗看得到，同一個 Wi-Fi 的 Mac 一直「連線中」 | 人工實測（使用者回報，2026-12-01） | Gemini 修正、Claude 審查 | OPEN |
 | BUG-008 | Windows 房主幾乎所有片源，收看端都顯示「片源不支援原片直送」（`no-source`） | 人工實測（使用者回報，2026-12-01） | Gemini 修正（新對話，分支 `gemini/BUG-008-no-source`）、Claude 審查 | OPEN |
 | BUG-009 | Windows 房主即時轉播嚴重掉幀，工作管理員的 NVIDIA「Video Encode」沒有使用量 | 人工實測（使用者回報，2026-12-01） | Claude 診斷；使用者把 Chrome 設成高效能後恢復 | 環境問題，待補說明 |
+| BUG-010 | 收看人數一多，原片直送就出現各種錯誤而中斷 | 人工實測（使用者回報，2026-12-01） | Claude Opus 新對話（等 BUG-006、BUG-008 的 Gemini 交件後派工） | OPEN |
+| BUG-011 | 調整畫質時位元率失控：不是約為片源的三倍，就是只剩個位數 Mbps（原片直送開或關都會） | 人工實測（使用者回報，2026-12-01） | 同 BUG-010 | OPEN |
 
 ---
 
@@ -89,3 +91,19 @@ BUG-001～BUG-004 的詳細記錄（含當時的「修正前待確認」）已�
 - **協調者線索（未驗證）**：Chrome 的 WebRTC 在 Windows 上可能用 OpenH264 軟體編碼，硬體編碼要看 MediaFoundation 和解析度條件。筆電雙顯卡時，Chrome 可能跑在內顯上，編碼器就是 Intel／AMD 內顯。10-bit 轉 8-bit 的前處理、4K HEVC 解碼也可能是瓶頸。需要 `chrome://webrtc-internals` 的 `encoderImplementation`、`qualityLimitationReason` 和 framesPerSecond。
 - **Claude 唯讀診斷（2026-12-01）**：最可能是 WebRTC 退回軟體 OpenH264。T-140 實測的預設 `42001f` 走 `D3D12VideoEncodeAccelerator`（NVENC），4K 穩定 24 fps；Safari 模式（`42e01f`）走 OpenH264，只有 18.2 fps。可能原因：房主開了 Safari 模式、硬體編碼初始化失敗後 Chrome 默默退回軟體、螢幕接在內顯或 Chrome 設成省電、NVENC 工作階段數上限、主執行緒 4K 10-bit 轉 8-bit 太重。待使用者提供 `webrtc-internals`（`encoderImplementation` 等）、`chrome://gpu`、Safari 模式與房間畫質設定，再決定修正方向。**使用者實測（2026-12-01）**：Windows「圖形設定」把 Chrome 設成高效能後，顯卡會正常編碼。所以這個 BUG 屬於環境問題，待補常見問題說明；之後可以考慮在房主面板顯示「硬體或軟體編碼」。另一個附帶發現：animejanai＋`hevc_nvenc` 產生的 MP4 會因 edit list（`edit-video-start`）被擋，同一管線的 MKV 沒有問題。
 
+## BUG-010：收看人數一多，原片直送就中斷
+
+- **狀態**：OPEN
+- **發現來源**：使用者實測回報（2026-12-01）
+- **現象**：收看人數增加後，原片直送會出現各種錯誤，接著中斷。使用者判斷原片直送目前「幾乎無法使用」。
+- **協調者線索（未驗證）**：可能是 BUG-006 的延伸。每條 `pt-data` 的配速上限都是 100 Mbps，又以追趕倍率送，人數一多上傳就會超過預算，SCTP 停頓，`pt-ctl` 跟著卡死，最後判定 `silent`。散布排程、預算分配在多人時也可能出問題。
+- **待補資料**：收看人數、各收看者的層級標籤、中斷時兩端顯示的原因、房主上傳頻寬設定。
+- **派工（使用者決定，2026-12-01）**：等 BUG-006、BUG-008 的 Gemini 對話交件並合併後，另開 Claude Opus 5.5 新對話，從合併後的 `main` 開始修，完成後回報主對話。
+
+## BUG-011：調整畫質時位元率失控（約三倍或個位數 Mbps）
+
+- **狀態**：OPEN
+- **發現來源**：使用者實測回報（2026-12-01）
+- **現象**：調整房間畫質時，原片直送開或關都一樣，實際位元率不是衝到片源的三倍左右，就是只剩個位數 Mbps。
+- **協調者線索（未驗證）**：「三倍」可能和 BUG-006 的配速倍率（`paceSteady 1.5`、`paceCatchup 6`）有關；「個位數」和 BUG-005／BUG-006 落到即時轉播後只剩 2～3 Mbps 的現象相同。原片直送關閉時也會發生，所以第三層 WebRTC 的位元率設定（`maxBitrate`、`scaleResolutionDownBy`、改畫質後的重新套用）也要查。T-151（改成畫質等級）依賴這個 BUG 修好。
+- **派工**：同 BUG-010。
