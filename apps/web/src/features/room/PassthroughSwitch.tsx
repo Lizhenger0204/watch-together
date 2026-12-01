@@ -93,6 +93,30 @@ export function PassthroughSwitch({
           onChange={(event) => onChange(event.currentTarget.checked)}
         />
       </label>
+      {on && analyzing && <Notice>正在分析片源…</Notice>}
+      {on && sourceIssue && (
+        <Notice tone="warning">
+          <span data-testid="passthrough-source-issue">
+            這個片源無法原片直送（{sourceIssueLabel(sourceIssue)}
+            ），全部收看者改用即時轉播（代碼：{sourceIssue}）。
+          </span>
+        </Notice>
+      )}
+      {on && fallbackNotices.length > 0 && (
+        <Notice tone="warning">
+          <span data-testid="passthrough-fallback-notice">
+            已改用即時轉播：
+            {fallbackNotices
+              .map((item) => `${item.nickname}（${item.reason}）`)
+              .join("、")}
+          </span>
+        </Notice>
+      )}
+      {on && audioNotice && (
+        <Notice tone="warning">
+          音軌格式不支援原片直送，收看者只會收到影像；建議換音軌或轉檔。
+        </Notice>
+      )}
       {on && (
         <label className="flex items-center justify-between gap-3 text-sm text-zinc-800">
           <span>
@@ -139,28 +163,6 @@ export function PassthroughSwitch({
         <Notice tone="warning">
           收看者會拿到原片的壓縮資料（包含尚未播出的約 20
           秒），技術上可以完整存下。
-        </Notice>
-      )}
-      {on && analyzing && <Notice>正在分析片源…</Notice>}
-      {on && sourceIssue && (
-        <Notice tone="warning">
-          這個片源無法原片直送（{sourceIssueLabel(sourceIssue)}
-          ），全部收看者改用即時轉播。
-        </Notice>
-      )}
-      {on && fallbackNotices.length > 0 && (
-        <Notice tone="warning">
-          <span data-testid="passthrough-fallback-notice">
-            已改用即時轉播：
-            {fallbackNotices
-              .map((item) => `${item.nickname}（${item.reason}）`)
-              .join("、")}
-          </span>
-        </Notice>
-      )}
-      {on && audioNotice && (
-        <Notice tone="warning">
-          音軌格式不支援原片直送，收看者只會收到影像；建議換音軌或轉檔。
         </Notice>
       )}
     </div>

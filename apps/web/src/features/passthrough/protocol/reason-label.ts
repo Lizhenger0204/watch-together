@@ -49,6 +49,11 @@ export function fallbackReasonLabel(reason: string): string {
 
 /** 原片直送片源分析失敗的原因說明（房主端開關區顯示）。 */
 export function sourceIssueLabel(reason: string): string {
+  if (reason === "no-file") return "尚未選擇影片";
+  if (reason === "no-video" || reason === "video-config")
+    return "找不到可用的影像軌設定";
+  if (reason === "mkv-encrypted") return "片源軌道已加密";
+  if (reason === "mkv-content-encoding") return "片源軌道使用不支援的容器壓縮";
   if (reason.startsWith("interval")) return "影音長度或起點差距超過 1 秒";
   if (reason.startsWith("edit")) return "不支援的 edit list";
   if (reason.includes("codec")) return "影片編碼不支援";
@@ -61,7 +66,15 @@ export function sourceIssueLabel(reason: string): string {
     return "片段長度超過 2 秒上限";
   if (reason.startsWith("audio-segment-too-large"))
     return "音訊片段超過 4 MiB 上限";
+  if (reason === "cts-offset-range") return "影格時間偏移超出範圍";
   if (reason.startsWith("mkv") || reason.startsWith("mp4"))
     return "時間軸驗證沒通過";
+  if (reason.startsWith("demux:") || reason.startsWith("source-error:"))
+    return "容器解析失敗";
   return "無法分析這個片源";
+}
+
+/** 房主端顯示的完整片源失敗說明（中文原因＋原始原因碼，便於排查）。 */
+export function sourceIssueDetail(reason: string): string {
+  return `${sourceIssueLabel(reason)}・${reason}`;
 }

@@ -148,4 +148,91 @@ describe("parseMoov edge cases", () => {
       ),
     ).toThrow("sample entry");
   });
+
+  it("skips non-AV tracks (subtitles/timecode) even with multiple sample entries, and isolates broken audio tracks", () => {
+    const mvhd = fullBox(
+      "mvhd",
+      0,
+      0,
+      new ByteWriter().u32(0).u32(0).u32(1000).u32(0).zeros(80).bytes(),
+    );
+    const makeTrak = (id: number, handler: string, stblBoxes: Uint8Array[]) => {
+      const tkhd = fullBox(
+        "tkhd",
+        0,
+        3,
+        new ByteWriter().u32(0).u32(0).u32(id).zeros(68).bytes(),
+      );
+      const mdhd = fullBox(
+        "mdhd",
+        0,
+        0,
+        new ByteWriter().u32(0).u32(0).u32(90000).u32(0).u32(0).bytes(),
+      );
+      const hdlr = fullBox(
+        "hdlr",
+        0,
+        0,
+        new ByteWriter().u32(0).ascii(handler).zeros(13).bytes(),
+      );
+      return box(
+        "trak",
+        tkhd,
+        box("mdia", mdhd, hdlr, box("minf", box("stbl", ...stblBoxes))),
+      );
+    };
+    const videoStsd = fullBox(
+      "stsd",
+      0,
+      0,
+      u32s(1),
+      box(
+        "avc1",
+        new Uint8Array(78),
+        box("avcC", Uint8Array.of(1, 0x64, 0, 0x1f, 0xff)),
+      ),
+    );
+    const subStsd = fullBox(
+      "stsd",
+      0,
+      0,
+      u32s(1),
+      box("tx3g", new Uint8Array(8)),
+    );
+    const brokenAudioStsd = fullBox("stsd", 0, 0, u32s(0)); // empty stsd
+
+    const combined = box(
+      "moov",
+      mvhd,
+      makeTrak(1, "vide", [
+        videoStsd,
+        stts(1, 3000),
+        stsz(10),
+        stsc([1, 1, 1]),
+        stco(100),
+      ]),
+      // Subtitle track with multiple sample entries: must be skipped cleanly
+      makeTrak(2, "sbtl", [
+        subStsd,
+        stts(2, 3000),
+        stsz(1, 1),
+        stsc([1, 1, 1], [2, 1, 2]),
+        stco(0, 1),
+      ]),
+      // Broken audio track: must not throw and should preserve soun track presence
+      makeTrak(3, "soun", [
+        brokenAudioStsd,
+        stts(1, 1024),
+        stsz(4),
+        stsc([1, 1, 1]),
+        stco(200),
+      ]),
+    );
+
+    const tracks = parseMoov(combined);
+    expect(tracks.map((t) => t.handler)).toEqual(["vide", "soun"]);
+    expect(tracks[0]!.samples).toHaveLength(1);
+    expect(tracks[1]!.entry.format).toBe("unknown");
+    expect(tracks[1]!.samples).toHaveLength(0);
+  });
 });

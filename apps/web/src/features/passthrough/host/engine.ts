@@ -236,30 +236,43 @@ export class PassthroughHost {
       this.applySource();
       return;
     }
-    const resolved = await resolvePassthroughSource(file);
-    const opened = await openSource(resolved.blob);
-    if (token !== this.fileToken) return;
-    ptLog("host source", opened.ok ? "ok" : opened.reason);
-    if (!opened.ok) {
-      this.update({ analyzing: false, sourceIssue: opened.reason });
+    try {
+      const resolved = await resolvePassthroughSource(file);
+      const opened = await openSource(resolved.blob);
+      if (token !== this.fileToken) return;
+      ptLog("host source", opened.ok ? "ok" : opened.reason);
+      if (!opened.ok) {
+        this.update({ analyzing: false, sourceIssue: opened.reason });
+        this.applySource();
+        return;
+      }
+      this.config++;
+      const store = new SegmentStore(opened.model);
+      this.rejectedOriginal = new WeakMap();
+      this.pendingRetryLive = true;
+      this.source = {
+        config: this.config,
+        model: opened.model,
+        bitrate: opened.model.bitrate,
+        store,
+        tier: "passthrough",
+      };
+      this.transcode.setSource(opened.model, store);
+      if (this.tracker) this.tracker.config = this.config;
+      this.update({ analyzing: false, audioNotice: opened.model.audioNotice });
       this.applySource();
-      return;
+    } catch (error) {
+      if (token !== this.fileToken) return;
+      const reason =
+        error instanceof Error
+          ? `source-error: ${error.message}`.slice(0, 64)
+          : "source-error";
+      ptLog("host source error", reason);
+      this.source = null;
+      this.transcode.setSource(null, null);
+      this.update({ analyzing: false, sourceIssue: reason });
+      this.applySource();
     }
-    this.config++;
-    const store = new SegmentStore(opened.model);
-    this.rejectedOriginal = new WeakMap();
-    this.pendingRetryLive = true;
-    this.source = {
-      config: this.config,
-      model: opened.model,
-      bitrate: opened.model.bitrate,
-      store,
-      tier: "passthrough",
-    };
-    this.transcode.setSource(opened.model, store);
-    if (this.tracker) this.tracker.config = this.config;
-    this.update({ analyzing: false, audioNotice: opened.model.audioNotice });
-    this.applySource();
   }
 
   private applySource() {
@@ -365,7 +378,10 @@ export class PassthroughHost {
     session: HostPeerSession,
     catchingUp: boolean,
   ): number | PeerSource | null | "wait" {
-    const model = this.source?.model;
+    // 換片分析期間 this.source 暫時為 null，沿用連線當下仍在播的片源模型，避免被誤判為 budget 降層。
+    const model =
+      this.source?.model ??
+      (this.view.analyzing ? session.currentSource?.model : undefined);
     if (!model) return null;
     // 開啟散布且這一群排得出轉送時，依附錄 D §8 配速；否則照附錄 C §5。
     const shared = this.swarm.rate(session, catchingUp);

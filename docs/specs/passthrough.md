@@ -24,8 +24,8 @@
 
 ## 3. 拆檔
 
-- **MP4／MOV**：自己讀 `moov` 的樣本表（`timeline/mp4-reader.ts`），樣本資料以 `Blob.slice` 依位置讀取；fragmented MP4 片源不支援（停用第一、二層）。
-- **MKV**：用 mediabunny（1.65.2，MPL-2.0）依解碼順序掃描與分段讀取（建稀疏 `metadataOnly` checkpoint 搭配 `getNextPacket`，避免 B-frame 下依 PTS 查詢讀錯封包），DTS 依附錄 B §3 推導。HEVC 入口檢查只對容器標記的關鍵樣本（或無標記時順序掃描）讀 NAL，避免對長片做十幾萬次隨機尋軌。
+- **MP4／MOV**：自己讀 `moov` 的樣本表（`timeline/mp4-reader.ts`），只解析影像（`vide`）與音訊（`soun`）軌，略過字幕／章節／timecode 等非影音軌，且單條異常音軌不影響其他音軌或無聲播放；樣本資料以 `Blob.slice` 依位置讀取；fragmented MP4 片源不支援（停用第一、二層）。
+- **MKV**：用 mediabunny（1.65.2，MPL-2.0）只讀檔頭與軌道設定（不走訪 Cluster、不保留 Cluster 記憶體），搭配單次串流 EBML Cluster 掃描器（`timeline/mkv-reader.ts`）跳過影音 payload 建立每樣本的檔案位移與長度表，支援 `SimpleBlock`／`BlockGroup`、Xiph／Fixed-size／EBML Lacing、任意 `TimestampScale`、`CodecDelay` 與 Header Stripping（`ContentCompAlgo = 3`）；樣本以 `Blob.slice` 隨機讀取，長片與數十 GB 大檔也不常駐整檔記憶體。DTS 依附錄 B §3 以整軌最小固定重排延遲推導。HEVC 入口檢查只對容器標記的關鍵樣本（或無標記時順序掃描）讀 NAL。
 - **位元率估算**：`SourceModel.bitrate` 以實際選用的影像＋音訊樣本總位元組數除以共同有效區間秒數計算，不被 MKV 未選用的多音軌、字幕或附件灌水。
 - **影音共同有效區間與入口**：兩軌頭尾差距容忍度為 **1 秒**（附錄 B §3，由音訊 `appendWindow` 裁齊共同區間 `[max(vStart, aStart), min(vEnd, aEnd)]`），超過 1 秒停用第一、二層並顯示原因。HEVC 接受所有 IRAP（NAL 16～21，含帶 RASL 前導畫面的 CRA），入口段時段邊界 `b_i` 取入口 sample 本身的 PTS（影像 `appendWindowStart` 維持 0，由 Chrome MSE／HEVC 解碼器直接略過不可解前導畫面）。
 - 驗證不過（edit list 不支援、DTS 不連續、開頭 10 秒內沒有入口、影音頭尾差超過 1 秒、單一 sample 封裝後 > 4 MiB 等）就停用該片源的第一、二層，原因字串見各模組的 `reason`。
@@ -72,8 +72,8 @@
 - **層級回報**：收看端每 5 秒的 `member:status` 帶 `tier`（`passthrough`／`transcode`／`live`）與 `driftMs`（protocol.md `MemberStatus`）；第一、二層的 `bitrateKbps` 取 pt-data 的收到速率。伺服器逐欄轉給房主。
 - **房主成員列表與降層原因**：在房主本機依引擎的層級與 `reasons` 顯示：
   - `passthrough` →「原片直送」、`transcode` →「轉碼」（經 TURN 時加前綴「中繼・轉碼 {解析度}」）、`pending` →「原片直送準備中」。
-  - `live` →「即時轉播（{原因}）」（經 TURN 時為「中繼・即時轉播 {解析度}（{原因}）」），把引擎的 `reason` 轉成可讀繁體中文（如 `no-source` 片源不支援原片直送、`budget` 房主上傳預算不足、`codec` 裝置不支援片源編碼、`relay` 經中繼伺服器、`entry` 找不到合適關鍵影格、`transcode-slow`／`transcode-unavailable` 轉碼速度不足或不可用、`timeout-*` 連線或定位逾時、`fail-*` 播放或解碼失敗、`wait-*` 緩衝等待逾時、`ctl-closed`／`silent` 資料頻道中斷、`caps` 瀏覽器不支援、`protocol` 協定錯誤）。
-  - 房主側欄的原片直送開關區若有成員落到第三層，也一併列出簡要提示，避免只靠成員列表的小字而忽略。
+  - `live` →「即時轉播（{原因}）」（經 TURN 時為「中繼・即時轉播 {解析度}（{原因}）」），把引擎的 `reason` 轉成可讀繁體中文（如 `no-source` 片源不支援原片直送、`budget` 房主上傳預算不足、`codec` 裝置不支援片源編碼、`relay` 經中繼伺服器、`entry` 找不到合適關鍵影格、`transcode-slow`／`transcode-unavailable` 轉碼速度不足或不可用、`timeout-*` 連線或定位逾時、`fail-*` 播放或解碼失敗、`wait-*` 緩衝等待逾時、`ctl-closed`／`silent` 資料頻道中斷、`caps` 瀏覽器不支援、`protocol` 協定錯誤）。當 `reason` 為 `no-source` 且房主本機有具體 `sourceIssue`（或尚未載入片源）時，房主成員列表與開關區一併呈現具體說明與原因碼。
+  - 房主側欄的原片直送開關區把片源分析失敗（附具體說明與原始原因碼）與降層提示顯示在開關下方顯眼處，任何讓收看者拿到 `no-source` 的情況都必須有具體原因，不可只剩籠統字樣。
 - **收看端提示**：
   - 房主沒開原片直送時（沒有收到 `pt-ctl`），右上角不顯示層級標籤。
   - 房主有開原片直送時，右上角持續顯示目前層級：第一層「原片直送」、第二層「轉碼」、落到第三層（收到 `config { tier: 'live', reason }` 或 `pt-ctl` 開啟後斷線／逾時／協定錯誤）持續顯示「即時轉播（{原因}）」，與房主未開啟清楚區分。

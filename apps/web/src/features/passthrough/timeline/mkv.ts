@@ -1,12 +1,11 @@
 /**
  * MKV 的 DTS 推導（附錄 B §3）。MKV 只有 PTS（區塊時間），視為輸出 PTS：
  * 依解碼順序第 i 個 sample 的 `DTS_i = 全軌 PTS 由小到大排序後的第 i 個值 − D`，
- * `D` = 使前 5 個 GOP 都滿足 `DTS ≤ PTS` 的最小值。
+ * `D` = 使全軌所有 sample 都滿足 `DTS ≤ PTS` 的最小值（固定常數，避免片頭無 B 幀而正片有 B 幀時誤判）。
  */
 import type { SourceSample, TimedSample, TimelineResult } from "./types";
 
 export const MAX_REORDER_DEPTH = 16;
-const GOPS_FOR_DELAY = 5;
 
 export interface MkvTimelineOptions {
   /** 1 ms 換成 tick（MKV 預設 timecode scale 1 ms 時為 1）。 */
@@ -32,9 +31,7 @@ export function deriveMkvDts(
       return { ok: false, reason: "mkv-reorder-depth" };
   }
   let delay = 0;
-  let gops = 0;
   for (const [i, sample] of samples.entries()) {
-    if (sample.key && i > 0 && ++gops >= GOPS_FOR_DELAY) break;
     delay = Math.max(delay, sorted[i]! - sample.cts);
   }
   const out: TimedSample[] = [];

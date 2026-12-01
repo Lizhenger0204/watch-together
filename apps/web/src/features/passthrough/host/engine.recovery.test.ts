@@ -260,4 +260,121 @@ describe("PassthroughHost live recovery on host config changes", () => {
       }
     }
   });
+
+  it("records sourceIssue and exits analyzing when setFile hits an unexpected Blob error", async () => {
+    const host = new PassthroughHost();
+    try {
+      const brokenBlob = {
+        size: 1024,
+        type: "video/mp4",
+        slice() {
+          throw new Error("disk-read-failed");
+        },
+      } as unknown as Blob;
+      await host.setFile(brokenBlob);
+      expect(host.getView().analyzing).toBe(false);
+      expect(host.getView().sourceIssue).toContain("disk-read-failed");
+
+      const h = harness("direct");
+      host.hook.onPeerLink(h.link);
+      h.send(hello);
+      const cfgLive = await waitFor(
+        h.received,
+        "config",
+        0,
+        (m) => m.tier === "live",
+      );
+      expect(cfgLive).toMatchObject({ tier: "live", reason: "no-source" });
+      expect(host.getView().reasons.viewer).toBe("no-source");
+    } finally {
+      host.destroy();
+    }
+  });
+
+  it("does not misclassify an active viewer as budget during file-switch analysis", async () => {
+    const host = new PassthroughHost();
+    try {
+      host.setUploadBps(500e6);
+      host.setRoomTarget({
+        targetHeight: null,
+        maxBitrate: 40_000_000,
+        sourceBitrate: true,
+      });
+      await host.setFile(fixture("h264-aac.mp4"));
+      const h = harness("direct");
+      host.hook.onPeerLink(h.link);
+      h.send(hello);
+      const probe = await waitFor(h.received, "probe");
+      h.send({
+        type: "probeResult",
+        config: probe.config,
+        video: true,
+        audio: true,
+      });
+      const cfg = await waitFor(
+        h.received,
+        "config",
+        0,
+        (m) => m.tier === "passthrough",
+      );
+      h.send({ type: "ready", config: cfg.config, epoch: 1 });
+      await waitFor(h.received, "position");
+      expect(host.getView().tiers.viewer).toBe("passthrough");
+
+      // 開始換成一個較慢解析的不支援片源：分析途中收到 aligned status 不該誤判為 budget。
+      let releaseSlow!: () => void;
+      const slowGate = new Promise<void>((r) => {
+        releaseSlow = r;
+      });
+      const slowInvalid = {
+        size: 64,
+        type: "video/mp4",
+        slice() {
+          return {
+            async arrayBuffer() {
+              await slowGate;
+              return new ArrayBuffer(64);
+            },
+          };
+        },
+      } as unknown as Blob;
+      const from = h.received.length;
+      const switching = host.setFile(slowInvalid);
+      expect(host.getView().analyzing).toBe(true);
+      h.send({
+        type: "status",
+        config: cfg.config,
+        epoch: 1,
+        presentedTime: 0.5,
+        aligned: true,
+        reservedBytes: 0,
+        receivedBytes: 1024,
+        appendedBytes: 1024,
+        aheadBytes: 0,
+        aheadSeconds: 1,
+        buffered: { video: [[0, 2]], audio: [[0, 2]] },
+        state: "playing",
+        driftMs: 0,
+        seekId: 0,
+        lagMs: 0,
+        readyWaitId: null,
+        nextIndex: { video: 1, audio: 1 },
+      });
+      expect(host.getView().tiers.viewer).toBe("passthrough");
+
+      // 分析結束並失敗 → 應以 no-source 降層（而非 budget）。
+      releaseSlow();
+      await switching;
+      const cfgLive = await waitFor(
+        h.received,
+        "config",
+        from,
+        (m) => m.tier === "live",
+      );
+      expect(cfgLive).toMatchObject({ tier: "live", reason: "no-source" });
+      expect(host.getView().reasons.viewer).toBe("no-source");
+    } finally {
+      host.destroy();
+    }
+  });
 });
