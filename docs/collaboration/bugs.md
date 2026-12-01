@@ -14,7 +14,7 @@
 | BUG-005 | 開啟原片直送、4K 約 37 Mbps 片源、房間畫質 25 Mbps，收看端只有約 3.4 Mbps 且明顯馬賽克 | 人工實測（使用者回報，2026-12-01） | Gemini 修正、Claude 審查 | FIXED（2026-12-01 合併 `aae3ff9`，待使用者用原片實測） |
 | BUG-006 | 原片約 38 Mbps，收看端卻持續接收約 95 Mbps | 人工實測（使用者回報，2026-12-01） | Gemini 修正、Claude 審查 | OPEN |
 | BUG-007 | Windows 房主 P2P 開播，同機無痕視窗看得到，同一個 Wi-Fi 的 Mac 一直「連線中」 | 人工實測（使用者回報，2026-12-01） | Gemini 修正、Claude 審查 | OPEN |
-| BUG-008 | Windows 房主幾乎所有片源，收看端都顯示「片源不支援原片直送」（`no-source`） | 人工實測（使用者回報，2026-12-01） | Gemini 修正（新對話，分支 `gemini/BUG-008-no-source`）、Claude 審查 | OPEN |
+| BUG-008 | Windows 房主幾乎所有片源，收看端都顯示「片源不支援原片直送」（`no-source`） | 人工實測（使用者回報，2026-12-01） | Gemini 修正（新對話，分支 `gemini/BUG-008-no-source`）、Claude 審查 | FIXED（2026-12-01 合併 `203060e`，待使用者實測） |
 | BUG-009 | Windows 房主即時轉播嚴重掉幀，工作管理員的 NVIDIA「Video Encode」沒有使用量 | 人工實測（使用者回報，2026-12-01） | Claude 診斷；使用者把 Chrome 設成高效能後恢復 | 環境問題，待補說明 |
 | BUG-010 | 收看人數一多，原片直送就出現各種錯誤而中斷 | 人工實測（使用者回報，2026-12-01） | Claude Opus 新對話（等 BUG-006、BUG-008 的 Gemini 交件後派工） | OPEN |
 | BUG-011 | 調整畫質時位元率失控：不是約為片源的三倍，就是只剩個位數 Mbps（原片直送開或關都會） | 人工實測（使用者回報，2026-12-01） | 同 BUG-010 | OPEN |
@@ -83,6 +83,9 @@ BUG-001～BUG-004 的詳細記錄（含當時的「修正前待確認」）已�
 - **協調者線索（未驗證）**：`no-source` 出現在 `HostPeerSession.source === null` 的時候。可能原因：`engine.setFile()` 分析失敗，這時房主開關區應該顯示 `sourceIssue`；開關的 `enabled` 實際上沒開，`use-passthrough-host.ts` 會傳 `null`；開播後才切換開關（`disabled: !idle`）；或 Windows 上 `resolvePassthroughSource`／`openSource` 有平台差異。需要使用者提供房主開關區的灰字原因。
 - **使用者補充（2026-12-01）**：每支片都在開播前就打開開關；Mac 收看端一律顯示「片源不支援」，房主端看起來沒有 `sourceIssue`。使用者要求另開新對話查明並修復，已交給 Gemini 新對話。
 - **使用者再補充（2026-12-01）**：把 Chrome 設成高效能並重開之後，原片直送有成功啟動過，所以 `no-source` 不是每次都發生，比較像跟狀態或時機有關。
+- **根因（Gemini 修正、Claude 審查證實）**：BUG-005 改用的 MKV 讀法會把整支片的資料留在記憶體裡。620 MB 的 4K MKV 要用約 1.4 GB 記憶體，真實大小的 4K 電影會記憶體不足，分析失敗，所有收看者都拿到 `no-source`。「有時成功」是因為檔案大小和當下可用記憶體不同。
+- **修正（`203060e`，合併 `9eadde7`）**：改成自己掃描 MKV 結構、需要時才讀取資料，620 MB 片只用約 150 MB，分析從 1.8 秒降到 0.55 秒；支援 audio lacing；房主端失敗原因移到開關正下方，並附原因碼。協調者在 main 跑型別檢查、lint、單元測試（1008＋242），以及 13 個真 Chrome P2P 原片直送 spec（24/24）全部通過。
+- **後續（不擋合併）**：量 1 小時以上 4K 片的分析時間；更正規格裡 HEVC 入口掃描的描述；`engine.ts` 下次修改前要先拆檔；用 animejanai＋`hevc_nvenc` 產生的 MP4 會因 `edit-video-start` 被拒絕，是否放寬待使用者決定。
 
 ## BUG-009：Windows 房主即時轉播嚴重掉幀，NVIDIA 編碼器沒有使用量
 
