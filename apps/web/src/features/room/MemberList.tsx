@@ -1,16 +1,9 @@
 import type { Member, MemberStatus } from "@project/shared";
-
-const STATE_LABEL: Record<MemberStatus["state"], string> = {
-  waiting: "等待中",
-  connecting: "連線中",
-  playing: "觀看中",
-  buffering: "緩衝中",
-  failed: "連線失敗",
-};
+import { connectionLabel } from "./member-connection";
 
 function quality(status: MemberStatus | undefined) {
   if (!status) return null;
-  const parts = [STATE_LABEL[status.state]];
+  const parts = [connectionLabel(status)];
   if (status.bitrateKbps !== undefined)
     parts.push(`${(status.bitrateKbps / 1000).toFixed(1)} Mbps`);
   if (status.rttMs !== undefined)

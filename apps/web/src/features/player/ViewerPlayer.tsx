@@ -163,6 +163,10 @@ export function ViewerPlayer({
     hostName,
     hostOnline,
     hostPresent,
+    retry: view.retry && {
+      ...view.retry,
+      errorMessage: view.retry.error?.message ?? null,
+    },
   });
 
   return (
@@ -231,7 +235,7 @@ export function ViewerPlayer({
               </span>
               <span className="text-sm font-medium">點擊開始觀看</span>
               {status.text && (
-                <span className="text-xs wrap-anywhere text-zinc-200">
+                <span className="text-xs wrap-anywhere whitespace-pre-line text-zinc-200">
                   {status.text}
                 </span>
               )}
@@ -247,7 +251,7 @@ export function ViewerPlayer({
             >
               <div className="grid justify-items-center gap-3">
                 <p
-                  className={`text-sm wrap-anywhere ${
+                  className={`text-sm wrap-anywhere whitespace-pre-line ${
                     status.tone === "error" ? "text-red-200" : "text-zinc-200"
                   } ${state === "buffering" ? "rounded-sm bg-black/70 px-3 py-1.5" : ""}`}
                 >

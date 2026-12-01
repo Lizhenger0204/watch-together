@@ -53,7 +53,10 @@ export function peerError(cause: unknown, memberId?: string) {
     cause instanceof TransportError
       ? cause
       : new TransportError("PEER_FAILED", "無法建立影音連線");
-  return new TransportError(error.code, error.message, { memberId });
+  return new TransportError(error.code, error.message, {
+    memberId,
+    reason: error.reason,
+  });
 }
 
 export function subscribeUntilStopped(

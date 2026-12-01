@@ -14,6 +14,7 @@ import {
   type ViewerTransport,
   type ViewerTransportOptions,
 } from "../transport";
+import type { ViewerRetry } from "./viewer-retry";
 import { ViewerSession, type ViewerSessionClient } from "./viewer-session";
 
 // viewer-session 測試共用的替身與 setup。真正的 describe／test 在各自的 *.test.ts。
@@ -107,7 +108,7 @@ export class FakeTransport implements ViewerTransport {
   onError = (h: (e: TransportError) => void) => this.events.on("error", h);
 }
 
-export function setup() {
+export function setup(opts: { retry?: ViewerRetry } = {}) {
   const handlers = new Set<(m: ServerMessage) => void>();
   const sent: Parameters<ViewerSessionClient["send"]>[0][] = [];
   const client: ViewerSessionClient = {
@@ -134,6 +135,7 @@ export function setup() {
     token: "member-token",
     requestNewSocket,
     createTransport,
+    retry: opts.retry,
   });
   const detach = session.attach();
   const receive = (m: ServerMessage) => handlers.forEach((h) => h(m));

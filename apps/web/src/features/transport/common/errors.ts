@@ -10,7 +10,7 @@ export type TransportErrorCode =
   | "STREAM_NOT_LIVE" // WHEP 回 409：房主還沒開播，收看者回到 waiting，不是致命錯誤
   | "RELAY_UNAVAILABLE"; // 轉發服務不可用（503）：UI 提示停用轉發選項
 
-/** 傳輸層錯誤。`memberId` 只在房主端的多連線錯誤上有值；`reason` 供收看端與房主端區分失敗原因。 */
+/** 傳輸層錯誤。`memberId` 只在房主端的多連線錯誤上有值；`reason` 是收看端連線失敗的原因（BUG-007，回報給房主）。 */
 export class TransportError extends Error {
   readonly code: TransportErrorCode;
   readonly memberId?: string;

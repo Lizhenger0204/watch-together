@@ -6,6 +6,7 @@ import { liveIntent, roomInviteCode, roomToken } from "../../lib/storage";
 import { HostSession } from "./host-session";
 import { checkIdentity } from "./identity";
 import { initialRoomView, roomReducer, type RoomUpdate } from "./room-state";
+import { ViewerRetry } from "./viewer-retry";
 import { ViewerSession } from "./viewer-session";
 
 /** 本機的 token 格式壞掉（例如被截短）：連了也只會被 4400 拒絕，當成沒有身份（由頁面清掉）。 */
@@ -36,6 +37,9 @@ export function useRoom(roomId: string) {
     [roomId, token, socketGeneration],
   );
 
+  // 收看者自動重試的次數要跨 WebSocket 保留（BUG-007）。
+  const retry = useMemo(() => new ViewerRetry(), [roomId, token]);
+
   // 收看者的房間層：和 SignalClient 同生同滅，房主端不做任何事。
   const viewer = useMemo(
     () =>
@@ -45,9 +49,10 @@ export function useRoom(roomId: string) {
             roomId,
             token,
             requestNewSocket: () => setSocketGeneration((g) => g + 1),
+            retry,
           })
         : null,
-    [client, roomId, token],
+    [client, roomId, token, retry],
   );
 
   // 房主的房間層：和 SignalClient 同生同滅，收看者端不做任何事。
