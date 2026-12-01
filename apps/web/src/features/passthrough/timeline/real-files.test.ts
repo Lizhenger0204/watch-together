@@ -162,25 +162,21 @@ describe("MP4 timeline on real files", () => {
     );
   });
 
-  it("never picks a CRA with RASL as an entry in open-GOP HEVC", async () => {
-    const { result } = await analyzeMp4File(load("hevc-open-gop.mp4"));
+  it("accepts CRA with RASL as entries in open-GOP HEVC", async () => {
+    const { result, video } = await analyzeMp4File(load("hevc-open-gop.mp4"));
     if (!result.ok) throw new Error(result.reason);
-    expect(result.timeline.video.entries).toEqual([0]);
+    const keyCount = video.samples.filter((s) => s.key).length;
+    expect(keyCount).toBeGreaterThan(1);
+    expect(result.timeline.video.entries.length).toBe(keyCount);
   });
 
-  it("never picks an IDR_W_RADL that has RADL pictures as an entry", async () => {
+  it("accepts IDR_W_RADL with RADL pictures as entries in HEVC", async () => {
     const bytes = load("hevc-radl.mp4");
     const { result, video } = await analyzeMp4File(bytes);
     if (!result.ok) throw new Error(result.reason);
     const keyCount = video.samples.filter((s) => s.key).length;
     expect(keyCount).toBeGreaterThan(1);
-    // 每個帶 RADL 的 IDR 都被排除；只剩沒有前導畫面的入口。
-    for (const e of result.timeline.video.entries) {
-      const pts = result.timeline.video.samples[e]!.pts;
-      const after = result.timeline.video.samples.slice(e + 1, e + 8);
-      expect(after.every((s) => s.pts > pts)).toBe(true);
-    }
-    expect(result.timeline.video.entries.length).toBeLessThan(keyCount);
+    expect(result.timeline.video.entries.length).toBe(keyCount);
   });
 });
 

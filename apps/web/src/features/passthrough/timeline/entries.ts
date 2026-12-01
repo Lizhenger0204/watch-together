@@ -1,9 +1,9 @@
 /**
  * 入口（可隨機進入的影格，附錄 B §3）。
  *
- * - H.264 只用 IDR（NAL type 5）。
- * - HEVC 的 IDR、BLA、CRA（NAL 16～21）一律要求後面沒有前導畫面：依解碼順序在入口之後、
- *   PTS 早於入口的 sample 不存在。
+ * - H.264 只用 IDR（NAL type 5），且後面不可有 PTS 早於入口的前導畫面。
+ * - HEVC 的 IDR、BLA、CRA（NAL 16～21）一律視為可用入口（含帶 RASL／RADL 的 open-GOP CRA）；
+ *   解碼器自 CRA 切入時會自動略過無法解碼的 RASL，影像緩衝自 CRA 的 PTS 起算。
  * - 片源開頭 10 秒內找不到可用入口就停用第一、二層。
  */
 export type VideoCodec = "avc" | "hevc";
@@ -49,13 +49,21 @@ export interface EntrySample {
 }
 
 /**
- * 依解碼順序回傳入口的 sample 編號。候選之後（解碼順序）到下一個候選之前，
- * 若有 PTS 早於候選的 sample（前導畫面），這個候選不能當入口。
+ * 依解碼順序回傳入口的 sample 編號。
+ * - H.264：候選之後到下一個候選之前若有 PTS 早於候選的 sample（前導畫面），不可當入口。
+ * - HEVC：IRAP（含帶 RASL 的 CRA 與帶 RADL 的 IDR）全部視為入口（附錄 B §3）。
  */
-export function findEntries(samples: readonly EntrySample[]): number[] {
+export function findEntries(
+  samples: readonly EntrySample[],
+  codec: VideoCodec = "avc",
+): number[] {
   const entries: number[] = [];
   for (let i = 0; i < samples.length; i++) {
     if (!samples[i]!.candidate) continue;
+    if (codec === "hevc") {
+      entries.push(i);
+      continue;
+    }
     const pts = samples[i]!.pts;
     let leading = false;
     for (let j = i + 1; j < samples.length && !samples[j]!.candidate; j++) {

@@ -68,7 +68,7 @@
 ## 7. 選層、層級回報與全房等待（T-143）
 
 - **開關預設關閉**：房主「原片直送（實驗）」記住上次的選擇（`localStorage` 的 `passthrough`），沒存過時關閉（使用者 2026-11-30 決定；T-113 Windows／iOS 實機驗收通過後再改為預設開啟，見 ADR 0007 D11）。散布（T-147）也預設關閉。
-- **上傳頻寬**：開關下方由房主自選（20／50／100／200／500／1000 Mbps，預設 100），儲存在 `localStorage` 的 `passthroughUploadMbps`，重新整理後保留。房間預算 = × 0.7，依附錄 C §5 依加入順序分配；放不下原片的人改第二層或第三層（原因 `budget`）。經 TURN 的人先扣預留（附錄 H）。換上傳頻寬、有人加入／離開／對齊／改層時重新分配。
+- **上傳頻寬**：開關下方由房主自選（20／50／100／200／500／1000 Mbps，預設 100），儲存在 `localStorage` 的 `passthroughUploadMbps`，重新整理後保留。房間預算 = × 0.7，依附錄 C §5 依加入順序分配；放不下原片的人改第二層或第三層（原因 `budget`）。經 TURN 的人先扣預留（附錄 H）。換上傳頻寬、有人加入／離開／對齊／改層時重新分配。單條 `pt-data` 的實際送出配速另以 100 Mbps 為上限並逐幀節流，避免高上傳設定（如 500 Mbps）瞬間灌爆 Chrome `dcsctp` 觸發長停頓並鎖死共用的 `pt-ctl`。
 - **層級回報**：收看端每 5 秒的 `member:status` 帶 `tier`（`passthrough`／`transcode`／`live`）與 `driftMs`（protocol.md `MemberStatus`）；第一、二層的 `bitrateKbps` 取 pt-data 的收到速率。伺服器逐欄轉給房主。
 - **房主成員列表與降層原因**：在房主本機依引擎的層級與 `reasons` 顯示：
   - `passthrough` →「原片直送」、`transcode` →「轉碼」（經 TURN 時加前綴「中繼・轉碼 {解析度}」）、`pending` →「原片直送準備中」。

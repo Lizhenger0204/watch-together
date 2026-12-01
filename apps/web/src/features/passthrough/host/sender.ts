@@ -47,6 +47,14 @@ export interface SenderClock {
 
 const HIGH_WATER = 1 * MiB;
 const LOW_WATER = 256 * KiB;
+/**
+ * 單條 SCTP DataChannel 的實務送出上限（bit/s）：
+ * Chrome 的 dcsctp 在 500 Mbps 上傳設定下若一次灌入 > 200 Mbps（如 6×40M = 240 Mbps），
+ * 會觸發 UDP 掉包與 SCTP RTO 指數退避（實測停頓 9 秒以上），連帶把共用的 `pt-ctl` 鎖死
+ * 導致收看端 `silent` 降層。限速在 100 Mbps 內可維持穩定 98+ Mbps（見 dc-bench.txt），
+ * 40 Mbps 原片仍有 2.5× 追趕速度且不拖垮 `pt-ctl`。
+ */
+const MAX_CHANNEL_RATE_BPS = 100_000_000;
 
 export class DataSender {
   private queue: SendRequest[] = [];
@@ -160,9 +168,10 @@ export class DataSender {
 
   private async pace(bytes: number) {
     const now = this.clock.now();
-    this.vt = Math.max(this.vt, now - 50);
+    this.vt = this.vt === 0 ? now : Math.max(this.vt, now - 50);
     if (this.vt > now + 15) await this.clock.sleep(this.vt - now - 15);
-    this.vt += ((bytes * 8) / this.rateBps) * 1000;
+    const rate = Math.min(this.rateBps, MAX_CHANNEL_RATE_BPS);
+    this.vt += ((bytes * 8) / rate) * 1000;
   }
 
   private async run() {
@@ -192,12 +201,6 @@ export class DataSender {
         this.cancel(request.reqId);
         continue;
       }
-      await this.pace(bytes.byteLength);
-      if (this.paceShared) await this.paceShared(bytes.byteLength);
-      await this.waitDrain();
-      if (this.stopped || !this.gateOpen || this.channel.readyState !== "open")
-        return;
-      if (!this.queue.includes(request) || request.expires?.()) continue;
       const header = {
         kind: request.index === null ? FrameKind.init : FrameKind.segment,
         track: request.track,
@@ -206,8 +209,24 @@ export class DataSender {
         index: request.index ?? INIT_INDEX,
         reqId: request.reqId,
       };
-      for (const frame of framePiece(header, bytes, this.chunk))
+      let aborted = false;
+      for (const frame of framePiece(header, bytes, this.chunk)) {
+        await this.pace(frame.byteLength);
+        if (this.paceShared) await this.paceShared(frame.byteLength);
+        await this.waitDrain();
+        if (
+          this.stopped ||
+          !this.gateOpen ||
+          this.channel.readyState !== "open"
+        )
+          return;
+        if (!this.queue.includes(request) || request.expires?.()) {
+          aborted = true;
+          break;
+        }
         this.channel.send(frame);
+      }
+      if (aborted) continue;
       this.sentBytes += bytes.byteLength;
       request.sent?.(bytes.byteLength);
       this.nextPiece.set(request.reqId, piece + 1);

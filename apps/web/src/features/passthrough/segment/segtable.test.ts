@@ -192,6 +192,31 @@ describe("2-second presentation limit with B-frames", () => {
     }
     expect(next).toBe(samples.length);
   });
+
+  it("uses the CRA entry's own PTS (not earlier RASL PTS) as the entry row boundary", () => {
+    // 模擬 open-GOP HEVC：IDR(0), TRAIL(40..160) | CRA(280), RASL(200), RASL(240), TRAIL(320)
+    const samples: TimedSample[] = [
+      { dts: 0, pts: 0, duration: 40, size: 100, key: true },
+      { dts: 40, pts: 40, duration: 40, size: 100, key: false },
+      { dts: 80, pts: 80, duration: 40, size: 100, key: false },
+      { dts: 120, pts: 120, duration: 40, size: 100, key: false },
+      { dts: 160, pts: 160, duration: 40, size: 100, key: false },
+      { dts: 200, pts: 280, duration: 40, size: 100, key: true },
+      { dts: 240, pts: 200, duration: 40, size: 100, key: false },
+      { dts: 280, pts: 240, duration: 40, size: 100, key: false },
+      { dts: 320, pts: 320, duration: 40, size: 100, key: false },
+    ];
+    const plan = planSegments(
+      { samples, timescale: 1000, entries: [0, 5] },
+      null,
+    );
+    if (!plan.ok) throw new Error(plan.reason);
+    // 第 1 段從 CRA(sample 5, pts=280) 開始，邊界為 0.28 秒而非 RASL 的 0.20 秒。
+    expect(plan.plan.rows).toEqual([
+      [0, 0.28, SegFlag.entry],
+      [0.28, 0.36, SegFlag.entry | SegFlag.last],
+    ]);
+  });
 });
 
 describe("packageSlice on a real file", () => {

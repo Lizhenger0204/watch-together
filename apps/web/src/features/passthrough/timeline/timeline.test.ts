@@ -331,7 +331,7 @@ describe("entries", () => {
     expect(isRandomAccessCandidate([1], "hevc")).toBe(false);
   });
 
-  it("rejects a CRA with RASL and an IDR_W_RADL with RADL, keeps IDR_N_LP", () => {
+  it("rejects leading pictures for H.264, but accepts CRA with RASL and IDR_W_RADL for HEVC", () => {
     // 解碼順序：IDR_N_LP(0) TRAIL(40) | CRA(160) RASL(80) RASL(120) TRAIL(200) | IDR_W_RADL(320) RADL(280) TRAIL(360)
     const samples = [
       { pts: 0, candidate: true },
@@ -344,7 +344,8 @@ describe("entries", () => {
       { pts: 280, candidate: false },
       { pts: 360, candidate: false },
     ];
-    expect(findEntries(samples)).toEqual([0]);
+    expect(findEntries(samples, "avc")).toEqual([0]);
+    expect(findEntries(samples, "hevc")).toEqual([0, 2, 6]);
     expect([...leadingPictures(samples, 2)]).toEqual([3, 4]);
   });
 

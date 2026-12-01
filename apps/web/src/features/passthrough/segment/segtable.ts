@@ -80,6 +80,13 @@ export function planSegments(
   }
   presentationTicks[sampleCount] = videoEnd;
 
+  // 入口段的邊界取入口自己的 PTS（附錄 B §3）：open-GOP HEVC 的 CRA 後面會有 PTS 更早的
+  // RASL，若自 CRA 切入，瀏覽器 MSE 會丟掉 RASL，緩衝實際從 CRA.pts 起算。
+  const boundTicks = (idx: number) =>
+    idx < sampleCount && entrySet.has(idx)
+      ? Math.max(presentationTicks[idx]!, video.samples[idx]!.pts)
+      : presentationTicks[idx]!;
+
   const slices: TrackSlice[] = [];
   let first = start;
   let duration = 0;
@@ -92,12 +99,12 @@ export function planSegments(
     if (s.duration > limitTicks)
       return { ok: false, reason: "sample-too-long" };
     const count = i - first;
-    const endTicks = presentationTicks[i + 1]!;
+    const endTicks = boundTicks(i + 1);
     if (
       count > 0 &&
       (entrySet.has(i) ||
         duration + s.duration > limitTicks ||
-        endTicks - presentationTicks[first]! > limitTicks ||
+        endTicks - boundTicks(first) > limitTicks ||
         mediaSegmentBytes(count + 1, payload + s.size) > maxBytes)
     ) {
       slices.push({ first, count, bytes: mediaSegmentBytes(count, payload) });
@@ -105,7 +112,7 @@ export function planSegments(
       duration = 0;
       payload = 0;
     }
-    if (endTicks - presentationTicks[first]! > limitTicks)
+    if (endTicks - boundTicks(first) > limitTicks)
       return { ok: false, reason: "segment-too-long" };
     duration += s.duration;
     payload += s.size;
@@ -116,9 +123,11 @@ export function planSegments(
     bytes: mediaSegmentBytes(sampleCount - first, payload),
   });
 
-  const bounds = slices.map(
-    ({ first }) => presentationTicks[first]! / video.timescale,
-  );
+  const bounds: number[] = [];
+  for (let k = 0; k < slices.length; k++) {
+    const raw = boundTicks(slices[k]!.first) / video.timescale;
+    bounds.push(k === 0 ? raw : Math.max(bounds[k - 1]!, raw));
+  }
   let end = videoEnd / video.timescale;
 
   let audioSlices: TrackSlice[] | null = null;

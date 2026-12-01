@@ -131,7 +131,7 @@ test("P2P：4K 片源、房間畫質 1080P → 收看端走第二層轉碼（vid
   await expectSynced(host, viewer, 15_000);
 });
 
-test("P2P：轉碼太慢（試轉 < 1.2 倍速）時改即時轉播，收看端仍有 1080P 畫面", async ({
+test("P2P：轉碼太慢（試轉 < 1.2 倍速）且預算足夠時改送第一層原片直送", async ({
   newRoomPage,
 }) => {
   test.setTimeout(120_000);
@@ -147,18 +147,14 @@ test("P2P：轉碼太慢（試轉 < 1.2 倍速）時改即時轉播，收看端�
   });
   await enablePtDebug({ host, viewer });
   const invite = await hostRoom(host, "h264-2160p-aac");
-  await joinAndWatch(viewer, invite, "朋友甲", { click: false }).catch(
-    () => {},
-  );
-  await viewer.getByRole("button", { name: /點擊開始觀看/ }).click();
+  await joinAndWatch(viewer, invite, "朋友甲");
+  // passthrough.md §8：第二層試轉太慢、預算足夠且收看端能解原片時，改送第一層原片（2160P）而非落第三層。
   await expect
     .poll(() => viewerHeight(viewer), { timeout: 30_000 })
-    .toMatchObject({ live: true });
-  await expect
-    .poll(async () => (await viewerHeight(viewer)).height, { timeout: 20_000 })
-    .toBeGreaterThan(0);
-  expect((await viewerHeight(viewer)).height).toBeLessThanOrEqual(1080);
-  await expect(host.getByText(/即時轉播/).first()).toBeVisible({
+    .toMatchObject({ mse: true, height: 2160 });
+  await expect(viewer.getByTestId("viewer-tier")).toHaveText("原片直送");
+  await expect(host.getByText(/原片直送・/).first()).toBeVisible({
     timeout: 15_000,
   });
+  await expectSynced(host, viewer, 15_000);
 });

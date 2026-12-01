@@ -151,7 +151,7 @@ export async function analyzeMp4(
     pts: s.cts,
     candidate: flags[i]!,
   }));
-  const entries = findEntries(marks);
+  const entries = findEntries(marks, video.codec);
   if (entries.length === 0) return { ok: false, reason: "no-entry" };
   const leading = leadingPictures(marks, entries[0]!);
   const v = mp4VideoTimeline(
@@ -195,6 +195,7 @@ export async function analyzeMkv(
   const flags = await candidates(video);
   const entries = findEntries(
     v.samples.map((s, i) => ({ pts: s.pts, candidate: flags[i]! })),
+    video.codec,
   );
   let a = null;
   if (audio) {
