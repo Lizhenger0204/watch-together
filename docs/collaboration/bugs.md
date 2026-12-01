@@ -14,7 +14,7 @@
 | BUG-005 | 開啟原片直送、4K 約 37 Mbps 片源、房間畫質 25 Mbps，收看端只有約 3.4 Mbps 且明顯馬賽克 | 人工實測（使用者回報，2026-12-01） | Gemini 修正、Claude 審查 | FIXED（2026-12-01 合併 `aae3ff9`，待使用者用原片實測） |
 | BUG-006 | 原片約 38 Mbps，收看端卻持續接收約 95 Mbps | 人工實測（使用者回報，2026-12-01） | Gemini 修正、Claude 審查 | OPEN |
 | BUG-007 | Windows 房主 P2P 開播，同機無痕視窗看得到，同一個 Wi-Fi 的 Mac 一直「連線中」 | 人工實測（使用者回報，2026-12-01） | Gemini 修正、Claude 審查 | OPEN |
-| BUG-008 | Windows 房主幾乎所有片源，收看端都顯示「片源不支援原片直送」（`no-source`） | 人工實測（使用者回報，2026-12-01） | Claude 診斷 | OPEN |
+| BUG-008 | Windows 房主幾乎所有片源，收看端都顯示「片源不支援原片直送」（`no-source`） | 人工實測（使用者回報，2026-12-01） | Gemini 修正（新對話，分支 `gemini/BUG-008-no-source`）、Claude 審查 | OPEN |
 | BUG-009 | Windows 房主即時轉播嚴重掉幀，工作管理員的 NVIDIA「Video Encode」沒有使用量 | 人工實測（使用者回報，2026-12-01） | Claude 診斷 | OPEN |
 
 ---
@@ -78,6 +78,7 @@ BUG-001～BUG-004 的詳細記錄（含當時的「修正前待確認」）已�
 - **狀態**：OPEN
 - **現象**：Windows 房主試過電腦裡幾乎所有片源，收看端或成員列表一律顯示「片源不支援原片直送」，結果全部退回即時轉播。Mac 上的真 Chrome E2E 是通過的。
 - **協調者線索（未驗證）**：`no-source` 出現在 `HostPeerSession.source === null` 的時候。可能原因：`engine.setFile()` 分析失敗，這時房主開關區應該顯示 `sourceIssue`；開關的 `enabled` 實際上沒開，`use-passthrough-host.ts` 會傳 `null`；開播後才切換開關（`disabled: !idle`）；或 Windows 上 `resolvePassthroughSource`／`openSource` 有平台差異。需要使用者提供房主開關區的灰字原因。
+- **使用者補充（2026-12-01）**：每支片都在開播前就打開開關；Mac 收看端一律顯示「片源不支援」，房主端看起來沒有 `sourceIssue`。使用者要求另開新對話查明並修復，已交給 Gemini 新對話。
 
 ## BUG-009：Windows 房主即時轉播嚴重掉幀，NVIDIA 編碼器沒有使用量
 
