@@ -41,6 +41,10 @@ export interface ViewerPeerLink {
   onDataChannel(handler: (channel: RtcDataChannel) => void): Unsubscribe;
   readonly sctpMaxMessageSize: number | null;
   getStats(): Promise<RTCStatsReport>;
+  /** 自己到房主的路徑（附錄 H，與房主端同一份判定）：只用來決定本機的中繼提示。 */
+  path(): "direct" | "relay" | "unknown";
+  /** ICE 狀態或選中的 pair 改變時通知。 */
+  onPathChange(handler: () => void): Unsubscribe;
   readonly closed: AbortSignal;
 }
 

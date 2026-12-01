@@ -4,6 +4,7 @@
  * 房間層在「原片直送（實驗）」開啟時，把 `hook` 交給 `createHostTransport({ passthrough })`；
  * 關閉時不交（傳輸層行為完全不變）。每次換片配發新的 `config`。
  */
+import { sentVideoHeight } from "@project/shared";
 import { ptLog } from "../protocol/debug";
 import { resolvePassthroughSource } from "../../source/passthrough-source";
 import type { HostPassthroughHook, HostPeerLink } from "../../transport";
@@ -14,6 +15,7 @@ import { SwarmHost } from "../swarm/host";
 import type { SwarmHostRequest } from "../swarm/host-pairs";
 import type { SignalAck } from "../../../lib/signal";
 import { TranscodeManager } from "../transcode/manager";
+import { sourceHeight } from "./config-message";
 import { HostStateTracker, type HostStateEnv } from "./host-state";
 import { HostPeerSession, type PeerSource } from "./peer-session";
 import { SegmentStore } from "./segment-store";
@@ -37,6 +39,8 @@ export interface PassthroughHostView {
   uploadBps: number;
   /** 全房等待中的名單（附錄 I）；沒有等待時 null。 */
   waiting: readonly string[] | null;
+  /** 經 TURN 的第二、三層收看者 → 送出解析度（如 `1080P`，不明時空字串）；只在房主本機（附錄 H）。 */
+  relayed: Readonly<Record<string, string>>;
 }
 
 const realEnv = (): HostStateEnv & {
@@ -70,6 +74,7 @@ export class PassthroughHost {
     reasons: {},
     uploadBps: 100e6,
     waiting: null,
+    relayed: {},
   };
   private wait = new RoomWaitController();
   private waitTimer: unknown = null;
@@ -77,6 +82,8 @@ export class PassthroughHost {
   private selfAction = 0;
   /** 第三層的現行 P2P maxBitrate（房間畫質解析後）。 */
   private liveBitrate = 8_000_000;
+  /** 第三層的目標高度（null = 原片解析度）。 */
+  private liveHeight: number | null = null;
   private rebalancing = false;
   /** 第二層（ADR 0007 D6）：一種畫質只轉一份。 */
   private transcode = new TranscodeManager(() => ++this.config);
@@ -114,6 +121,8 @@ export class PassthroughHost {
   /** 房間畫質（已解析的編碼目標）；低於片源時全房改第二層（D8）。 */
   setRoomTarget(target: RoomTarget) {
     this.liveBitrate = target.maxBitrate;
+    this.liveHeight = target.targetHeight;
+    this.refreshRelay();
     this.transcode.setTarget(target);
     if (!this.transcode.pending) this.rebalance();
   }
@@ -242,6 +251,36 @@ export class PassthroughHost {
     if (reason) reasons[memberId] = reason;
     else delete reasons[memberId];
     this.update({ tiers: { ...this.view.tiers, [memberId]: tier }, reasons });
+    this.refreshRelay();
+  }
+
+  /** 房主成員列表的「中繼・轉碼／即時轉播 {解析度}」（附錄 H）：路徑判定與原片閘門同一份。 */
+  private refreshRelay() {
+    const relayed: Record<string, string> = {};
+    for (const s of this.sessions.values()) {
+      const tier = s.tier;
+      if (
+        s.link.path() !== "relay" ||
+        (tier !== "transcode" && tier !== "live")
+      )
+        continue;
+      const source = tier === "transcode" ? s.currentSource : this.source;
+      const height =
+        tier === "transcode"
+          ? source && sourceHeight(source)
+          : sentVideoHeight(
+              (source && sourceHeight(source)) ?? 0,
+              this.liveHeight,
+            );
+      relayed[s.link.memberId] = height ? `${height}P` : "";
+    }
+    const old = this.view.relayed;
+    const keys = Object.keys(relayed);
+    if (
+      keys.length !== Object.keys(old).length ||
+      keys.some((k) => old[k] !== relayed[k])
+    )
+      this.update({ relayed });
   }
 
   /** 房主在畫質面板選的上傳頻寬；改了就重新分配。 */
@@ -316,6 +355,7 @@ export class PassthroughHost {
         const current = this.sessions.get(link);
         if (current) this.swarm.update(current);
         this.rebalance();
+        this.refreshRelay();
       },
       onSwarm: (s, m) => this.swarm.control(s, m),
       onSegment: (s, m) => this.swarm.announce(s, m),
@@ -370,6 +410,7 @@ export class PassthroughHost {
           void _why;
           this.update({ tiers: rest, reasons });
         }
+        this.refreshRelay();
       },
       { once: true },
     );

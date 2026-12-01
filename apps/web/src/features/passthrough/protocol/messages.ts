@@ -139,6 +139,9 @@ export const configSchema = z.object({
   chunk: uint.optional(),
   video: trackConfig.optional(),
   audio: trackConfig.optional(),
+  /** 送出影像的高度（像素）與影像位元率（bit/s）：收看端的中繼提示用（附錄 H）。 */
+  height: uint.optional(),
+  videoBitrate: uint.optional(),
   /** 封裝位移 O（整數秒）。 */
   offset: uint.optional(),
   start: time.optional(),

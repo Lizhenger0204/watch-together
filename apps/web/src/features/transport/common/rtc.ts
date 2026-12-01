@@ -120,6 +120,20 @@ export function isIceConnected(pc: RtcPeerConnection) {
   );
 }
 
+/** 連線路徑（ADR 0007 附錄 H）。原片閘門、經 TURN 的上限與收看端提示都用這一份判定。 */
+export type PeerPath = "direct" | "relay" | "unknown";
+
+/**
+ * ICE 連通且選中的 pair 兩端都不是 `relay` ⇒ `direct`；任一端 `relay` ⇒ `relay`；
+ * ICE restart 中（`restarting`）、沒連通或讀不到選中的 pair ⇒ `unknown`。
+ */
+export function peerPath(pc: RtcPeerConnection, restarting = false): PeerPath {
+  if (restarting || !isIceConnected(pc)) return "unknown";
+  const pair = pc.selectedCandidatePairTypes();
+  if (!pair) return "unknown";
+  return pair.local === "relay" || pair.remote === "relay" ? "relay" : "direct";
+}
+
 // ── 瀏覽器 adapter ──────────────────────────────────────
 
 function toKind(track: MediaStreamTrack | null): "audio" | "video" {

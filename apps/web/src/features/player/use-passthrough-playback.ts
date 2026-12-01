@@ -4,7 +4,10 @@ import {
   useSyncExternalStore,
   type RefObject,
 } from "react";
-import type { PassthroughViewer } from "../passthrough/viewer/engine";
+import type {
+  PassthroughViewer,
+  RelayInfo,
+} from "../passthrough/viewer/engine";
 
 /**
  * 原片直送（ADR 0007 第一層）時，`<video>` 交給 MSE 引擎（不設 `srcObject`）；
@@ -22,6 +25,8 @@ export function usePassthroughPlayback(
   degraded: boolean;
   /** MSE 模式時的標籤：原片直送或轉碼。 */
   label: string;
+  /** 經 TURN 觀看（第二、三層）時的提示資料（附錄 H）。 */
+  relay: RelayInfo | null;
 } {
   const tier = useSyncExternalStore(engine.subscribe, engine.getTier);
   const passthrough = tier === "passthrough";
@@ -61,5 +66,6 @@ export function usePassthroughPlayback(
   }, [degraded]);
   const mse = useSyncExternalStore(engine.subscribe, engine.getMseTier);
   const label = mse === "transcode" ? "轉碼" : "原片直送";
-  return { passthrough, waitNotice, degraded, label };
+  const relay = useSyncExternalStore(engine.subscribe, engine.getRelay);
+  return { passthrough, waitNotice, degraded, label, relay };
 }

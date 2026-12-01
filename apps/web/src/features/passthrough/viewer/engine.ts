@@ -9,6 +9,11 @@ import type { ViewerPassthroughHook, ViewerPeerLink } from "../../transport";
 import { ViewerLinkSession, type ViewerTier } from "./link-session";
 import type { ViewerSwarm } from "../swarm/viewer";
 
+/** 經 TURN（中繼）觀看時的提示資料（ADR 0007 附錄 H）；只在本機使用。 */
+export type RelayInfo =
+  | { tier: "transcode"; height?: number; videoBitrate?: number }
+  | { tier: "live" };
+
 export class PassthroughViewer {
   readonly hook: ViewerPassthroughHook = {
     onPeerLink: (link) => this.addLink(link),
@@ -17,6 +22,8 @@ export class PassthroughViewer {
   private video: HTMLVideoElement | null = null;
   private armed = false;
   private tier: ViewerTier = "pending";
+  private link: ViewerPeerLink | null = null;
+  private relay: RelayInfo | null = null;
   private listeners = new Set<() => void>();
   onBlocked: (() => void) | null = null;
   /** 自己的 memberId（判斷全房等待名單 `state.waitingFor` 有沒有自己）。 */
@@ -32,16 +39,55 @@ export class PassthroughViewer {
   getTier = () => this.tier;
   /** MSE 模式時是原片或第二層（換 config 時也會通知）。 */
   getMseTier = () => this.session?.mseTier() ?? "passthrough";
+  /** 自己到房主的路徑是 relay 且在第二、三層時的提示資料；否則 null。 */
+  getRelay = () => this.relay;
 
   private setTier(tier: ViewerTier) {
     if (tier === this.tier && tier !== "passthrough") return;
     this.tier = tier;
+    this.refreshRelay();
+    this.notify();
+  }
+
+  private notify() {
     for (const listener of [...this.listeners]) listener();
+  }
+
+  /** 路徑判定與房主的原片閘門同一份（`ViewerPeerLink.path()`）。 */
+  private refreshRelay() {
+    const config = this.session?.config;
+    let next: RelayInfo | null = null;
+    if (this.link?.path() === "relay") {
+      if (this.tier === "live") next = { tier: "live" };
+      else if (this.tier === "passthrough" && config?.tier === "transcode")
+        next = {
+          tier: "transcode",
+          ...(config.height ? { height: config.height } : {}),
+          ...(config.videoBitrate ? { videoBitrate: config.videoBitrate } : {}),
+        };
+    }
+    const old = this.relay;
+    const same =
+      old === next ||
+      (old !== null &&
+        next !== null &&
+        old.tier === next.tier &&
+        (old.tier === "live" ||
+          (next.tier === "transcode" &&
+            old.height === next.height &&
+            old.videoBitrate === next.videoBitrate)));
+    if (same) return false;
+    this.relay = next;
+    return true;
   }
 
   private addLink(link: ViewerPeerLink) {
     ptLog("viewer link");
     this.session?.destroy();
+    this.link = link;
+    link.onPathChange(() => {
+      if (this.link === link && this.refreshRelay()) this.notify();
+    });
     this.setTier("pending");
     const session = new ViewerLinkSession(link, {
       video: () => this.video,
@@ -62,6 +108,7 @@ export class PassthroughViewer {
       () => {
         if (this.session !== session) return;
         this.session = null;
+        this.link = null;
         this.setTier("pending");
       },
       { once: true },

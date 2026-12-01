@@ -102,6 +102,8 @@ async function setup(
         },
         sctpMaxMessageSize: 262144,
         getStats: async () => new Map() as unknown as RTCStatsReport,
+        path: () => "direct" as const,
+        onPathChange: () => () => {},
         closed: viewerLife.signal,
       });
       deliver(viewerCtl);

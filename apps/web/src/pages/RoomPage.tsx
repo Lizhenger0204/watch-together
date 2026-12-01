@@ -138,7 +138,7 @@ function HostView({
                     : undefined,
                   panel: (
                     <QualityPanel
-                      quality={view.room.quality}
+                      quality={view.room?.quality ?? null}
                       pending={session.pendingQuality}
                       source={sourceInfo}
                       mode={view.room.mode}
@@ -327,6 +327,7 @@ function ViewerView({ room }: { room: Room }) {
         {viewer && (
           <ViewerPlayer
             viewer={viewer}
+            quality={view.room?.quality ?? null}
             hostName={host?.nickname ?? null}
             hostOnline={host?.online ?? false}
             hostPresent={Boolean(host)}

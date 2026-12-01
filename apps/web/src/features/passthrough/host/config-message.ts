@@ -5,6 +5,13 @@ import type { PeerSource } from "./peer-session-types";
 
 const SEG_PAGE = 300;
 
+/** 送出影像的高度：第二層用轉碼目標，原片用片源（附錄 H 的提示與房主標籤）。 */
+export function sourceHeight(source: PeerSource): number | null {
+  if (source.videoHeight) return source.videoHeight;
+  const entry = source.model.video.entry;
+  return entry.kind === "video" ? entry.height : null;
+}
+
 export function configMessages(
   source: PeerSource,
   chunk: number,
@@ -20,6 +27,7 @@ export function configMessages(
     };
   };
   const { interval } = model.timeline;
+  const height = sourceHeight(source);
   const out: HostMessage[] = [
     {
       type: "config",
@@ -35,6 +43,8 @@ export function configMessages(
         ? { audioStart: interval.audioStart, audioEnd: interval.audioEnd }
         : {}),
       bitrate: source.bitrate,
+      ...(height ? { height } : {}),
+      ...(source.videoBitrate ? { videoBitrate: source.videoBitrate } : {}),
       frame: model.video.frameSeconds,
       lastFrame: model.video.lastFrameSeconds,
       segments: model.plan.rows.length,
