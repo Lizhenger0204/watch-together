@@ -1,7 +1,7 @@
 import { Hono, type MiddlewareHandler } from "hono";
-import { getIceServers, type TurnEnv } from "./get-ice-servers";
+import { getIceServers, hasTurnServer, type TurnEnv } from "./get-ice-servers";
 
-export { getIceServers, type TurnEnv } from "./get-ice-servers";
+export { getIceServers, hasTurnServer, type TurnEnv } from "./get-ice-servers";
 
 interface IceRouteOptions<E extends { Bindings: TurnEnv }> {
   requireMember: MiddlewareHandler<E>;
@@ -17,6 +17,9 @@ export function createIceRoutes<E extends { Bindings: TurnEnv }>({
       env: (context.env as TurnEnv | undefined) ?? {},
       fetch: fetchTurn,
     });
-    return context.json({ iceServers }, 200, { "Cache-Control": "no-store" });
+    const hasTurn = hasTurnServer(iceServers);
+    return context.json({ iceServers, hasTurn }, 200, {
+      "Cache-Control": "no-store",
+    });
   });
 }

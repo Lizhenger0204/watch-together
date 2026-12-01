@@ -256,7 +256,17 @@ Windows、多位收看者、實際送滿 8 Mbps、分頁在背景時的表現列
 - **每位成員同時只等一份 answer**。首次從收到 `peer:request` 起算 15 秒，每次 restart 從送出該次 offer 起算 15 秒。期限內未收到相符的 answer 就結束這條連線。
 - answer 逾時或 3 次 restart 後仍無法恢復時，房主只在本機透過 `onPeerState` 發出 `{ memberId, state: 'failed' }`，透過 `onError` 回報帶 `memberId` 的 `PEER_FAILED`，並呼叫 `removePeer(memberId)`。
 - 房主踢人、或從 `room:members` 看到成員消失／`online: false` 時，房間層也呼叫冪等的 `removePeer(memberId)`，關閉連線並作廢該成員的協商代次。
-- `member:status` 一律由**收看者的房間層**回報該收看者自己的狀態。伺服器會以 `FORBIDDEN` 拒絕房主送出的 `member:status`。
+- `member:status` 一律由**收看者的房間層**回報該收看者自己的狀態（含失敗時的選填 `reason`）。伺服器會以 `FORBIDDEN` 拒絕房主送出的 `member:status`。
+- **房主成員列表連線狀態（BUG-007）**：房主房間層亦監聽 `transport.onPeerState` 與 `transport.onError`（`PEER_FAILED`），在本機記錄每位收看者的傳輸連線狀態與失敗原因，並與收看者回報的 `member:status` 合併呈現於成員列表（如「連線中」、「觀看中」、「連線失敗（無法直接連線）」等）；即使收看端尚未回報 `member:status`，房主仍可即時看到該收看者的連線狀態與失敗原因。
+
+**收看者 ICE 連線逾時、失敗分類與自動重試（P2P，BUG-007）**
+
+- 收看者送出 `answer` 後若 `iceConnectionState` 尚未進入 `connected`／`completed`，啟動 `ICE_CONNECT_TIMEOUT_MS`（15 秒）計時；每次收到新的 offer／ICE restart 時重設計時，連通、進入 `failed` 或結束連線時清除。
+- `iceConnectionState === 'failed'` 或超過 15 秒仍未連通時，收看者不得無限停留在「連線中」：轉為 `failed` 並發出 `TransportError('PEER_FAILED', ..., { reason })`：
+  - 若該次 `GET /api/rooms/:roomId/ice` 回應 `hasTurn === false`（僅提供 STUN），原因為 `no_direct_connection`，提示「無法和房主直接連線。收看端若連的是房主電腦開的熱點，或雙方的網路限制直連，就可能發生。」——維持免金鑰輕量定位，**不得將「請設定 TURN」作為解法提示**。
+  - 若有 TURN（`hasTurn === true`），逾時為 `ice_timeout`、失敗為 `ice_failed`，提示影音連線逾時／失敗並引導重試。
+- 收看者房間層在 P2P 連線失敗（`PEER_FAILED`／`ICE_UNAVAILABLE`）時自動有限次重試（最多 2 次，退避 2 秒、4 秒）；重試等待期間畫面維持顯示失敗原因與重試狀態，且可隨時手動按「重新連線」立即重試（並歸零重試次數）。達上限後停在失敗畫面供手動重試；連通為 `playing` 後歸零次數。
+- **關閉原片直送時**：`createPeerConnection({ iceServers })`、候選收集與 `iceTransportPolicy` 與既有版本完全一致，不改動任何 ICE 行為。
 
 **收看者等待第一份 offer（P2P）**
 
@@ -302,7 +312,7 @@ Windows、多位收看者、實際送滿 8 Mbps、分頁在背景時的表現列
 
 ## 5. ICE 設定（`apps/signal/src/ice/`）
 
-- `GET /api/rooms/:roomId/ice` 回傳 `{ iceServers }`，客戶端在**每次建立連線前**取得（TURN 憑證有時效）。前端用 `features/transport/common/ice.ts` 的 `fetchIceServers(roomId, token)`。
+- `GET /api/rooms/:roomId/ice` 回傳 `{ iceServers, hasTurn }`（`hasTurn` 指出本次回應是否包含 TURN，未設定或回落純 STUN 時為 `false`），客戶端在**每次建立連線前**取得（TURN 憑證有時效）。前端用 `features/transport/common/ice.ts` 的 `fetchIceConfig(roomId, token)`／`fetchIceServers(roomId, token)`。
 - STUN：`stun:stun.cloudflare.com:3478`，再加一個中國大陸可用的 STUN（候選如 `stun:stun.miwifi.com:3478`，上線前實測）。**不可只用 Google STUN**。
 - TURN：Cloudflare TURN 短效憑證（TTL 4 小時），由伺服器用 API 產生，金鑰存在 Workers secrets，不可出現在前端程式碼。回傳前過濾掉 port 53 的位址（瀏覽器會擋）。
 - 轉發模式同樣使用這份 ICE 設定。

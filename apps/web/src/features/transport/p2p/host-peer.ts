@@ -12,7 +12,7 @@ import {
   browserCodecCapabilities,
   browserPeerConnectionFactory,
   isIceConnected,
-  loadIceServers,
+  loadIceConfig,
   mapH264BaselineOffer,
   peerPath,
   PT_CONTROL_LABEL,
@@ -58,6 +58,7 @@ export class HostPeer {
   private phase: "preparing" | "waiting" | "applying" | "answered" =
     "preparing";
   private restarts = 0;
+  private hasTurn = false;
   private playing = false;
   private answerTimer?: ReturnType<typeof setTimeout>;
   private disconnectTimer?: ReturnType<typeof setTimeout>;
@@ -124,8 +125,12 @@ export class HostPeer {
 
   private async connect(round: Negotiation) {
     try {
-      const iceServers = await loadIceServers(this.options, round.signal);
+      const { iceServers, hasTurn } = await loadIceConfig(
+        this.options,
+        round.signal,
+      );
       if (!round.active) return;
+      this.hasTurn = hasTurn;
       const pc = (
         this.options.createPeerConnection ?? browserPeerConnectionFactory
       )({ iceServers });
@@ -242,7 +247,12 @@ export class HostPeer {
         pc.connectionState === "failed" &&
         isIceConnected(pc)
       ) {
-        this.fail(new TransportError("PEER_FAILED", "影音連線失敗"));
+        this.fail(
+          new TransportError("PEER_FAILED", "影音連線失敗", {
+            memberId: this.memberId,
+            reason: "ice_failed",
+          }),
+        );
       }
     };
   }
@@ -379,7 +389,12 @@ export class HostPeer {
   private armAnswerTimer(round: Negotiation) {
     this.answerTimer = setTimeout(() => {
       if (round.active)
-        this.fail(new TransportError("PEER_FAILED", "等待收看者回應逾時"));
+        this.fail(
+          new TransportError("PEER_FAILED", "等待收看者回應逾時", {
+            memberId: this.memberId,
+            reason: "offer_timeout",
+          }),
+        );
     }, ANSWER_TIMEOUT_MS);
   }
 
@@ -435,7 +450,16 @@ export class HostPeer {
     // Never supersede an unanswered offer. Its own deadline still applies.
     if (this.phase !== "answered") return;
     if (this.restarts >= MAX_RESTARTS) {
-      this.fail(new TransportError("PEER_FAILED", "ICE 重新連線失敗"));
+      this.fail(
+        new TransportError(
+          "PEER_FAILED",
+          this.hasTurn ? "ICE 重新連線失敗" : "無法和收看者直接連線",
+          {
+            memberId: this.memberId,
+            reason: this.hasTurn ? "ice_failed" : "no_direct_connection",
+          },
+        ),
+      );
       return;
     }
     this.restarts++;

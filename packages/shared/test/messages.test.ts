@@ -5,6 +5,7 @@ import {
   PROTOCOL_VERSION,
   SDP_MAX_LENGTH,
   createRoomRequestSchema,
+  iceResponseSchema,
   joinRoomRequestSchema,
   parseClientMessage,
   parseServerMessage,
@@ -340,5 +341,39 @@ describe("REST 與常數", () => {
         false,
       );
     }
+  });
+
+  test("ICE 回應支援選填 hasTurn，member:status 支援選填失敗原因 reason", () => {
+    expect(
+      iceResponseSchema.parse({
+        iceServers: [{ urls: "stun:stun.cloudflare.com:3478" }],
+      }),
+    ).toEqual({ iceServers: [{ urls: "stun:stun.cloudflare.com:3478" }] });
+    expect(
+      iceResponseSchema.parse({
+        iceServers: [{ urls: "stun:stun.cloudflare.com:3478" }],
+        hasTurn: false,
+      }),
+    ).toEqual({
+      iceServers: [{ urls: "stun:stun.cloudflare.com:3478" }],
+      hasTurn: false,
+    });
+    expect(
+      client({
+        type: "member:status",
+        state: "failed",
+        reason: "no_direct_connection",
+      }),
+    ).toMatchObject({
+      ok: true,
+      message: {
+        type: "member:status",
+        state: "failed",
+        reason: "no_direct_connection",
+      },
+    });
+    expect(
+      client({ type: "member:status", state: "failed", reason: "unknown" }).ok,
+    ).toBe(false);
   });
 });

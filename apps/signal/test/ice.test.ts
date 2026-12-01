@@ -181,5 +181,24 @@ test("serves ICE configuration with no-store after member middleware allows acce
   expect(response.headers.get("Cache-Control")).toBe("no-store");
   expect(iceResponseSchema.parse(await response.json())).toEqual({
     iceServers: [...stunServers, turnServer],
+    hasTurn: true,
   });
+
+  // 沒有 TURN secrets 時只回 STUN，且 hasTurn 為 false。
+  const log = vi.spyOn(console, "log").mockImplementation(() => {});
+  const stunOnly = await app.request(
+    "/api/ice",
+    {
+      headers: { Authorization: "Bearer fake-member" },
+    },
+    {},
+  );
+  expect(stunOnly.status).toBe(200);
+  expect(iceResponseSchema.parse(await stunOnly.json())).toEqual({
+    iceServers: stunServers,
+    hasTurn: false,
+  });
+  expect(log).toHaveBeenCalledWith(
+    '{"event":"ice.turn_fallback","reason":"not_configured"}',
+  );
 });

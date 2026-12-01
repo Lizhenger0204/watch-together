@@ -26,6 +26,7 @@ describe("member:status 轉送", () => {
         memberId: "a",
         status: {
           state: "playing",
+          reason: undefined,
           bitrateKbps: 15000,
           rttMs: undefined,
           packetLoss: undefined,
@@ -34,6 +35,29 @@ describe("member:status 轉送", () => {
         },
       },
     ]);
+  });
+
+  test("轉送 failed 狀態的失敗原因 reason，拒絕未知 reason", () => {
+    const parsed = clientMemberStatusMessageSchema.parse({
+      type: "member:status",
+      state: "failed",
+      reason: "no_direct_connection",
+    });
+    const out = onMessage(roomWith(), "a", parsed, online, T0 + 1);
+    expect(sentTo(out.effects, "host")).toMatchObject([
+      {
+        type: "member:status",
+        memberId: "a",
+        status: { state: "failed", reason: "no_direct_connection" },
+      },
+    ]);
+    expect(
+      clientMessageSchema.safeParse({
+        type: "member:status",
+        state: "failed",
+        reason: "bogus",
+      }).success,
+    ).toBe(false);
   });
 
   test("舊版收看端（沒有新欄位）照舊轉送", () => {

@@ -12,6 +12,15 @@ export interface TurnEnv {
   TURN_KEY_TOKEN?: string;
 }
 
+/** 回報這份 ICE 清單是否包含任一 TURN 伺服器（turns?:）。 */
+export function hasTurnServer(servers: readonly IceServer[]): boolean {
+  return servers.some(({ urls }) =>
+    (typeof urls === "string" ? [urls] : urls).some((url) =>
+      /^turns?:.+/.test(url),
+    ),
+  );
+}
+
 interface IceDependencies {
   env: TurnEnv;
   fetch: typeof fetch;

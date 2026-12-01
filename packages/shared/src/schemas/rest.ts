@@ -75,5 +75,7 @@ export type RegenerateInviteCodeResponse = z.infer<
 // GET /api/rooms/:roomId/ice
 export const iceResponseSchema = z.object({
   iceServers: z.array(iceServerSchema),
+  /** 伺服器本次回應是否包含 TURN（僅 STUN 時為 false）；選填以維持向後相容。 */
+  hasTurn: z.boolean().optional(),
 });
 export type IceResponse = z.infer<typeof iceResponseSchema>;

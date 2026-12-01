@@ -135,8 +135,19 @@ export const memberStateSchema = z.enum([
 ]);
 export type MemberState = z.infer<typeof memberStateSchema>;
 
+export const memberFailureReasonSchema = z.enum([
+  "no_direct_connection",
+  "ice_timeout",
+  "ice_failed",
+  "offer_timeout",
+  "signal_error",
+]);
+export type MemberFailureReason = z.infer<typeof memberFailureReasonSchema>;
+
 export const memberStatusSchema = z.object({
   state: memberStateSchema,
+  /** state === "failed" 時的簡短失敗原因代碼；選填，舊版略過。 */
+  reason: memberFailureReasonSchema.optional(),
   bitrateKbps: z.number().min(0).optional(),
   rttMs: z.number().min(0).optional(),
   packetLoss: z.number().min(0).max(1).optional(),

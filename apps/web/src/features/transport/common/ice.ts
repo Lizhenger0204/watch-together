@@ -16,12 +16,27 @@ export interface FetchIceServersOptions {
   fetch?: (url: string, init?: RequestInit) => Promise<Response>;
 }
 
-/** 每次建連線前呼叫：取得 ICE servers。失敗一律拋 `TransportError("ICE_UNAVAILABLE")`。 */
-export async function fetchIceServers(
+export interface IceConfig {
+  iceServers: RTCIceServer[];
+  /** 伺服器本次回應是否包含 TURN（僅 STUN 時為 false）。 */
+  hasTurn: boolean;
+}
+
+/** 判斷這組 ICE servers 是否包含任一 TURN 伺服器。 */
+export function hasTurnServer(servers: readonly RTCIceServer[]): boolean {
+  return servers.some(({ urls }) =>
+    (typeof urls === "string" ? [urls] : urls).some((url) =>
+      /^turns?:.+/.test(url),
+    ),
+  );
+}
+
+/** 每次建連線前呼叫：取得 ICE servers 與 hasTurn。失敗一律拋 `TransportError("ICE_UNAVAILABLE")`。 */
+export async function fetchIceConfig(
   roomId: string,
   token: string,
   options: FetchIceServersOptions = {},
-): Promise<RTCIceServer[]> {
+): Promise<IceConfig> {
   const doFetch = options.fetch ?? fetch;
   let response: Response;
   try {
@@ -49,7 +64,40 @@ export async function fetchIceServers(
     throw new TransportError("ICE_UNAVAILABLE", "ICE 設定格式錯誤");
   }
   // shared 的 IceServer 與 DOM 的 RTCIceServer 欄位相同（urls/username/credential）。
-  return result.data.iceServers as RTCIceServer[];
+  const iceServers = result.data.iceServers as RTCIceServer[];
+  return {
+    iceServers,
+    hasTurn: result.data.hasTurn ?? hasTurnServer(iceServers),
+  };
+}
+
+/** 每次建連線前呼叫：取得 ICE servers。失敗一律拋 `TransportError("ICE_UNAVAILABLE")`。 */
+export async function fetchIceServers(
+  roomId: string,
+  token: string,
+  options: FetchIceServersOptions = {},
+): Promise<RTCIceServer[]> {
+  return (await fetchIceConfig(roomId, token, options)).iceServers;
+}
+
+/** 傳輸層建連線前取 ICE 設定（含 hasTurn）：有注入的 `fetchIceServers` 就用它（測試），否則打 API。 */
+export async function loadIceConfig(
+  options: {
+    fetchIceServers?: () => Promise<RTCIceServer[]>;
+    roomId: string;
+    token: string;
+  },
+  signal: AbortSignal,
+): Promise<IceConfig> {
+  try {
+    if (options.fetchIceServers) {
+      const iceServers = await options.fetchIceServers();
+      return { iceServers, hasTurn: hasTurnServer(iceServers) };
+    }
+    return await fetchIceConfig(options.roomId, options.token, { signal });
+  } catch {
+    throw new TransportError("ICE_UNAVAILABLE", "無法取得 ICE 設定");
+  }
 }
 
 /** 傳輸層建連線前取 ICE：有注入的 `fetchIceServers` 就用它（測試），否則打 API。 */
@@ -61,11 +109,5 @@ export async function loadIceServers(
   },
   signal: AbortSignal,
 ): Promise<RTCIceServer[]> {
-  try {
-    return await (options.fetchIceServers
-      ? options.fetchIceServers()
-      : fetchIceServers(options.roomId, options.token, { signal }));
-  } catch {
-    throw new TransportError("ICE_UNAVAILABLE", "無法取得 ICE 設定");
-  }
+  return (await loadIceConfig(options, signal)).iceServers;
 }
