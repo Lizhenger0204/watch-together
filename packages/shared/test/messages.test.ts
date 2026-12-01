@@ -40,6 +40,18 @@ describe("parseClientMessage：合法訊息", () => {
       packetLoss: 0.01,
     },
     { type: "member:status", state: "waiting" },
+    {
+      type: "member:status",
+      state: "failed",
+      reason: "no_direct_connection",
+      retry: 1,
+    },
+    {
+      type: "member:status",
+      state: "connecting",
+      reason: "no_offer",
+      retry: 3,
+    },
     { type: "chat:send", reqId: "3", text: "哈囉大家好" },
     { type: "chat:send", text: "x".repeat(CHAT_MAX_LENGTH) },
     { type: "ping" },
@@ -110,6 +122,14 @@ describe("parseClientMessage：不合法訊息", () => {
     [
       "state 不在列舉內",
       JSON.stringify({ type: "member:status", state: "dancing" }),
+    ],
+    [
+      "失敗原因不在列舉內",
+      JSON.stringify({ type: "member:status", state: "failed", reason: "x" }),
+    ],
+    [
+      "自動重試次數超出範圍",
+      JSON.stringify({ type: "member:status", state: "failed", retry: 0 }),
     ],
     ["聊天訊息為空字串", JSON.stringify({ type: "chat:send", text: "" })],
     [

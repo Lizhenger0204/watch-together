@@ -49,4 +49,48 @@ describe("playerStatus", () => {
     ).toEqual({ text: "等不到房主", tone: "error", reconnect: true });
     expect(playerStatus({ ...base, state: "failed" }).text).toBe("連線失敗。");
   });
+
+  test("BUG-007：自動重試時顯示原因、進度與重新連線按鈕", () => {
+    const retry = { attempt: 1, max: 3, errorMessage: "無法和房主直接連線。" };
+    expect(
+      playerStatus({
+        ...base,
+        state: "failed",
+        errorMessage: "無法和房主直接連線。",
+        retry: { ...retry, phase: "waiting" },
+      }),
+    ).toEqual({
+      text: "無法和房主直接連線。\n稍後自動重試（第 1／3 次）…",
+      tone: "error",
+      reconnect: true,
+    });
+    expect(
+      playerStatus({
+        ...base,
+        state: "connecting",
+        retry: { ...retry, phase: "connecting" },
+      }),
+    ).toEqual({
+      text: "無法和房主直接連線。\n正在自動重試（第 1／3 次）…",
+      tone: "info",
+      reconnect: true,
+    });
+    expect(
+      playerStatus({
+        ...base,
+        state: "failed",
+        errorMessage: "無法和房主直接連線。",
+        retry: { ...retry, attempt: 3, phase: "exhausted" },
+      }).text,
+    ).toBe(
+      "無法和房主直接連線。\n已自動重試 3 次，請確認網路後按「重新連線」。",
+    );
+    // 次數用完後再連線中（例如房主重新開播）不再顯示重試進度。
+    expect(
+      playerStatus({
+        ...base,
+        retry: { ...retry, attempt: 3, phase: "exhausted" },
+      }),
+    ).toMatchObject({ text: "連線中…", reconnect: false });
+  });
 });

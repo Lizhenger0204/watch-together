@@ -69,3 +69,12 @@ export async function loadIceServers(
     throw new TransportError("ICE_UNAVAILABLE", "無法取得 ICE 設定");
   }
 }
+
+/** 這組 ICE servers 有沒有 TURN（`turn:`／`turns:`）。沒有時連不上只會是網路限制直連（BUG-007）。 */
+export function hasTurnServer(servers: readonly RTCIceServer[]): boolean {
+  return servers.some(({ urls }) =>
+    (typeof urls === "string" ? [urls] : urls).some((url) =>
+      /^turns?:/i.test(url),
+    ),
+  );
+}

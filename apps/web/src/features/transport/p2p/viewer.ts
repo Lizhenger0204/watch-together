@@ -3,6 +3,7 @@ import type { CreateViewerTransport, ViewerTransportState } from "../index";
 import {
   browserPeerConnectionFactory,
   Emitter,
+  hasTurnServer,
   isIceConnected,
   loadIceServers,
   peerPath,
@@ -14,11 +15,33 @@ import {
 import type { ViewerPeerLink } from "../peer-link";
 import { Negotiation, peerError, subscribeUntilStopped } from "./negotiation";
 
+/** 送出 answer 後等待 ICE 連通的期限（streaming.md §3，BUG-007）。 */
+export const ICE_CONNECT_TIMEOUT_MS = 15_000;
+
+/** ICE 連不通（逾時或 failed）：依這次有沒有 TURN 說明原因，不要求設定 TURN（BUG-007）。 */
+export function iceFailureError(hasTurn: boolean): TransportError {
+  return hasTurn
+    ? new TransportError(
+        "PEER_FAILED",
+        "無法建立影音連線，可能是網路限制或連線不穩。",
+        { reason: "ice_failed" },
+      )
+    : new TransportError(
+        "PEER_FAILED",
+        "無法和房主直接連線。收看端若連的是房主電腦開的熱點，或雙方的網路限制直連，就可能發生。",
+        { reason: "no_direct_connection" },
+      );
+}
+
 interface Reception {
   round: Negotiation;
   sessionId?: string;
   pc?: RtcPeerConnection;
   answered: boolean;
+  /** 這條 PC 的 ICE servers 有沒有 TURN（同一條 PC 重新協商時沿用）。 */
+  hasTurn: boolean;
+  /** 送出 answer 後 ICE 仍未連通的逾時計時器。 */
+  connectTimer?: ReturnType<typeof setTimeout>;
   /**
    * 在已連通的同一條連線上重新協商（房主切換 Safari 模式）：媒體沒有中斷，
    * 新 answer 送出前 ICE 仍連通就維持 playing；真正斷線時照常回報 connecting。
@@ -105,8 +128,28 @@ export const createP2PViewerTransport: CreateViewerTransport = (options) => {
       remoteStream.removeTrack(track);
   }
 
+  function clearConnectTimer(reception: Reception | undefined) {
+    if (!reception?.connectTimer) return;
+    clearTimeout(reception.connectTimer);
+    reception.connectTimer = undefined;
+  }
+
+  function armConnectTimer(reception: Reception) {
+    if (reception.connectTimer !== undefined) return;
+    reception.connectTimer = setTimeout(() => {
+      reception.connectTimer = undefined;
+      if (
+        reception.round.active &&
+        (!reception.pc || !isIceConnected(reception.pc))
+      ) {
+        fail(reception.round, iceFailureError(reception.hasTurn));
+      }
+    }, ICE_CONNECT_TIMEOUT_MS);
+  }
+
   function closeReception() {
     if (!current) return;
+    clearConnectTimer(current);
     current.round.cancel();
     const pc = current.pc;
     current.link?.lifetime.abort();
@@ -138,14 +181,24 @@ export const createP2PViewerTransport: CreateViewerTransport = (options) => {
     if (pc.connectionState === "failed" && isIceConnected(pc)) {
       fail(reception.round, new TransportError("PEER_FAILED", "影音連線失敗"));
     } else if (pc.iceConnectionState === "failed") {
+      clearConnectTimer(reception);
       // Keep the receivers alive: the host may still send a restart offer on this PC.
-      setState("failed");
+      // Report the reason now so the room layer can show it and schedule a retry (BUG-007).
+      if (state !== "failed") {
+        setState("failed");
+        if (!destroyed)
+          events.emit("error", iceFailureError(reception.hasTurn));
+      }
     } else if (
       isIceConnected(pc) &&
       (reception.answered || reception.continuing)
-    )
+    ) {
+      clearConnectTimer(reception);
       setState("playing");
-    else setState("connecting");
+    } else {
+      setState("connecting");
+      if (reception.answered) armConnectTimer(reception);
+    }
   }
 
   async function answer(reception: Reception, sdp: string) {
@@ -155,6 +208,7 @@ export const createP2PViewerTransport: CreateViewerTransport = (options) => {
       if (!pc) {
         const iceServers = await loadIceServers(options, round.signal);
         if (!round.active) return;
+        reception.hasTurn = hasTurnServer(iceServers);
         pc = (options.createPeerConnection ?? browserPeerConnectionFactory)({
           iceServers,
         });
@@ -211,8 +265,10 @@ export const createP2PViewerTransport: CreateViewerTransport = (options) => {
       (error) => fail(round, error),
       !reuse || previous.round.nextGatheringIsUnambiguous,
     );
-    if (reuse) previous.round.cancel();
-    else {
+    if (reuse) {
+      clearConnectTimer(previous);
+      previous.round.cancel();
+    } else {
       closeReception();
       clearTracks();
     }
@@ -222,11 +278,15 @@ export const createP2PViewerTransport: CreateViewerTransport = (options) => {
       sessionId,
       pc,
       answered: false,
+      hasTurn: reuse ? previous.hasTurn : false,
       continuing: Boolean(pc && isIceConnected(pc)),
       link: reuse ? previous.link : undefined,
     };
     current = reception;
-    if (!reception.continuing) setState("connecting");
+    // A restart on a PC whose ICE already failed stays "failed" until checking resumes,
+    // so the same failure is not reported twice (BUG-007).
+    if (!reception.continuing && pc?.iceConnectionState !== "failed")
+      setState("connecting");
     if (round.active) void answer(reception, data.sdp);
   }
 

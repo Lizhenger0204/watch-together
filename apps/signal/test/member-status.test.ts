@@ -31,9 +31,45 @@ describe("member:status 轉送", () => {
           packetLoss: undefined,
           tier: "passthrough",
           driftMs: -12.5,
+          reason: undefined,
+          retry: undefined,
         },
       },
     ]);
+  });
+
+  test("BUG-007：轉送失敗原因 reason 與自動重試次數 retry", () => {
+    const parsed = clientMemberStatusMessageSchema.parse({
+      type: "member:status",
+      state: "failed",
+      reason: "no_direct_connection",
+      retry: 2,
+    });
+    const out = onMessage(roomWith(), "a", parsed, online, T0 + 1);
+    expect(sentTo(out.effects, "host")).toMatchObject([
+      {
+        type: "member:status",
+        memberId: "a",
+        status: { state: "failed", reason: "no_direct_connection", retry: 2 },
+      },
+    ]);
+  });
+
+  test("BUG-007：未知 reason、非整數或超出範圍的 retry 被 schema 擋下", () => {
+    for (const extra of [
+      { reason: "bogus" },
+      { retry: 0 },
+      { retry: 11 },
+      { retry: 1.5 },
+    ]) {
+      expect(
+        clientMessageSchema.safeParse({
+          type: "member:status",
+          state: "failed",
+          ...extra,
+        }).success,
+      ).toBe(false);
+    }
   });
 
   test("舊版收看端（沒有新欄位）照舊轉送", () => {

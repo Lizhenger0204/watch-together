@@ -135,6 +135,17 @@ export const memberStateSchema = z.enum([
 ]);
 export type MemberState = z.infer<typeof memberStateSchema>;
 
+/** 收看端最近一次連線失敗的原因（BUG-007，streaming.md §3）。 */
+export const memberFailureReasonSchema = z.enum([
+  "no_direct_connection",
+  "ice_failed",
+  "no_offer",
+]);
+export type MemberFailureReason = z.infer<typeof memberFailureReasonSchema>;
+
+/** 收看端自動重試的次數上限（schema 容許值；實際次數由前端決定）。 */
+const MEMBER_STATUS_MAX_RETRY = 10;
+
 export const memberStatusSchema = z.object({
   state: memberStateSchema,
   bitrateKbps: z.number().min(0).optional(),
@@ -144,6 +155,10 @@ export const memberStatusSchema = z.object({
   tier: z.enum(["passthrough", "transcode", "live"]).optional(),
   /** 收看端相對房主的偏差（毫秒，正值＝超前）。 */
   driftMs: z.number().min(-600_000).max(600_000).optional(),
+  /** 最近一次連線失敗的原因（BUG-007）；選填，舊版略過。 */
+  reason: memberFailureReasonSchema.optional(),
+  /** 第幾次自動重試：failed＝等待重試，connecting＝重試中（BUG-007）。 */
+  retry: z.number().int().min(1).max(MEMBER_STATUS_MAX_RETRY).optional(),
 });
 export type MemberStatus = z.infer<typeof memberStatusSchema>;
 

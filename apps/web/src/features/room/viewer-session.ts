@@ -21,10 +21,11 @@ import {
   type TransportStats,
   type ViewerTransport,
 } from "../transport";
+import { retryStatus, ViewerRetry, type RetryView } from "./viewer-retry";
 
 // 收看者的房間層（streaming.md §3「收看者等待第一份 offer」「收看者手動重連」、§6、§8）：
 // 依 room:snapshot／stream:status／room:updated 建立與銷毀 viewer transport，
-// 緩衝訂閱就緒前到達的信令，計時等待首份 offer，並每 5 秒回報 member:status。
+// 緩衝訂閱就緒前到達的信令，計時等待首份 offer，P2P 連不上時自動重試（BUG-007），並每 5 秒回報 member:status。
 // 不依賴 React；SignalClient、傳輸工廠與計時器都可注入。
 
 /** 確認直播且訂閱就緒後，等房主第一份 offer 的期限（§3，建議 20 秒）。 */
@@ -61,6 +62,8 @@ export type ViewerSessionOptions = {
   requestNewSocket: () => void;
   createTransport?: CreateViewerTransport;
   timers?: SessionTimers;
+  /** 自動重試次數（跨 WebSocket 保留，由 use-room 持有）；省略時只在這個 session 內有效。 */
+  retry?: ViewerRetry;
 };
 
 export type ViewerView = {
@@ -72,6 +75,8 @@ export type ViewerView = {
   remoteStream: MediaStream | null;
   /** 讓 UI 顯示的錯誤（連線失敗、轉發不可用）。 */
   error: TransportError | null;
+  /** P2P 自動重試的進度（BUG-007）；沒有失敗過時為 null。 */
+  retry: RetryView | null;
 };
 
 const browserTimers: SessionTimers = {
@@ -102,13 +107,17 @@ export class ViewerSession {
   private stats: TransportStats | null = null;
   private error: TransportError | null = null;
   private buffering = false;
-  private lastReported: MemberState | null = null;
+  /** 上次回報的 state／reason／retry（任一變了就立刻回報）。 */
+  private lastReported: string | null = null;
+  private retryTimer: unknown = null;
+  private readonly retry: ViewerRetry;
   private destroyed = false;
   private view: ViewerView = {
     live: false,
     state: "waiting",
     remoteStream: null,
     error: null,
+    retry: null,
   };
   private readonly listeners = new Set<() => void>();
   private readonly createTransport: CreateViewerTransport;
@@ -120,6 +129,7 @@ export class ViewerSession {
   constructor(private readonly options: ViewerSessionOptions) {
     this.createTransport = options.createTransport ?? createViewerTransport;
     this.timers = options.timers ?? browserTimers;
+    this.retry = options.retry ?? new ViewerRetry();
     this.swarm = new ViewerSwarm({
       send: (message) => options.client.send(message),
       iceServers: (signal) =>
@@ -170,8 +180,15 @@ export class ViewerSession {
     this.publish();
   }
 
-  /** 收看者按「重新連線」。P2P 換新的 WebSocket；轉發直接重新拉取。 */
+  /** 收看者按「重新連線」：立即重試，自動重試次數歸零。 */
   reconnect() {
+    if (!this.member || this.destroyed) return;
+    this.retry.reset();
+    this.restart();
+  }
+
+  /** P2P 換新的 WebSocket；轉發直接重新拉取。 */
+  private restart() {
     if (!this.member || this.destroyed) return;
     if (this.mode === "p2p") {
       this.destroy();
@@ -220,6 +237,7 @@ export class ViewerSession {
         this.live = message.stream.live;
         this.lastReported = null;
         if (!this.member) return;
+        if (!this.live || this.mode !== "p2p") this.retry.reset();
         this.swarm.auth(message.you.memberId);
         this.startStatusTimer();
         if (this.live) {
@@ -240,6 +258,7 @@ export class ViewerSession {
         } else if (!message.live) {
           this.live = false;
           this.teardown();
+          this.retry.reset();
         }
         // 直播中更新片名等重複的開播廣播不重設計時（§3）。
         this.publish();
@@ -248,6 +267,7 @@ export class ViewerSession {
         if (!this.member || message.room.mode === this.mode) return;
         this.mode = message.room.mode;
         this.teardown();
+        this.retry.reset();
         if (this.live) this.connect();
         else this.prepare();
         this.publish();
@@ -293,7 +313,12 @@ export class ViewerSession {
     transport.onState((state) => {
       if (!current()) return;
       this.transportState = state;
-      if (state === "playing") this.error = null;
+      if (state === "playing") {
+        // 連上了（含房主 ICE restart 救回）：取消等待中的重試，次數歸零。
+        this.error = null;
+        this.cancelRetry();
+        this.retry.reset();
+      }
       this.publish();
     });
     transport.onStats((stats) => {
@@ -302,6 +327,7 @@ export class ViewerSession {
     transport.onError((error) => {
       if (!current() || error.code === "STREAM_NOT_LIVE") return;
       this.error = error;
+      this.scheduleRetry(error);
       this.publish();
     });
     return transport;
@@ -332,7 +358,8 @@ export class ViewerSession {
             this.fail(
               new TransportError(
                 "PEER_FAILED",
-                "等不到房主的連線，請按「重新連線」再試一次。",
+                "等不到房主的連線，可能是房主的網路不穩。",
+                { reason: "no_offer" },
               ),
             );
           }, FIRST_OFFER_TIMEOUT_MS);
@@ -374,7 +401,7 @@ export class ViewerSession {
     this.handler(message);
   }
 
-  /** 拆掉傳輸並顯示失敗，等收看者按「重新連線」。 */
+  /** 拆掉傳輸並顯示失敗；P2P 會自動重試，次數用完就等收看者按「重新連線」。 */
   private fail(error: unknown) {
     this.teardown();
     this.transportState = "failed";
@@ -382,11 +409,29 @@ export class ViewerSession {
       error instanceof TransportError
         ? error
         : new TransportError("PEER_FAILED", "影音連線失敗", { cause: error });
+    this.scheduleRetry(this.error);
     this.publish();
+  }
+
+  /** P2P 失敗後排一次自動重試（§3，BUG-007）；已在等待或次數用完時不排。 */
+  private scheduleRetry(error: TransportError) {
+    if (this.mode !== "p2p" || this.retryTimer !== null) return;
+    const delay = this.retry.fail(error);
+    if (delay === null) return;
+    this.retryTimer = this.timers.setTimeout(() => {
+      this.retryTimer = null;
+      this.restart();
+    }, delay);
+  }
+
+  private cancelRetry() {
+    this.timers.clearTimeout(this.retryTimer);
+    this.retryTimer = null;
   }
 
   private teardown() {
     this.generation += 1;
+    this.cancelRetry();
     this.timers.clearTimeout(this.offerTimer);
     this.offerTimer = null;
     this.transport?.destroy();
@@ -416,11 +461,23 @@ export class ViewerSession {
     );
   }
 
-  /** §8：送自己的 state 與有值的統計欄位。 */
+  private retryView() {
+    return this.retry.view(this.retryTimer !== null);
+  }
+
+  private statusKey(state: MemberState) {
+    const { reason, retry } = retryStatus(state, this.retryView(), this.error);
+    return `${state}|${reason ?? ""}|${retry ?? ""}`;
+  }
+
+  /** §8：送自己的 state 與有值的統計欄位；失敗與重試中另帶 reason／retry（BUG-007）。 */
   private report() {
     if (!this.member || this.destroyed) return;
     const state = this.reportedState();
-    const status: MemberStatus = { state };
+    const status: MemberStatus = {
+      state,
+      ...retryStatus(state, this.retryView(), this.error),
+    };
     if ((state === "playing" || state === "buffering") && this.stats) {
       status.bitrateKbps = this.stats.bitrateKbps;
       if (this.stats.rttMs !== undefined) status.rttMs = this.stats.rttMs;
@@ -430,7 +487,7 @@ export class ViewerSession {
     // 原片直送（ADR 0007）：tier、driftMs；第一層的 bitrateKbps 取 pt-data 收到速率。
     const passthrough = this.passthrough.report();
     Object.assign(status, passthrough);
-    this.lastReported = state;
+    this.lastReported = this.statusKey(state);
     this.options.client.send({ type: "member:status", ...status });
   }
 
@@ -438,19 +495,25 @@ export class ViewerSession {
     if (this.destroyed) return;
     const state = this.reportedState();
     // 狀態一變就回報，不等下一次 5 秒（房主的成員列表才不會落後）。
-    if (this.member && state !== this.lastReported) this.report();
+    if (this.member && this.statusKey(state) !== this.lastReported)
+      this.report();
+    const retry = this.live && this.mode === "p2p" ? this.retryView() : null;
     const next: ViewerView = {
       live: this.live,
       state,
       remoteStream: this.transport?.remoteStream ?? null,
       error: this.error,
+      retry,
     };
     const prev = this.view;
     if (
       prev.live === next.live &&
       prev.state === next.state &&
       prev.remoteStream === next.remoteStream &&
-      prev.error === next.error
+      prev.error === next.error &&
+      prev.retry?.attempt === retry?.attempt &&
+      prev.retry?.phase === retry?.phase &&
+      prev.retry?.error === retry?.error
     ) {
       return;
     }

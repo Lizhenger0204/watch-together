@@ -391,8 +391,10 @@ export function onMessage(
         packetLoss,
         tier,
         driftMs,
+        reason,
+        retry,
       } = message;
-      // 逐欄重組（只轉 MemberStatus 的欄位）；tier／driftMs 是 ADR 0007 的選填欄位。
+      // 逐欄重組（只轉 MemberStatus 的欄位）；tier／driftMs（ADR 0007）與 reason／retry（BUG-007）是選填欄位。
       const status = {
         state: memberState,
         bitrateKbps,
@@ -400,6 +402,8 @@ export function onMessage(
         packetLoss,
         tier,
         driftMs,
+        reason,
+        retry,
       };
       return {
         state,
