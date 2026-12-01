@@ -15,7 +15,7 @@
 | BUG-006 | 原片約 38 Mbps，收看端卻持續接收約 95 Mbps | 人工實測（使用者回報，2026-12-01） | Gemini 修正、Claude 審查 | OPEN |
 | BUG-007 | Windows 房主 P2P 開播，同機無痕視窗看得到，同一個 Wi-Fi 的 Mac 一直「連線中」 | 人工實測（使用者回報，2026-12-01） | Gemini 修正、Claude 審查 | OPEN |
 | BUG-008 | Windows 房主幾乎所有片源，收看端都顯示「片源不支援原片直送」（`no-source`） | 人工實測（使用者回報，2026-12-01） | Gemini 修正（新對話，分支 `gemini/BUG-008-no-source`）、Claude 審查 | OPEN |
-| BUG-009 | Windows 房主即時轉播嚴重掉幀，工作管理員的 NVIDIA「Video Encode」沒有使用量 | 人工實測（使用者回報，2026-12-01） | Claude 診斷完成，待使用者資料 | OPEN |
+| BUG-009 | Windows 房主即時轉播嚴重掉幀，工作管理員的 NVIDIA「Video Encode」沒有使用量 | 人工實測（使用者回報，2026-12-01） | Claude 診斷；使用者把 Chrome 設成高效能後恢復 | 環境問題，待補說明 |
 
 ---
 
@@ -60,6 +60,7 @@ BUG-001～BUG-004 的詳細記錄（含當時的「修正前待確認」）已�
 - **現象**：原片直送，片源約 38 Mbps，收看端顯示接收約 95 Mbps，**整段播放一直維持在高位**，不是只有開頭或跳轉後。
 - **協調者線索（未驗證）**：95 Mbps 接近 `sender.ts` 的 `MAX_CHANNEL_RATE_BPS = 100 Mbps`。照附錄 C §4，超前量只有 `min(20 秒, 80 MiB)`，補滿後應降回原片速率，所以「持續 95」代表超前限制沒擋住，或同一段被重複請求／重送（例如 MSE 逐出後重抓、epoch 重來、散布重複），或收看端顯示的數字把別的流量也算進去。
 - **初步根因（Gemini 實測中，2026-12-01）**：配速倍率 `paceSteady 1.5`、`paceCatchup 6`（`allocate.ts`），收看端 `aligned` 判定常為 false 而持續以追趕倍率送（6×38 被 100 Mbps 上限截在約 95）。40 Mbps 測試片實測：開頭約 95、之後約 60 Mbps。
+- **新實測（2026-12-01）**：原片直送一啟動就嚴重掉幀，過一陣子掉到「即時轉播（控制頻道無回應）」（`silent`），之後即時轉播只剩個位數 Mbps。和 BUG-005 的「灌送 → SCTP 停頓 → `pt-ctl` 卡死」是同一種樣子，已請 Gemini 一併確認並修正。
 - **使用者決定（2026-12-01）**：**嚴格不超過原片位元率**，開頭與跳轉後也一樣；使用者接受開頭等待較久。需要改 passthrough.md 的配速規則。
 
 ## BUG-007：Windows 房主 P2P 開播，同一個 Wi-Fi 的 Mac 一直「連線中」
@@ -79,11 +80,12 @@ BUG-001～BUG-004 的詳細記錄（含當時的「修正前待確認」）已�
 - **現象**：Windows 房主試過電腦裡幾乎所有片源，收看端或成員列表一律顯示「片源不支援原片直送」，結果全部退回即時轉播。Mac 上的真 Chrome E2E 是通過的。
 - **協調者線索（未驗證）**：`no-source` 出現在 `HostPeerSession.source === null` 的時候。可能原因：`engine.setFile()` 分析失敗，這時房主開關區應該顯示 `sourceIssue`；開關的 `enabled` 實際上沒開，`use-passthrough-host.ts` 會傳 `null`；開播後才切換開關（`disabled: !idle`）；或 Windows 上 `resolvePassthroughSource`／`openSource` 有平台差異。需要使用者提供房主開關區的灰字原因。
 - **使用者補充（2026-12-01）**：每支片都在開播前就打開開關；Mac 收看端一律顯示「片源不支援」，房主端看起來沒有 `sourceIssue`。使用者要求另開新對話查明並修復，已交給 Gemini 新對話。
+- **使用者再補充（2026-12-01）**：把 Chrome 設成高效能並重開之後，原片直送有成功啟動過，所以 `no-source` 不是每次都發生，比較像跟狀態或時機有關。
 
 ## BUG-009：Windows 房主即時轉播嚴重掉幀，NVIDIA 編碼器沒有使用量
 
 - **狀態**：OPEN
 - **現象**：Windows 房主用即時轉播（第三層）播放，收看端嚴重掉幀。房主工作管理員的 NVIDIA GPU「Video Encode」沒有使用量。
 - **協調者線索（未驗證）**：Chrome 的 WebRTC 在 Windows 上可能用 OpenH264 軟體編碼，硬體編碼要看 MediaFoundation 和解析度條件。筆電雙顯卡時，Chrome 可能跑在內顯上，編碼器就是 Intel／AMD 內顯。10-bit 轉 8-bit 的前處理、4K HEVC 解碼也可能是瓶頸。需要 `chrome://webrtc-internals` 的 `encoderImplementation`、`qualityLimitationReason` 和 framesPerSecond。
-- **Claude 唯讀診斷（2026-12-01）**：最可能是 WebRTC 退回軟體 OpenH264。T-140 實測的預設 `42001f` 走 `D3D12VideoEncodeAccelerator`（NVENC），4K 穩定 24 fps；Safari 模式（`42e01f`）走 OpenH264，只有 18.2 fps。可能原因：房主開了 Safari 模式、硬體編碼初始化失敗後 Chrome 默默退回軟體、螢幕接在內顯或 Chrome 設成省電、NVENC 工作階段數上限、主執行緒 4K 10-bit 轉 8-bit 太重。待使用者提供 `webrtc-internals`（`encoderImplementation` 等）、`chrome://gpu`、Safari 模式與房間畫質設定，再決定修正方向。另一個附帶發現：animejanai＋`hevc_nvenc` 產生的 MP4 會因 edit list（`edit-video-start`）被擋，同一管線的 MKV 沒有問題。
+- **Claude 唯讀診斷（2026-12-01）**：最可能是 WebRTC 退回軟體 OpenH264。T-140 實測的預設 `42001f` 走 `D3D12VideoEncodeAccelerator`（NVENC），4K 穩定 24 fps；Safari 模式（`42e01f`）走 OpenH264，只有 18.2 fps。可能原因：房主開了 Safari 模式、硬體編碼初始化失敗後 Chrome 默默退回軟體、螢幕接在內顯或 Chrome 設成省電、NVENC 工作階段數上限、主執行緒 4K 10-bit 轉 8-bit 太重。待使用者提供 `webrtc-internals`（`encoderImplementation` 等）、`chrome://gpu`、Safari 模式與房間畫質設定，再決定修正方向。**使用者實測（2026-12-01）**：Windows「圖形設定」把 Chrome 設成高效能後，顯卡會正常編碼。所以這個 BUG 屬於環境問題，待補常見問題說明；之後可以考慮在房主面板顯示「硬體或軟體編碼」。另一個附帶發現：animejanai＋`hevc_nvenc` 產生的 MP4 會因 edit list（`edit-video-start`）被擋，同一管線的 MKV 沒有問題。
 
