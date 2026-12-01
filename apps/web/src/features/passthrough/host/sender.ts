@@ -8,6 +8,7 @@
  */
 import type { RtcDataChannel } from "../../transport";
 import {
+  FRAME_HEADER_BYTES,
   INIT_INDEX,
   KiB,
   PIECE_BYTES,
@@ -178,7 +179,7 @@ export class DataSender {
 
   private async pace(bytes: number) {
     const now = this.clock.now();
-    this.vt = this.vt === 0 ? now : Math.max(this.vt, now - 15);
+    this.vt = this.vt === 0 ? now : Math.max(this.vt, now - 50);
     if (this.vt > now + 15) await this.clock.sleep(this.vt - now - 15);
     const rate = Math.min(this.rateBps, MAX_CHANNEL_RATE_BPS);
     this.vt += ((bytes * 8) / rate) * 1000;
@@ -230,8 +231,9 @@ export class DataSender {
       let started = false;
       let aborted = false;
       for (const frame of framePiece(header, bytes, frameChunk)) {
-        await this.pace(frame.byteLength);
-        if (this.paceShared) await this.paceShared(frame.byteLength);
+        const payloadBytes = Math.max(0, frame.byteLength - FRAME_HEADER_BYTES);
+        await this.pace(payloadBytes);
+        if (this.paceShared) await this.paceShared(payloadBytes);
         await this.waitDrain();
         if (
           this.stopped ||
