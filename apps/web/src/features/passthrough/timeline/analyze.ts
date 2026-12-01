@@ -56,18 +56,43 @@ export interface Timeline {
 async function candidates(video: VideoInput): Promise<boolean[]> {
   const n = video.samples.length;
   const out = new Array<boolean>(n).fill(false);
-  let keyCount = 0;
-  for (const s of video.samples) if (s.key) keyCount++;
-  // HEVC 的 CRA 在多數 MP4／MKV 都會標成 key；只在長片幾乎沒標 key（≤ 1 個）時才全掃，
-  // 避免對數十萬格長片逐格讀檔。
-  const span =
-    n > 1 ? Math.abs(video.samples[n - 1]!.cts - video.samples[0]!.cts) : 0;
-  const scanAll =
-    video.codec === "hevc" &&
-    keyCount <= 1 &&
-    span > MAX_ENTRY_GAP_SECONDS * video.timescale;
+  const scan = new Uint8Array(n);
+  const maxGap = MAX_ENTRY_GAP_SECONDS * video.timescale;
+
+  if (video.codec === "hevc" && n > 0) {
+    const keys: number[] = [];
+    for (let i = 0; i < n; i++) {
+      if (video.samples[i]!.key) {
+        scan[i] = 1;
+        keys.push(i);
+      }
+    }
+    if (keys.length === 0) {
+      scan.fill(1);
+    } else {
+      // 只在相鄰 key（或片頭到首個 key、末個 key 到片尾）間距超過 10 秒的區間補掃未標 key 的樣本：
+      // 可找回 MP4Box 等把 CRA 放在 rap/sap 而不放 stss 的入口，同時避免對正常長片逐格讀檔。
+      const markRange = (from: number, to: number) => {
+        for (let i = from; i <= to; i++) scan[i] = 1;
+      };
+      if (video.samples[keys[0]!]!.cts - video.samples[0]!.cts > maxGap)
+        markRange(0, keys[0]!);
+      for (let k = 1; k < keys.length; k++) {
+        const prev = keys[k - 1]!;
+        const curr = keys[k]!;
+        if (video.samples[curr]!.cts - video.samples[prev]!.cts > maxGap)
+          markRange(prev, curr);
+      }
+      const last = keys[keys.length - 1]!;
+      if (video.samples[n - 1]!.cts - video.samples[last]!.cts > maxGap)
+        markRange(last, n - 1);
+    }
+  } else {
+    for (let i = 0; i < n; i++) if (video.samples[i]!.key) scan[i] = 1;
+  }
+
   for (let i = 0; i < n; i++) {
-    if (!scanAll && !video.samples[i]!.key) continue;
+    if (!scan[i]) continue;
     const types = nalUnitTypes(
       await video.sampleData(i),
       video.lengthSize,

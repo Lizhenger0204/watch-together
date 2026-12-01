@@ -398,7 +398,7 @@ export class PassthroughHost {
   }
 
   private rebalance() {
-    if (this.rebalancing) return;
+    if (this.rebalancing || !this.source || this.view.analyzing) return;
     this.rebalancing = true;
     try {
       for (const session of this.sessions.values()) session.applyBudget();

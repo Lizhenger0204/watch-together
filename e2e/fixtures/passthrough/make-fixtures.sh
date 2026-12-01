@@ -53,3 +53,17 @@ $FF -f lavfi -i 'color=c=0x244060:size=3840x2160:rate=12' -f lavfi -i 'sine=freq
   -t 8 -vf 'drawbox=x=200:y=200:w=360:h=160:color=white:t=fill' -pix_fmt yuv420p \
   -c:v libx264 -preset ultrafast -threads 4 -g 24 -keyint_min 24 -sc_threshold 0 -bf 0 \
   -c:a aac -b:a 64k -movflags +faststart h264-2160p-8s-aac.mp4
+
+# 9. BUG-005：Open-GOP HEVC（帶 RASL 的 CRA）8 秒 MKV（< 20 KB，過 pre-commit），與三支音訊偏移 MP4（≤ 1 MB）。
+$FF -f lavfi -i 'color=c=0x244060:size=160x90:rate=12:duration=8' -f lavfi -i 'sine=frequency=440:sample_rate=16000:duration=8' \
+  -c:v libx265 -preset ultrafast -x265-params 'open-gop=1:keyint=24:min-keyint=24:scenecut=0:bframes=3:log-level=error' -crf 44 \
+  -c:a aac -ac 1 -b:a 6k hevc-open-gop-8s.mkv
+$FF -f lavfi -i 'testsrc2=size=320x180:rate=24:duration=10' -itsoffset 0.05 -f lavfi -i 'sine=frequency=440:sample_rate=48000:duration=9.95' \
+  -map 0:v -map 1:a -c:v libx265 -tag:v hvc1 -preset ultrafast -x265-params 'open-gop=0:keyint=48:min-keyint=48:scenecut=0:log-level=error' -crf 32 \
+  -c:a aac -b:a 48k -movflags +faststart hevc-audio-late-50ms.mp4
+$FF -f lavfi -i 'testsrc2=size=320x180:rate=24:duration=10' -f lavfi -i 'sine=frequency=440:sample_rate=48000:duration=9.95' \
+  -map 0:v -map 1:a -c:v libx265 -tag:v hvc1 -preset ultrafast -x265-params 'open-gop=0:keyint=48:min-keyint=48:scenecut=0:log-level=error' -crf 32 \
+  -c:a aac -b:a 48k -movflags +faststart hevc-audio-short-50ms.mp4
+$FF -f lavfi -i 'testsrc2=size=320x180:rate=24:duration=10' -f lavfi -i 'sine=frequency=440:sample_rate=48000:duration=8' \
+  -map 0:v -map 1:a -c:v libx265 -tag:v hvc1 -preset ultrafast -x265-params 'open-gop=0:keyint=48:min-keyint=48:scenecut=0:log-level=error' -crf 32 \
+  -c:a aac -b:a 48k -movflags +faststart hevc-audio-short-2s.mp4

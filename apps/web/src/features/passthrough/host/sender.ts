@@ -209,6 +209,8 @@ export class DataSender {
         index: request.index ?? INIT_INDEX,
         reqId: request.reqId,
       };
+      const channel = this.channel;
+      let started = false;
       let aborted = false;
       for (const frame of framePiece(header, bytes, this.chunk)) {
         await this.pace(frame.byteLength);
@@ -216,21 +218,29 @@ export class DataSender {
         await this.waitDrain();
         if (
           this.stopped ||
-          !this.gateOpen ||
-          this.channel.readyState !== "open"
+          this.channel !== channel ||
+          channel.readyState !== "open"
         )
           return;
-        if (!this.queue.includes(request) || request.expires?.()) {
-          aborted = true;
-          break;
+        // 附錄 F §2／§3：取消、過期、關閘只在小塊邊界（第 0 幀送出前）生效；
+        // 已開始送出的小塊必須送完，否則收看端 PieceAssembler 會判 frame-not-contiguous 違規。
+        if (!started) {
+          if (!this.gateOpen) return;
+          if (!this.queue.includes(request) || request.expires?.()) {
+            aborted = true;
+            break;
+          }
+          started = true;
         }
-        this.channel.send(frame);
+        channel.send(frame);
       }
       if (aborted) continue;
       this.sentBytes += bytes.byteLength;
       request.sent?.(bytes.byteLength);
-      this.nextPiece.set(request.reqId, piece + 1);
-      if (piece + 1 >= request.pieces[1]) this.cancel(request.reqId);
+      if (this.queue.includes(request)) {
+        this.nextPiece.set(request.reqId, piece + 1);
+        if (piece + 1 >= request.pieces[1]) this.cancel(request.reqId);
+      }
     }
   }
 }
