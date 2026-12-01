@@ -331,7 +331,7 @@ export class ViewerLinkSession {
     const sink = this.sink!;
     this.receiver = createLinkReceiver({
       position: m,
-      maxReceiveRateBps: config.bitrate,
+      mediaBps: config.bitrate,
       sink,
       rows: this.rows,
       segments: this.segs,

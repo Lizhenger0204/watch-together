@@ -3,6 +3,8 @@
  *
  * - 每次只送一塊；送完一塊重新挑下一塊（依片段開始時間，INIT 最優先），不在小塊中間插入。
  * - 配速：`vt` 不超前現在 15 ms 以上；每塊送出後 `vt += bytes × 8 / rate`；`vt` 最多落後現在 50 ms。
+ *   `rate = min(paceFactor × 請求的局部位元率 b_k, capBps, 100 Mbps)`（附錄 C §4 條件 1）；
+ *   請求沒帶 `localBps` 時只受 `capBps` 與 100 Mbps 限制。
  * - 背壓：`bufferedAmount > 256 KiB` 時等 `bufferedamountlow`（門檻 64 KiB），且 `pt-ctl` 有待送資料時禮讓。
  * - `cancel` 在下一個小塊邊界生效；閘門關著時不送任何原片資料（附錄 H）。
  */
@@ -15,6 +17,7 @@ import {
   pieceCount,
 } from "../protocol/constants";
 import { FrameKind, framePiece, type Track } from "../protocol/frame";
+import { PACE } from "../budget/pace";
 import type { PackagedSegment } from "./segment-store";
 
 type RequestRange = {
@@ -26,6 +29,8 @@ type RequestRange = {
   pieces: [number, number];
   /** 片段開始時間（秒），INIT 為 -Infinity。 */
   start: number;
+  /** 這塊所屬時段的局部位元率 `b_k`（bit/s，`budget/pace.ts`）。 */
+  localBps?: number;
   expires?: () => boolean;
   sent?: (bytes: number) => void;
 };
@@ -54,7 +59,7 @@ const CONTROL_YIELD_MS = 10;
  * Chrome 的 dcsctp 在 500 Mbps 上傳設定下若一次灌入 > 200 Mbps（如 6×40M = 240 Mbps），
  * 會觸發 UDP 掉包與 SCTP RTO 指數退避（實測停頓 9 秒以上），連帶把共用的 `pt-ctl` 鎖死
  * 導致收看端 `silent` 降層。限速在 100 Mbps 內可維持穩定 98+ Mbps（見 dc-bench.txt），
- * 40 Mbps 原片仍有 2.5× 追趕速度且不拖垮 `pt-ctl`。
+ * 局部位元率很高的段落（`1.05 × b_k` > 100 Mbps）也以此為上限，不拖垮 `pt-ctl`。
  */
 const MAX_CHANNEL_RATE_BPS = 100_000_000;
 
@@ -66,7 +71,10 @@ export class DataSender {
   private vt = 0;
   private gateOpen = true;
   sentBytes = 0;
-  rateBps = 8_000_000;
+  /** 預算或邊配額給的配速上限（bit/s）。 */
+  capBps = Infinity;
+  /** 追趕倍數 `f`（1.0 或 1.05，`budget/pace.ts`）。 */
+  paceFactor: number = PACE.catchup;
 
   constructor(
     private channel: RtcDataChannel,
@@ -177,12 +185,20 @@ export class DataSender {
     }
   }
 
-  private async pace(bytes: number) {
+  /** 這個請求此刻的配速（bit/s）。 */
+  rateFor(request: Pick<SendRequest, "localBps">): number {
+    const local =
+      request.localBps !== undefined && request.localBps > 0
+        ? this.paceFactor * request.localBps
+        : Infinity;
+    return Math.min(local, this.capBps, MAX_CHANNEL_RATE_BPS);
+  }
+
+  private async pace(bytes: number, request: SendRequest) {
     const now = this.clock.now();
     this.vt = this.vt === 0 ? now : Math.max(this.vt, now - 50);
     if (this.vt > now + 15) await this.clock.sleep(this.vt - now - 15);
-    const rate = Math.min(this.rateBps, MAX_CHANNEL_RATE_BPS);
-    this.vt += ((bytes * 8) / rate) * 1000;
+    this.vt += ((bytes * 8) / this.rateFor(request)) * 1000;
   }
 
   private async run() {
@@ -223,7 +239,7 @@ export class DataSender {
       const channel = this.channel;
       // 低位元率串流若仍一次送 64 KiB，單幀配速會把 vt 推超過 1.5 秒並拖垮同頻道請求；
       // 依目前配速把每幀上限縮到約 100 ms 的資料量（高位元率仍維持 this.chunk = 64 KiB）。
-      const effectiveRate = Math.min(this.rateBps, MAX_CHANNEL_RATE_BPS);
+      const effectiveRate = this.rateFor(request);
       const frameChunk = Math.min(
         this.chunk,
         Math.max(1024, Math.floor((effectiveRate / 8) * 0.1)),
@@ -232,7 +248,7 @@ export class DataSender {
       let aborted = false;
       for (const frame of framePiece(header, bytes, frameChunk)) {
         const payloadBytes = Math.max(0, frame.byteLength - FRAME_HEADER_BYTES);
-        await this.pace(payloadBytes);
+        await this.pace(payloadBytes, request);
         if (this.paceShared) await this.paceShared(payloadBytes);
         await this.waitDrain();
         if (

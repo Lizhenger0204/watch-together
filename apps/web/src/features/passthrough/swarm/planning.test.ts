@@ -139,3 +139,29 @@ it("caps per-edge rate and serializes multi-source pieces per recipient at maxRe
   expect(toC[1]!.rateBps).toBe(8 * M);
   expect(toC[1]!.start).toBeGreaterThanOrEqual(toC[0]!.end);
 });
+
+it("caps each recipient at its own f × b_k (1.05× while catching up, 1.0× once ahead)", () => {
+  const audience = ["a", "c", "d"].map((id) => ({
+    id,
+    uploadBps: 40 * M,
+    deadline: 60_000,
+    hasPiece: () => id === "a",
+  }));
+  const b = 10 * M;
+  const factor: Record<string, number> = { c: 1.05, d: 1 };
+  const { assignments } = schedulePieces({
+    audience,
+    roots: [],
+    sizes: [250_000],
+    now: 0,
+    hostRateBps: 0,
+    maxReceiveBps: (id) => b * (factor[id] ?? 1),
+    edgeTimes: new Map(),
+    recvTimes: new Map(),
+    edge: (from) =>
+      from === "a" ? { rateBps: 40 * M, signalingMs: 0 } : undefined,
+  });
+  const rate = (to: string) => assignments.find((a) => a.to === to)!.rateBps;
+  expect(rate("c")).toBeCloseTo(10.5 * M);
+  expect(rate("d")).toBe(10 * M);
+});

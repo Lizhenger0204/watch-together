@@ -165,7 +165,7 @@ describe("allocateBudget (appendix C §5)", () => {
     expect(r.seats.map((s) => s.tier)).toEqual([1, 3, 3]);
   });
 
-  it("strictly caps both steady and catching-up pacing at 1.0× source bitrate even with abundant upload", () => {
+  it("gives a budget ceiling (reserve + catch-up share), not a multiple of b; actual pace follows b_k", () => {
     const r = allocateBudget({
       ...base,
       uploadBps: 400 * M,
@@ -175,12 +175,13 @@ describe("allocateBudget (appendix C §5)", () => {
         { id: "joining", candidate: 1, catchingUp: true },
       ],
     });
+    // B = 280、預留 11 + 11 → A = 258，只分給還在追趕的人。
     const [steady, joining] = r.seats;
-    expect(steady!.rateBps).toBe(10 * M);
-    expect(joining!.rateBps).toBe(10 * M);
+    expect(steady!.rateBps).toBeCloseTo(11 * M);
+    expect(joining!.rateBps).toBeCloseTo(269 * M);
   });
 
-  it("reserves R_T for a late-joining TURN viewer before placing the others (appendix H) and caps relay pace at 1.0×", () => {
+  it("reserves R_T for a late-joining TURN viewer before placing the others (appendix H) and caps relay pace at its reserve", () => {
     const r = allocateBudget({
       ...base,
       audioBps: 0.19 * M,
@@ -196,7 +197,7 @@ describe("allocateBudget (appendix C §5)", () => {
       ["v2", 3],
       ["turn", 2],
     ]);
-    expect(r.seats[2]!.rateBps).toBeCloseTo(8.19 * M, 0);
+    expect(r.seats[2]!.rateBps).toBeCloseTo(1.1 * 8.19 * M, 0);
     const paced = r.seats.reduce(
       (sum, s) => sum + (s.rateBps ?? s.reserveBps),
       0,
@@ -204,7 +205,7 @@ describe("allocateBudget (appendix C §5)", () => {
     expect(paced).toBeLessThanOrEqual(r.budgetBps + 1);
   });
 
-  it("uses the delivered transcode bitrate as the 1.0× cap for both steady and catching-up viewers", () => {
+  it("uses the delivered transcode bitrate for the tier-2 reserve in the ceiling", () => {
     const { seats } = allocateBudget({
       ...base,
       uploadBps: 400 * M,
@@ -215,7 +216,9 @@ describe("allocateBudget (appendix C §5)", () => {
         { id: "joining", candidate: 2, catchingUp: true },
       ],
     });
-    expect(seats.map((s) => s.rateBps)).toEqual([8 * M, 8 * M]);
+    // 預留 8.8 + 8.8、B = 280 → A = 262.4 給追趕中的人。
+    expect(seats[0]!.rateBps).toBeCloseTo(8.8 * M);
+    expect(seats[1]!.rateBps).toBeCloseTo(271.2 * M);
   });
 
   it("puts a TURN viewer on tier 3 when tier 2 is unavailable or R_T does not fit", () => {
@@ -230,20 +233,20 @@ describe("allocateBudget (appendix C §5)", () => {
     ).toBe(3);
   });
 
-  it("does not exceed 1.0× source bitrate for low-bitrate films (no 8 Mbps floor)", () => {
+  it("never lets the ceilings exceed B for low-bitrate films (no 8 Mbps floor)", () => {
     const low = allocateBudget({
       ...base,
       uploadBps: 100 * M,
       sourceBps: 2 * M,
       viewers: [{ id: "a", candidate: 1, catchingUp: false }],
     });
-    expect(low.seats[0]!.rateBps).toBe(2 * M);
+    expect(low.seats[0]!.rateBps).toBeCloseTo(70 * M);
     const tight = allocateBudget({
       ...base,
       uploadBps: 4 * M,
       sourceBps: 2 * M,
       viewers: [{ id: "a", candidate: 1, catchingUp: true }],
     });
-    expect(tight.seats[0]!.rateBps).toBe(2 * M);
+    expect(tight.seats[0]!.rateBps).toBeCloseTo(2.8 * M);
   });
 });

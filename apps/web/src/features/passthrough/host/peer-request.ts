@@ -1,6 +1,7 @@
 /**
  * 房主端對收看者 `req` 訊息的檢查與組裝（附錄 F §2）。
  */
+import { indexBitrate } from "../budget/pace";
 import { PIECE_BYTES, pieceCount } from "../protocol/constants";
 import type { StateMessage, ViewerMessage } from "../protocol/messages";
 import { entriesAfter, entryAtOrBefore } from "../segment/segtable";
@@ -115,6 +116,13 @@ export function buildSendRequest(
       index: m.index,
       pieces: m.pieces,
       start: m.index === null ? -Infinity : model.plan.rows[m.index]![0],
+      localBps: indexBitrate(
+        model.plan.rows,
+        m.index,
+        store.tracks(),
+        (track, index) => store.size(track, index),
+        source.bitrate,
+      ),
       load,
     },
   };

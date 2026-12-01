@@ -17,6 +17,7 @@ import {
   type SegmentHolding,
   type TrackId,
 } from "../request/plan";
+import { PACE, slotBitrate } from "../budget/pace";
 import type { SegRow } from "../segment/segtable";
 
 export interface SegInfo {
@@ -47,10 +48,11 @@ export type RequestSource = {
 
 export interface ReceiverEnv {
   now(): number;
-  /** 單一收看者跨所有來源的總接收速率上限（1.0 × 片源位元率，附錄 D §4）。 */
-  maxReceiveRateBps?: number;
-  /** 房主這條連線的預估送出速率（position.rateHint）。 */
-  hostRateBps?: number;
+  /**
+   * 送出串流的平均位元率（時段局部位元率 `b_k` 的後備）。設定時啟用跨來源閘門（附錄 D §4）：
+   * 房主在送時不向鄰居要、鄰居在送時不向房主要，鄰居各邊配額合計 ≤ 1.05 × b_k。
+   */
+  mediaBps?: number;
   sendReq(req: {
     reqId: number;
     index: number | null;
@@ -237,13 +239,32 @@ export class EpochReceiver {
     }
   }
 
-  private sourceRate(from: string, source?: RequestSource): number {
-    const cap = this.env.maxReceiveRateBps ?? Infinity;
-    const raw =
-      from === "host"
-        ? (this.env.hostRateBps ?? cap)
-        : (source?.edgeRateBps ?? cap);
-    return Math.min(raw, cap);
+  /** 新來源能不能和已在送的其他來源同時在途（附錄 D §4；同一來源本來就逐塊送）。 */
+  private admits(from: string, index: number | null, source?: RequestSource) {
+    const media = this.env.mediaBps;
+    if (!(media && media > 0)) return true;
+    const others = new Map<string, number>();
+    for (const p of this.pending.values()) {
+      const src = p.source?.from ?? "host";
+      if (src === from) continue;
+      // 房主以 f × b_k 送，一個來源就用滿。
+      if (src === "host" || from === "host") return false;
+      others.set(src, p.source?.edgeRateBps ?? Infinity);
+    }
+    if (others.size === 0) return true;
+    let total = source?.edgeRateBps ?? Infinity;
+    for (const rate of others.values()) total += rate;
+    const sizes: number[] = [];
+    for (const [track, info] of index === null
+      ? []
+      : (this.segs.get(index) ?? []))
+      sizes[track] = info.size;
+    const local = slotBitrate(
+      index === null ? undefined : this.rows[index],
+      sizes,
+      media,
+    );
+    return total <= PACE.catchup * local * 1.001;
   }
 
   private request(
@@ -257,19 +278,7 @@ export class EpochReceiver {
       (p) => (p.source?.from ?? "host") === from,
     ).length;
     if (count >= MAX_REQUESTS_PER_SOURCE) return false;
-    const maxRate = this.env.maxReceiveRateBps;
-    if (maxRate && maxRate > 0 && count === 0 && this.pending.size > 0) {
-      const activeSources = new Map<string, number>();
-      for (const p of this.pending.values()) {
-        const src = p.source?.from ?? "host";
-        if (!activeSources.has(src))
-          activeSources.set(src, this.sourceRate(src, p.source));
-      }
-      let activeRate = 0;
-      for (const rate of activeSources.values()) activeRate += rate;
-      if (activeRate + this.sourceRate(from, source) > maxRate * 1.001)
-        return false;
-    }
+    if (count === 0 && !this.admits(from, request.index, source)) return false;
     let bytes = 0;
     for (let i = pieces[0]; i < pieces[1]; i++)
       bytes += pieceSize(info.size, i);

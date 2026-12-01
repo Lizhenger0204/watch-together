@@ -29,18 +29,21 @@ export function schedulePieces(input: {
   sizes: readonly number[];
   now: number;
   hostRateBps: number;
-  /** 單一收看者的總接收速率上限（1.0 × 片源位元率，附錄 D §4）。 */
-  maxReceiveBps?: number;
+  /** 單一收看者跨所有來源的總接收速率上限（這段的 `f × b_k`，附錄 D §4）。 */
+  maxReceiveBps?: number | ((id: string) => number);
   edge: (from: string, to: string) => SwarmEdge | undefined;
   edgeTimes: Map<string, number>;
   /** 每位收看者的下一個可接收時刻（與 edgeTimes 一樣跨片段共用，避免多來源重疊超速）。 */
   recvTimes?: Map<string, number>;
 }) {
   const { audience, roots, sizes, now, edge, edgeTimes, recvTimes } = input;
-  const maxReceive =
-    input.maxReceiveBps && input.maxReceiveBps > 0
-      ? input.maxReceiveBps
-      : Infinity;
+  const maxReceive = (id: string) => {
+    const cap =
+      typeof input.maxReceiveBps === "function"
+        ? input.maxReceiveBps(id)
+        : input.maxReceiveBps;
+    return cap && cap > 0 ? cap : Infinity;
+  };
   const assignments: ScheduledPiece[] = [];
   const missing: { to: string; piece: number }[] = [];
   const key = (from: string, to: string) => `${from}:${to}`;
@@ -58,7 +61,7 @@ export function schedulePieces(input: {
       viewer: SwarmAudience,
       connection: SwarmEdge,
     ): ScheduledPiece | undefined => {
-      const rateBps = Math.min(connection.rateBps, maxReceive);
+      const rateBps = Math.min(connection.rateBps, maxReceive(viewer.id));
       if (!(rateBps > 0)) return;
       const start = Math.max(
         now + connection.signalingMs,

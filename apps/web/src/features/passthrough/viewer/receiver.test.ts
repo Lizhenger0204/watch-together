@@ -108,7 +108,7 @@ it.each([
   },
 );
 
-it("limits concurrent multi-source swarm requests so aggregate receive rate stays <= 1.0x source bitrate", async () => {
+it("does not request from a neighbour while the host is sending (host alone already uses f × b_k)", async () => {
   const sent: { reqId: number; from: string; pieces: [number, number] }[] = [];
   let nextReq = 0;
   const size = PIECE_BYTES * 2;
@@ -123,8 +123,7 @@ it("limits concurrent multi-source swarm requests so aggregate receive rate stay
     true,
     {
       now: () => 0,
-      maxReceiveRateBps: 40_000_000,
-      hostRateBps: 40_000_000,
+      mediaBps: 40_000_000,
       sourceCount: () => 2,
       routes: () => [
         { from: "host", pieces: [0, 1] },
@@ -145,7 +144,7 @@ it("limits concurrent multi-source swarm requests so aggregate receive rate stay
       lead: { from: 0, seconds: 5, bytes: 4 * PIECE_BYTES },
       urgent: { from: 0, to: 2 },
     });
-  // host 已占滿 40 Mbps（1.0×）：peer-b 的請求必須暫緩，不可同時雙源並行造成 80 Mbps。
+  // 房主以 f × b_k 送就用滿：peer-b 的請求必須暫緩，不可同時雙源並行造成約 2 倍。
   plan();
   expect(sent).toEqual([{ reqId: 1, from: "host", pieces: [0, 1] }]);
 
@@ -216,4 +215,52 @@ it("tracks partial frame progress so queued requests on an active source do not 
   now = 3_600;
   receiver.checkTimeouts();
   expect(cancels).toEqual([1, 2]);
+});
+
+it.each([
+  [
+    "admits both neighbours when their edge quotas fit 1.05 × b_k",
+    1_000_000,
+    2,
+  ],
+  [
+    "defers the second neighbour when the quotas exceed 1.05 × b_k of this quiet slot",
+    1_500_000,
+    1,
+  ],
+])("%s (cross-source total, appendix D §4)", (_name, edgeRateBps, expected) => {
+  const sent: string[] = [];
+  let nextReq = 0;
+  // 時段 2 秒、512 KiB → b_k ≈ 2.1 Mbps；全片平均 40 Mbps 不能拿來放寬。
+  const size = PIECE_BYTES * 2;
+  const receiver = new EpochReceiver(
+    1,
+    0,
+    2,
+    [0],
+    [[0, 2, 3]],
+    new Map([[0, new Map([[0, { size, pieces: ["h0", "h1"] }]])]]),
+    new Map(),
+    true,
+    {
+      now: () => 0,
+      mediaBps: 40_000_000,
+      sourceCount: () => 2,
+      routes: () => [
+        { from: "peer-b", pieces: [0, 1], grantId: 1, edgeRateBps },
+        { from: "peer-c", pieces: [1, 2], grantId: 2, edgeRateBps },
+      ],
+      sendReq: ({ source }) => sent.push(source?.from ?? "host"),
+      sendCancel: () => {},
+      verify: async () => true,
+      append: async () => {},
+    },
+    () => ++nextReq,
+  );
+  receiver.plan({
+    aheadBytes: 0,
+    lead: { from: 0, seconds: 5, bytes: 4 * PIECE_BYTES },
+    urgent: { from: 0, to: 2 },
+  });
+  expect(sent).toEqual(["peer-b", "peer-c"].slice(0, expected));
 });

@@ -18,6 +18,7 @@ import {
   type ViewerMessage,
 } from "../protocol/messages";
 import { RELAY_VIDEO_BPS } from "../budget/allocate";
+import { aheadTarget, PACE, paceFactor } from "../budget/pace";
 import { DataSender } from "./sender";
 import { AnnounceQueue, announceAround, announceRange } from "./announce";
 import { configMessages } from "./config-message";
@@ -297,6 +298,11 @@ export class HostPeerSession {
           this.env.onChange?.();
           this.applyBudget();
         }
+        if (this.sender)
+          this.sender.paceFactor = paceFactor(
+            m.aheadSeconds,
+            aheadTarget(this.source.bitrate),
+          );
         if (m.state === "stuck")
           this.send({ type: "reposition", config: m.config });
         this.awaitingClick = m.state === "awaitingClick";
@@ -419,6 +425,7 @@ export class HostPeerSession {
     return !this.aligned;
   }
 
+  /** 預算給的配速上限（附錄 C §5）；沒有預算分配時不設上限（只有 100 Mbps）。 */
   private rate(catchingUp: boolean): number | null {
     if (this.env.budget) {
       const choice = this.env.budget(this, catchingUp);
@@ -429,15 +436,15 @@ export class HostPeerSession {
       else this.setSource(choice);
       return null;
     }
-    return this.source?.bitrate ?? 8_000_000;
+    return Infinity;
   }
 
-  /** 房間重新分配後由引擎呼叫：更新配速，放不下就改第三層。 */
+  /** 房間重新分配後由引擎呼叫：更新配速上限，放不下就改第三層。 */
   applyBudget() {
     if (this.phase !== "serving" && this.phase !== "ready") return;
     const rate = this.rate(this.catchingUp);
     if (rate === null) return;
-    if (this.sender) this.sender.rateBps = rate;
+    if (this.sender) this.sender.capBps = rate;
   }
 
   private onReady(config: number, epoch: number) {
@@ -448,9 +455,10 @@ export class HostPeerSession {
     if (this.position?.config === config && this.position.epoch === epoch)
       return this.send(this.position);
     this.env.onNewEpoch?.(this, epoch);
-    const budgeted = this.rate(true);
-    if (budgeted === null) return;
-    const r = budgeted;
+    const cap = this.rate(true);
+    if (cap === null) return;
+    // 新 epoch 的超前量從 0 起算，以 1.05 倍追趕（附錄 C §3、§4 條件 1）。
+    const r = Math.min(cap, PACE.catchup * source.bitrate);
     const planned = planPosition({
       source,
       state: this.env.state(),
@@ -479,7 +487,8 @@ export class HostPeerSession {
       );
     }
     this.sender!.cancelWhere(() => true);
-    this.sender!.rateBps = r;
+    this.sender!.capBps = cap;
+    this.sender!.paceFactor = PACE.catchup;
     this.sender!.setGate(this.gateOpen());
     this.position = {
       type: "position",

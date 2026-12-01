@@ -23,12 +23,13 @@ function room(ids: string[]) {
   return { budget, sessions };
 }
 
-it("strictly caps direct viewer pacing at 1.0× media bitrate in both steady and catch-up states", () => {
+it("caps direct viewer pacing at the per-copy share p_c; actual pace follows f × b_k", () => {
   const { budget, sessions } = room(["a", "b", "c"]);
   for (const id of ["a", "b", "c"]) budget.relay(id, true, 100);
   const a = sessions.get("a")!;
-  expect(budget.rate("a", a, false)).toBeCloseTo(40 * M);
-  expect(budget.rate("a", a, true)).toBeCloseTo(40 * M);
+  // p_c = 1.1 × 40；不再乘 1.5 倍，也不加追趕餘額。
+  expect(budget.rate("a", a, false)).toBeCloseTo(44 * M);
+  expect(budget.rate("a", a, true)).toBeCloseTo(44 * M);
 });
 
 it("counts a viewer paused for its own buffer as willing, but not one that turned relaying off", () => {

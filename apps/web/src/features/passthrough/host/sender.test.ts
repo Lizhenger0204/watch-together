@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { FakeRtcDataChannel } from "../../transport/common/data-channel-fake";
 import { PieceAssembler } from "../protocol/frame";
 import { DataSender } from "./sender";
@@ -56,7 +56,7 @@ it("caps per-channel pacing rate at 100 Mbps and paces per chunk to prevent SCTP
   });
   // 模擬 500 Mbps 上傳設定分到 240 Mbps 追趕配速：實際應限速於 100 Mbps，
   // 並逐幀配速（256 KiB 分 5 幀，不一次同步灌入整段）。
-  sender.rateBps = 240_000_000;
+  sender.capBps = 240_000_000;
   sender.enqueue({
     reqId: 1,
     config: 1,
@@ -92,7 +92,7 @@ it.each(["cancel", "gate-toggle"] as const)(
           });
         }),
     });
-    sender.rateBps = 40_000_000;
+    sender.capBps = 40_000_000;
     const payload1 = new Uint8Array(512 * 1024).fill(0x11);
     const payload2 = new Uint8Array(256 * 1024).fill(0x22);
     sender.enqueue({
@@ -185,7 +185,7 @@ it("yields pt-data frames while pt-ctl has queued bytes and respects the 256 KiB
     undefined,
     control,
   );
-  sender.rateBps = 40_000_000;
+  sender.capBps = 40_000_000;
   sender.enqueue({
     reqId: 1,
     config: 1,
@@ -239,7 +239,7 @@ it("splits low-bitrate pieces into ~100 ms frames so pacing stays smooth without
     },
   });
   // 160 kbps（20 KB/s）：每幀應縮到 ~2000 B（約 100 ms），而不是一次送整塊 32 KiB（1.6 秒暴衝）。
-  sender.rateBps = 160_000;
+  sender.capBps = 160_000;
   const payload = new Uint8Array(32 * 1024).fill(0x5a);
   sender.enqueue({
     reqId: 1,
@@ -273,4 +273,107 @@ it("splits low-bitrate pieces into ~100 ms frames so pacing stays smooth without
     if (res.type === "piece") completed++;
   }
   expect(completed).toBe(1);
+});
+
+describe("follows the slot's local bitrate b_k × f (appendix C §4 condition 1, user decision 2026-12-02)", () => {
+  async function elapsedFor(
+    setup: (sender: DataSender) => void,
+    requests: { localBps?: number; bytes: number }[],
+  ) {
+    const channel = new FakeRtcDataChannel("pt-data");
+    channel.open();
+    let now = 1_000;
+    const sender = new DataSender(channel, 65_536, {
+      now: () => now,
+      sleep: async (ms) => {
+        now += ms;
+      },
+    });
+    setup(sender);
+    const total = requests.reduce((sum, r) => sum + r.bytes, 0);
+    requests.forEach((r, i) =>
+      sender.enqueue({
+        reqId: i + 1,
+        config: 1,
+        index: i,
+        track: 0,
+        start: i,
+        pieces: [0, Math.ceil(r.bytes / (256 * 1024))],
+        ...(r.localBps === undefined ? {} : { localBps: r.localBps }),
+        load: async () => ({ bytes: new Uint8Array(r.bytes), pieces: [] }),
+      }),
+    );
+    for (let i = 0; i < 2_000 && sender.sentBytes < total; i++)
+      await new Promise((r) => setImmediate(r));
+    expect(sender.sentBytes).toBe(total);
+    return now - 1_000;
+  }
+  const MiB = 1024 * 1024;
+  const ms = (bytes: number, bps: number) => ((bytes * 8) / bps) * 1000;
+
+  it("paces each request at its own slot rate: busy slots faster, quiet slots slower", async () => {
+    const elapsed = await elapsedFor(
+      (s) => (s.paceFactor = 1),
+      [
+        { localBps: 80_000_000, bytes: 2 * MiB },
+        { localBps: 10_000_000, bytes: 1 * MiB },
+      ],
+    );
+    const ideal = ms(2 * MiB, 80e6) + ms(1 * MiB, 10e6);
+    // 只差最後一幀的 15 ms 寬限與第一幀（不必等）。
+    expect(elapsed).toBeGreaterThan(ideal - 40);
+    expect(elapsed).toBeLessThanOrEqual(ideal);
+  });
+
+  it("sends 1.05× b_k while catching up and exactly b_k in steady state", async () => {
+    const steady = await elapsedFor(
+      (s) => (s.paceFactor = 1),
+      [{ localBps: 20_000_000, bytes: 4 * MiB }],
+    );
+    const catchup = await elapsedFor(
+      (s) => (s.paceFactor = 1.05),
+      [{ localBps: 20_000_000, bytes: 4 * MiB }],
+    );
+    expect(steady).toBeGreaterThan(ms(4 * MiB, 20e6) - 40);
+    expect(catchup).toBeGreaterThan(ms(4 * MiB, 21e6) - 40);
+    expect(catchup).toBeLessThan(ms(4 * MiB, 21e6) + 1);
+    // 追趕時不會超過 1.05 倍。
+    expect(steady / catchup).toBeLessThanOrEqual(1.05 + 0.01);
+  });
+
+  it("never exceeds the budget ceiling or the 100 Mbps channel cap, whatever b_k is", async () => {
+    const capped = await elapsedFor(
+      (s) => {
+        s.paceFactor = 1.05;
+        s.capBps = 10_000_000;
+      },
+      [{ localBps: 40_000_000, bytes: 1 * MiB }],
+    );
+    expect(capped).toBeGreaterThan(ms(1 * MiB, 10e6) - 40);
+    const channel = await elapsedFor(
+      (s) => (s.paceFactor = 1.05),
+      [{ localBps: 500_000_000, bytes: 2 * MiB }],
+    );
+    expect(channel).toBeGreaterThan(ms(2 * MiB, 100e6) - 40);
+    // 沒帶 b_k 的請求（例如 INIT 以外的舊呼叫端）只受上限約束。
+    const unhinted = await elapsedFor(
+      (s) => (s.capBps = 20_000_000),
+      [{ bytes: 1 * MiB }],
+    );
+    expect(unhinted).toBeGreaterThan(ms(1 * MiB, 20e6) - 40);
+  });
+
+  it("applies a factor change to the next frame (exit catch-up mid-request)", () => {
+    const sender = new DataSender(new FakeRtcDataChannel("pt-data"), 65_536, {
+      now: () => 0,
+      sleep: async () => {},
+    });
+    sender.paceFactor = 1.05;
+    expect(sender.rateFor({ localBps: 40_000_000 })).toBeCloseTo(42_000_000);
+    sender.paceFactor = 1;
+    expect(sender.rateFor({ localBps: 40_000_000 })).toBe(40_000_000);
+    sender.capBps = 30_000_000;
+    expect(sender.rateFor({ localBps: 40_000_000 })).toBe(30_000_000);
+    expect(sender.rateFor({})).toBe(30_000_000);
+  });
 });
