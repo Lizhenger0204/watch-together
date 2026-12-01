@@ -86,6 +86,7 @@ export function usePassthroughHost(
     sourceIssue: view.sourceIssue,
     audioNotice: view.audioNotice,
     fallbackNotices,
+    transcodeIssue: view.transcodeIssue,
     onChange: (on) => host.setPassthrough(on),
     uploadBps: view.uploadBps,
     onUploadChange: (bps) => host.setPassthroughUploadBps(bps),

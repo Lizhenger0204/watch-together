@@ -57,7 +57,7 @@ export class PassthroughHost {
   private rebalancing = false;
   /** 第二層（ADR 0007 D6）：一種畫質只轉一份。 */
   private transcode: TranscodeManager;
-  /** 這個片源上已試過原片並降到第二層的連線：第二層變慢時不回頭再試原片。 */
+  /** 這個片源上已試過原片並降到第二層的連線：第二層不能用時不回頭再試原片。 */
   private rejectedOriginal = new WeakMap<HostPeerSession, PeerSource>();
   /** 等第二層試轉結果的收看者（試轉完成時 setSource，失敗時第三層）。 */
   private awaiting = new Set<HostPeerSession>();
@@ -106,14 +106,10 @@ export class PassthroughHost {
       createTranscodeStore,
     );
     this.transcode.onChange = () => this.applySource();
+    // 播放中變慢：第二層的人一律改第三層（BUG-012：畫質低於片源時不改送原片）。
     this.transcode.onSlow = () => {
-      const original = this.source;
-      for (const s of this.sessions.values()) {
-        if (s.tier !== "transcode") continue;
-        // 原本因房間畫質低於片源才走第二層、尚未被原片拒絕者，交給緊接著的 applySource 改試第一層。
-        if (original && this.rejectedOriginal.get(s) !== original) continue;
-        s.fallback("transcode-slow");
-      }
+      for (const s of this.sessions.values())
+        if (s.tier === "transcode") s.fallback("transcode-slow");
     };
   }
 
@@ -140,16 +136,22 @@ export class PassthroughHost {
   }
 
   /**
-   * 這位收看者此刻該用哪個來源（passthrough.md §8）：
-   * 畫質低於片源時先試第二層；若第二層不可用、試轉失敗／逾時或變慢，改試第一層（原片）。
+   * 這位收看者此刻該用哪個來源（passthrough.md §8，BUG-012）：畫質低於片源時只用第二層，
+   * 試轉中（null，先等）或不能用（null，第三層、原因見 `liveReason()`）都**絕不送原片**。
    */
   private preferred(): PeerSource | null {
-    if (this.transcode.required()) {
-      if (this.transcode.source) return this.transcode.source;
-      if (this.transcode.pending) return null;
-      return this.source;
-    }
+    if (this.transcode.required()) return this.transcode.source;
     return this.source;
+  }
+
+  /** `preferred()` 為 null 時的第三層原因。 */
+  private liveReason(): string {
+    if (!this.source || !this.transcode.required()) return "no-source";
+    return this.transcodeReason();
+  }
+
+  private transcodeReason(): string {
+    return this.transcode.issue?.reason ?? "transcode-unavailable";
   }
 
   /** 降一層的下一個來源：原片 → 第二層（試轉中先等）；第二層 → null（第三層）。 */
@@ -237,39 +239,58 @@ export class PassthroughHost {
 
   private applySource() {
     const transcoded = this.transcode.source;
+    const issue = this.transcode.issue;
+    if (this.view.transcodeIssue !== issue)
+      this.update({ transcodeIssue: issue });
     if (!this.transcode.pending)
       for (const session of [...this.awaiting]) {
         this.awaiting.delete(session);
         if (transcoded) session.setSource(transcoded);
-        else session.fallback("transcode-unavailable");
+        else session.fallback(this.transcodeReason());
       }
     const preferred = this.preferred();
-    if (!preferred && (this.view.analyzing || this.transcode.pending)) return;
+    if (!preferred && (this.view.analyzing || this.transcode.pending)) {
+      this.stopOriginalWhileTrial();
+      return;
+    }
+    const reason = this.liveReason();
     const retryLive =
       this.pendingRetryLive && !this.view.analyzing && !this.transcode.pending;
     if (retryLive) this.pendingRetryLive = false;
     for (const session of this.sessions.values()) {
       if (this.awaiting.has(session)) continue;
       if (retryLive && session.tier === "live") {
-        if (preferred) session.retry(preferred);
+        session.retry(preferred, reason);
         continue;
       }
       const current = session.currentSource;
       if (current?.tier === "transcode") {
-        // 第二層的人：重新產生（新 config）時跟著換；第二層不能用時，沒被原片拒絕者改試第一層。
+        // 第二層的人：重新產生（新 config）時跟著換；第二層不能用時，畫質不低於片源且沒被原片拒絕者
+        // 回第一層，其餘第三層（畫質低於片源時 preferred 為 null，不送原片）。
         if (transcoded && current.config !== transcoded.config)
           session.setSource(transcoded);
         else if (!transcoded) {
-          const fallback =
-            preferred && this.rejectedOriginal.get(session) !== preferred
-              ? preferred
-              : null;
-          if (fallback) session.setSource(fallback);
-          else session.fallback("transcode-slow");
+          if (preferred && this.rejectedOriginal.get(session) !== preferred)
+            session.setSource(preferred);
+          else session.fallback(this.transcodeReason());
         }
         continue;
       }
-      if (current !== preferred) session.setSource(preferred);
+      if (current !== preferred) session.setSource(preferred, reason);
+    }
+  }
+
+  /**
+   * BUG-012：房間畫質低於片源而第二層還在試轉時，正在收原片的人先改第三層（`transcode-pending`），
+   * 試轉結束後照 `pendingRetryLive` 重選；還在握手的人由 `budget()` 擋在送出之前。
+   */
+  private stopOriginalWhileTrial() {
+    if (!this.transcode.pending || !this.transcode.required()) return;
+    for (const session of this.sessions.values()) {
+      if (session.tier !== "passthrough") continue;
+      if (session.currentSource?.tier !== "passthrough") continue;
+      this.pendingRetryLive = true;
+      session.fallback("transcode-pending");
     }
   }
 
@@ -323,6 +344,14 @@ export class PassthroughHost {
       this.source?.model ??
       (this.view.analyzing ? session.currentSource?.model : undefined);
     if (!model) return null;
+    // BUG-012：畫質低於片源而第二層試轉中，還沒開始送原片的人先等（不送 config、不開始送），
+    // 試轉結束後 applySource 換成第二層或第三層。
+    if (
+      this.transcode.pending &&
+      this.transcode.required() &&
+      session.currentSource?.tier === "passthrough"
+    )
+      return "wait";
     // 開啟散布且這一群排得出轉送時，依附錄 D §8 配速；否則照附錄 C §5。
     const shared = this.swarm.rate(session, catchingUp);
     if (shared !== undefined) return shared;
@@ -389,7 +418,7 @@ export class PassthroughHost {
     this.setTier(link.memberId, "pending");
     const preferred = this.preferred();
     if (preferred || (!this.view.analyzing && !this.transcode.pending))
-      session.setSource(preferred);
+      session.setSource(preferred, this.liveReason());
     link.closed.addEventListener(
       "abort",
       () => {

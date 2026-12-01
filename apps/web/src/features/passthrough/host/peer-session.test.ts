@@ -58,21 +58,23 @@ describe("HostPeerSession (appendix B §4, F §2, H)", () => {
     expect(h.paused).toEqual([true]);
   });
 
-  it("falls back to original Tier 1 when room resolution is below source and Tier 2 is unavailable", async () => {
+  it("BUG-012: never sends the original when room resolution is below source and Tier 2 is unavailable", async () => {
     const host = new PassthroughHost();
     try {
+      host.setUploadBps(1000e6);
       host.setRoomTarget({ targetHeight: 1080, maxBitrate: 25_000_000 });
       await host.setFile(fixture("h264-2160p-aac.mp4"));
       const h = harness();
       host.hook.onPeerLink(h.link);
       h.send(hello);
-      // 第二層不可用且預算夠：改試第一層（原片）。
-      expect(h.received.at(-1)).toMatchObject({ type: "probe", config: 1 });
-      h.send({ type: "probeResult", config: 1, video: true, audio: true });
-      await until(h.received, "config");
-      expect(h.received.find((m) => m.type === "config")).toMatchObject({
-        tier: "passthrough",
+      // Node 沒有 WebCodecs：第二層不可用，預算再夠也不送原片（不 probe），直接第三層。
+      expect(h.received.some((m) => m.type === "probe")).toBe(false);
+      expect(h.received.at(-1)).toMatchObject({
+        type: "config",
+        tier: "live",
+        reason: "transcode-decoder",
       });
+      expect(host.getView().transcodeIssue?.reason).toBe("transcode-decoder");
     } finally {
       host.destroy();
     }
