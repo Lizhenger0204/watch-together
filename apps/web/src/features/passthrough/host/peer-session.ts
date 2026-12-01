@@ -12,13 +12,8 @@ import {
   localChunkLimit,
   negotiatedChunk,
   PASSTHROUGH_VERSION,
-  PIECE_BYTES,
-  pieceCount,
 } from "../protocol/constants";
 import {
-  parseMessage,
-  REPLACEABLE,
-  viewerMessageSchema,
   type HostMessage,
   type StateMessage,
   type ViewerMessage,
@@ -30,6 +25,8 @@ import { RELAY_VIDEO_BPS } from "../budget/allocate";
 import { DataSender } from "./sender";
 import { announceAround, announceRange, packageSeg } from "./announce";
 import { configMessages } from "./config-message";
+import { HostControlChannel } from "./peer-control";
+import { buildSendRequest } from "./peer-request";
 import type { PeerEnv, PeerSource } from "./peer-session-types";
 export type { PeerEnv, PeerSource } from "./peer-session-types";
 
@@ -46,6 +43,13 @@ export const HOST_TIMEOUTS = {
 
 /** 收看端 `fail` 裡可以先降到第二層的原因（附錄 B §4 第 6 步）。 */
 const DEMOTABLE = new Set(["mse", "append", "quota"]);
+/** 同一條連線上不可恢復的降層原因（附錄 B §7：協定錯誤、頻道關閉、裝置無 MSE、hello 未通）。 */
+const PERMANENT_LIVE = new Set([
+  "ctl-closed",
+  "caps",
+  "chunk",
+  "timeout-hello",
+]);
 
 type Phase =
   "hello" | "probe" | "path" | "ready" | "serving" | "live" | "closed";
@@ -61,26 +65,28 @@ export class HostPeerSession {
   private epoch = -1;
   private position: Extract<HostMessage, { type: "position" }> | null = null;
   private announced = new Set<number>();
-  private pending = new Map<string, HostMessage>();
   private maxReqId = -1;
   private aligned = false;
   private quotas = 0;
+  private permanentLive = false;
+  private readonly control: HostControlChannel;
   private readonly unsubscribePath: () => void;
 
   constructor(
     readonly link: HostPeerLink,
     private readonly env: PeerEnv,
   ) {
-    const control = link.control;
-    control.onmessage = (event) => this.onMessage(event.data);
-    control.onclose = () => this.fallback("ctl-closed");
-    control.onopen = () => {
-      ptLog("host ctl open");
-      this.arm(HOST_TIMEOUTS.hello, "hello");
-    };
-    control.onbufferedamountlow = () => this.flush();
-    control.bufferedAmountLowThreshold = 16 * 1024;
-    if (control.readyState === "open") this.arm(HOST_TIMEOUTS.hello, "hello");
+    this.control = new HostControlChannel(link.control, {
+      onOpen: () => {
+        ptLog("host ctl open");
+        this.arm(HOST_TIMEOUTS.hello, "hello");
+      },
+      onMessage: (message) => this.onControlMessage(message),
+      onInvalid: () => {
+        if (this.phase !== "closed") this.fallback("protocol");
+      },
+      onClose: () => this.fallback("ctl-closed"),
+    });
     this.unsubscribePath = link.onPathChange(() => this.onPath());
     link.closed.addEventListener("abort", () => this.close(), { once: true });
   }
@@ -122,6 +128,35 @@ export class HostPeerSession {
       this.phase === "hello"
     )
       return;
+    this.resetForProbe();
+    if (!source) {
+      this.fallback("no-source");
+      return;
+    }
+    this.probe();
+  }
+
+  /**
+   * 房主改畫質、改上傳頻寬或換片後，讓先前落到第三層的可恢復連線重新選層（passthrough.md §7）。
+   * 協定錯誤、資料頻道關閉、瀏覽器無 MSE 等不可恢復原因維持第三層。
+   */
+  retry(source: PeerSource | null) {
+    if (this.phase === "closed" || this.phase === "hello") {
+      this.source = source;
+      return;
+    }
+    if (this.phase !== "live") {
+      if (this.source !== source) this.setSource(source);
+      return;
+    }
+    if (this.permanentLive || !this.control.open || !source) return;
+    this.source = source;
+    this.resetForProbe();
+    this.env.onTier(this.link.memberId, "pending");
+    this.probe();
+  }
+
+  private resetForProbe() {
     this.sender?.cancelWhere(() => true);
     this.epoch = -1;
     this.position = null;
@@ -130,11 +165,6 @@ export class HostPeerSession {
     // 換 config：quota 次數（附錄 F §2「同一 config 第 3 次」）與能力判斷重新來過。
     this.quotas = 0;
     this.capable = false;
-    if (!source) {
-      this.fallback("no-source");
-      return;
-    }
-    this.probe();
   }
 
   sendState(state: StateMessage) {
@@ -158,19 +188,7 @@ export class HostPeerSession {
   // ── 控制頻道
 
   private send(message: HostMessage) {
-    const control = this.link.control;
-    if (control.readyState !== "open") return;
-    if (REPLACEABLE.has(message.type) && control.bufferedAmount > 16 * 1024) {
-      this.pending.set(message.type, message);
-      return;
-    }
-    control.send(JSON.stringify(message));
-  }
-
-  private flush() {
-    const pending = [...this.pending.values()];
-    this.pending.clear();
-    for (const message of pending) this.send(message);
+    this.control.send(message);
   }
 
   private arm(ms: number, reason: string) {
@@ -198,10 +216,8 @@ export class HostPeerSession {
       );
   }
 
-  private onMessage(raw: unknown) {
+  private onControlMessage(message: ViewerMessage) {
     if (this.phase === "closed") return;
-    const message = parseMessage(viewerMessageSchema, raw);
-    if (!message) return this.fallback("protocol");
     if (message.type === "ping") {
       this.heard();
       return this.send({
@@ -443,15 +459,18 @@ export class HostPeerSession {
     this.aligned = false;
     if (!this.data || this.data.readyState === "closed") {
       this.data = this.link.openData();
+      this.data.onmessage = ({ data }) =>
+        this.env.onAudit?.(this, data, this.chunk);
       this.sender?.stop();
+      this.sender = null;
+    }
+    if (!this.sender) {
       this.sender = new DataSender(
         this.data,
         this.chunk,
         this.env.clock,
         this.env.paceSwarm,
       );
-      this.data.onmessage = ({ data }) =>
-        this.env.onAudit?.(this, data, this.chunk);
     }
     this.sender!.cancelWhere(() => true);
     this.sender!.rateBps = r;
@@ -497,7 +516,7 @@ export class HostPeerSession {
     const source = this.source!;
     void packageSeg(source, index).then(
       (seg) => {
-        if (this.source !== source) return;
+        if (this.source !== source || this.phase !== "serving") return;
         if (this.env.onSegment) this.env.onSegment(this, seg);
         else this.send(seg);
       },
@@ -513,46 +532,21 @@ export class HostPeerSession {
   }
 
   private onReq(m: Extract<ViewerMessage, { type: "req" }>) {
-    const source = this.source;
     if (m.reqId <= this.maxReqId) return this.fallback("protocol");
     this.maxReqId = m.reqId;
-    if (!source || !this.sender || m.config !== source.config)
-      return this.send({ type: "nack", reqId: m.reqId });
-    if (m.epoch !== this.epoch) return;
-    if (!this.gateOpen()) return this.send({ type: "nack", reqId: m.reqId });
-    const { store, model } = source;
-    const tracks = store.tracks();
-    if (!tracks.includes(m.track)) return this.fallback("protocol");
-    const size = m.index === null ? null : store.size(m.track, m.index);
-    // 第二層已公布的段被清出快取：房主開新 config（附錄 F §2），這次回 nack。
-    if (m.index !== null && !size && store.lost?.(m.track, m.index))
-      return this.send({ type: "nack", reqId: m.reqId });
-    if (m.index !== null && (m.index >= model.plan.rows.length || !size))
-      return this.fallback("protocol");
-    const load =
-      m.index === null
-        ? () => store.init(m.track)
-        : () => store.segment(m.track, m.index!);
-    const total = size === null ? 4 : pieceCount(size);
-    if (m.pieces[0] >= m.pieces[1] || m.pieces[1] > total)
-      return this.fallback("protocol");
-    const queued = this.sender.queuedBytes(
-      (r) => (r.pieces[1] - r.pieces[0]) * PIECE_BYTES,
-    );
-    if (
-      queued + (m.pieces[1] - m.pieces[0]) * PIECE_BYTES >
-      16 * 1024 * 1024 + PIECE_BYTES
-    )
-      return this.fallback("protocol");
-    this.sender.enqueue({
-      reqId: m.reqId,
-      config: m.config,
-      track: m.track,
-      index: m.index,
-      pieces: m.pieces,
-      start: m.index === null ? -Infinity : model.plan.rows[m.index]![0],
-      load,
+    const checked = buildSendRequest(m, {
+      source: this.source,
+      sender: this.sender,
+      epoch: this.epoch,
+      gateOpen: this.gateOpen(),
     });
+    if (!checked.ok) {
+      if (checked.action === "nack")
+        this.send({ type: "nack", reqId: m.reqId });
+      else if (checked.action === "protocol") this.fallback("protocol");
+      return;
+    }
+    this.sender!.enqueue(checked.request);
   }
 
   /**
@@ -577,9 +571,12 @@ export class HostPeerSession {
     if (this.phase === "live" || this.phase === "closed") return;
     ptLog("host fallback", reason, this.phase);
     this.phase = "live";
+    if (PERMANENT_LIVE.has(reason) || reason.startsWith("protocol"))
+      this.permanentLive = true;
     this.disarm();
     this.env.clearTimeout(this.silenceTimer);
     this.sender?.stop();
+    this.sender = null;
     void this.link.setMediaPaused(false).catch(() => {});
     this.send({
       type: "config",

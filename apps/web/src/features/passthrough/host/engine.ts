@@ -10,7 +10,7 @@ import { resolvePassthroughSource } from "../../source/passthrough-source";
 import type { HostPassthroughHook, HostPeerLink } from "../../transport";
 import { allocateBudget } from "../budget/allocate";
 import type { StateMessage } from "../protocol/messages";
-import { RoomWaitController, type WaitAction } from "../sync/room-wait";
+import { RoomWaitController } from "../sync/room-wait";
 import { SwarmHost } from "../swarm/host";
 import type { SwarmHostRequest } from "../swarm/host-pairs";
 import type { SignalAck } from "../../../lib/signal";
@@ -19,6 +19,7 @@ import {
   type TranscodeStoreFactory,
 } from "../transcode/manager";
 import { sourceHeight } from "./config-message";
+import { HostWaitGlue } from "./engine-wait";
 import { HostStateTracker, type HostStateEnv } from "./host-state";
 import { HostPeerSession, type PeerSource } from "./peer-session";
 import { SegmentStore } from "./segment-store";
@@ -81,12 +82,14 @@ export class PassthroughHost {
   };
   private wait = new RoomWaitController();
   private waitTimer: unknown = null;
-  /** 引擎自己對房主 `<video>` 下的 play／pause（不當成房主手動操作）。 */
-  private selfAction = 0;
+  private waitGlue: HostWaitGlue;
   /** 第三層的現行 P2P maxBitrate（房間畫質解析後）。 */
   private liveBitrate = 8_000_000;
   /** 第三層的目標高度（null = 原片解析度）。 */
   private liveHeight: number | null = null;
+  private roomTarget: RoomTarget | null = null;
+  /** 改畫質、改上傳或換片後，允許先前落到第三層的可恢復連線重新選層。 */
+  private pendingRetryLive = false;
   private rebalancing = false;
   /** 第二層（ADR 0007 D6）：一種畫質只轉一份。 */
   private transcode: TranscodeManager;
@@ -119,6 +122,17 @@ export class PassthroughHost {
     private readonly env = realEnv(),
     createTranscodeStore?: TranscodeStoreFactory,
   ) {
+    this.waitGlue = new HostWaitGlue({
+      tracker: () => this.tracker,
+      isWaiting: () => this.view.waiting !== null,
+      onManualSkip: () => this.waitGlue.apply(this.wait.skip(this.env.now())),
+      onManualSeek: () => this.waitGlue.apply(this.wait.hostSeek()),
+      onWaitingChange: (waiting) => this.update({ waiting }),
+      onDegrade: (memberId, reason) => {
+        for (const s of this.sessions.values())
+          if (s.link.memberId === memberId) s.demote(`wait-${reason}`);
+      },
+    });
     this.transcode = new TranscodeManager(
       () => ++this.config,
       createTranscodeStore,
@@ -135,13 +149,26 @@ export class PassthroughHost {
     };
   }
 
-  /** 房間畫質（已解析的編碼目標）；低於片源時先試第二層（D8）。 */
+  /** 房間畫質（已解析的編碼目標）；低於片源時先試第二層（D8），變更時讓可恢復的第三層重選。 */
   setRoomTarget(target: RoomTarget) {
+    const changed =
+      !this.roomTarget ||
+      this.roomTarget.targetHeight !== target.targetHeight ||
+      this.roomTarget.maxBitrate !== target.maxBitrate ||
+      Boolean(this.roomTarget.sourceBitrate) !== Boolean(target.sourceBitrate);
+    this.roomTarget = target;
     this.liveBitrate = target.maxBitrate;
     this.liveHeight = target.targetHeight;
     this.refreshRelay();
+    if (changed) {
+      this.rejectedOriginal = new WeakMap();
+      this.pendingRetryLive = true;
+    }
     this.transcode.setTarget(target);
-    if (!this.transcode.pending) this.rebalance();
+    if (!this.transcode.pending) {
+      if (changed) this.applySource();
+      this.rebalance();
+    }
   }
 
   /**
@@ -186,11 +213,10 @@ export class PassthroughHost {
 
   attachVideo(video: HTMLVideoElement | null) {
     this.tracker?.destroy();
-    this.detachManual?.();
-    this.detachManual = video ? this.watchManual(video) : null;
+    this.waitGlue.attach(video);
     if (!this.waitTimer)
       this.waitTimer = this.env.setInterval(
-        () => this.applyWait(this.wait.tick(this.env.now())),
+        () => this.waitGlue.apply(this.wait.tick(this.env.now())),
         1000,
       );
     this.tracker = video
@@ -221,6 +247,8 @@ export class PassthroughHost {
     }
     this.config++;
     const store = new SegmentStore(opened.model);
+    this.rejectedOriginal = new WeakMap();
+    this.pendingRetryLive = true;
     this.source = {
       config: this.config,
       model: opened.model,
@@ -244,8 +272,15 @@ export class PassthroughHost {
       }
     const preferred = this.preferred();
     if (!preferred && (this.view.analyzing || this.transcode.pending)) return;
+    const retryLive =
+      this.pendingRetryLive && !this.view.analyzing && !this.transcode.pending;
+    if (retryLive) this.pendingRetryLive = false;
     for (const session of this.sessions.values()) {
       if (this.awaiting.has(session)) continue;
+      if (retryLive && session.tier === "live") {
+        if (preferred) session.retry(preferred);
+        continue;
+      }
       const current = session.currentSource;
       if (current?.tier === "transcode") {
         // 第二層的人：重新產生（新 config）時跟著換；第二層不能用時，沒被原片拒絕者改試第一層。
@@ -315,10 +350,13 @@ export class PassthroughHost {
       this.update({ relayed });
   }
 
-  /** 房主在畫質面板選的上傳頻寬；改了就重新分配。 */
+  /** 房主在畫質面板選的上傳頻寬；改了就重新選層與分配。 */
   setUploadBps(bps: number) {
     if (!(bps > 0) || bps === this.view.uploadBps) return;
     this.update({ uploadBps: bps });
+    this.rejectedOriginal = new WeakMap();
+    this.pendingRetryLive = true;
+    if (!this.view.analyzing && !this.transcode.pending) this.applySource();
     this.rebalance();
   }
 
@@ -379,7 +417,7 @@ export class PassthroughHost {
       state: () => this.state(),
       onTier: (memberId, tier, reason) => {
         this.setTier(memberId, tier, reason);
-        if (tier === "live") this.applyWait(this.wait.remove(memberId));
+        if (tier === "live") this.waitGlue.apply(this.wait.remove(memberId));
       },
       budget: (s, catchingUp) => this.budget(s, catchingUp),
       nextSource: (s, current) => this.nextSource(s, current),
@@ -396,7 +434,7 @@ export class PassthroughHost {
       onStatus: (s, m) => {
         this.swarm.status(s, m);
         const state = this.state();
-        this.applyWait(
+        this.waitGlue.apply(
           this.wait.status(
             this.env.now(),
             s.link.memberId,
@@ -431,7 +469,7 @@ export class PassthroughHost {
         this.sessions.delete(link);
         this.awaiting.delete(session);
         this.swarm.update(session, true);
-        this.applyWait(this.wait.remove(link.memberId));
+        this.waitGlue.apply(this.wait.remove(link.memberId));
         this.rebalance();
         if (
           ![...this.sessions.keys()].some((l) => l.memberId === link.memberId)
@@ -448,83 +486,14 @@ export class PassthroughHost {
     );
   }
 
-  // ── 全房等待（附錄 I）────────────────────────────────
-
-  private detachManual: (() => void) | null = null;
-
-  private videoCall(fn: (v: HTMLVideoElement) => unknown) {
-    const video = this.tracker?.element;
-    if (!video) return;
-    this.selfAction++;
-    try {
-      const result = fn(video);
-      if (result instanceof Promise) result.catch(() => {});
-    } finally {
-      queueMicrotask(() => this.selfAction--);
-    }
-  }
-
-  private applyWait(actions: WaitAction[]) {
-    for (const action of actions) {
-      const tracker = this.tracker;
-      switch (action.type) {
-        case "startWait":
-        case "updateWait":
-          if (action.type === "startWait") this.videoCall((v) => v.pause());
-          if (tracker) {
-            tracker.waitId = action.waitId;
-            tracker.waitingFor = action.waitingFor;
-          }
-          this.update({ waiting: action.waitingFor });
-          break;
-        case "resume":
-        case "endWait":
-          if (tracker) {
-            tracker.waitId = null;
-            tracker.waitingFor = [];
-          }
-          this.update({ waiting: null });
-          if (action.type === "resume") this.videoCall((v) => v.play());
-          break;
-        case "degrade":
-          for (const s of this.sessions.values())
-            if (s.link.memberId === action.memberId)
-              s.demote(`wait-${action.reason}`);
-          break;
-      }
-      tracker?.emitNow();
-    }
-  }
-
-  /** 等待中房主手動按播放 = 略過；跳轉 = 取消等待、完成後繼續播放（附錄 I §6）。 */
-  private watchManual(video: HTMLVideoElement) {
-    const onPlay = () => {
-      if (this.selfAction === 0 && this.view.waiting)
-        this.applyWait(this.wait.skip(this.env.now()));
-    };
-    const onSeeking = () => {
-      if (this.selfAction > 0 || !this.view.waiting) return;
-      this.applyWait(this.wait.hostSeek());
-      video.addEventListener("seeked", () => this.videoCall((v) => v.play()), {
-        once: true,
-      });
-    };
-    video.addEventListener("play", onPlay);
-    video.addEventListener("seeking", onSeeking);
-    return () => {
-      video.removeEventListener("play", onPlay);
-      video.removeEventListener("seeking", onSeeking);
-    };
-  }
-
   /** 房主按「略過並繼續」。 */
   skipWait() {
-    this.applyWait(this.wait.skip(this.env.now()));
+    this.waitGlue.apply(this.wait.skip(this.env.now()));
   }
 
   /** 房主按「保持暫停」。 */
   keepPaused() {
-    this.applyWait(this.wait.keepPaused());
+    this.waitGlue.apply(this.wait.keepPaused());
   }
 
   destroy() {
@@ -532,7 +501,7 @@ export class PassthroughHost {
     this.swarmRequest = null;
     this.transcode.close();
     this.env.clearInterval(this.waitTimer);
-    this.detachManual?.();
+    this.waitGlue.destroy();
     this.fileToken++;
     this.tracker?.destroy();
     for (const session of this.sessions.values()) session.close();

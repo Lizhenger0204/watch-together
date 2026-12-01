@@ -111,7 +111,7 @@ export function ViewerPlayer({
     if (!video || !playableStream) return;
     video.srcObject = playableStream;
     return () => {
-      video.srcObject = null;
+      if (video.srcObject === playableStream) video.srcObject = null;
       setAudioFallbackStream(null);
     };
   }, [playableStream]);
