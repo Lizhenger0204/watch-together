@@ -233,7 +233,10 @@ export abstract class HostSessionBase {
       roomId: this.options.roomId,
       token: this.options.token,
     });
-    this.passthrough.setRoomTarget(this.appliedTarget);
+    this.passthrough.setRoomTarget({
+      ...this.appliedTarget,
+      sourceBitrate: this.quality.bitrate === "source",
+    });
     transport.onStats((stats) => {
       if (current()) this.handleStats(stats);
     });

@@ -351,7 +351,10 @@ export class HostSession extends HostSessionFlows {
   /** 解析後的編碼目標有變（畫質檔位或原片位元率）才對現有傳輸 setQuality。 */
   private applyEncoding() {
     const target = this.encodingTarget();
-    this.passthrough.setRoomTarget(target);
+    this.passthrough.setRoomTarget({
+      ...target,
+      sourceBitrate: this.quality.bitrate === "source",
+    });
     const transport = this.transport;
     if (!transport) return;
     if (this.appliedTarget && sameEncodingTarget(target, this.appliedTarget))

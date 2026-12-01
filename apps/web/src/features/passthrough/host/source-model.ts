@@ -114,6 +114,10 @@ function finish(
     0.001,
     timeline.interval.end - timeline.interval.start,
   );
+  // 以實際選用的影音軌封裝大小計算平均位元率，不被 MKV 未選用的多音軌或字幕灌水。
+  let selectedBytes = 0;
+  for (const slice of plan.plan.video) selectedBytes += slice.bytes;
+  for (const slice of plan.plan.audio ?? []) selectedBytes += slice.bytes;
   return {
     ok: true,
     model: {
@@ -132,7 +136,9 @@ function finish(
       audioNotice,
       timeline,
       plan: plan.plan,
-      bitrate: Math.round((size * 8) / seconds),
+      bitrate: Math.round(
+        ((selectedBytes > 0 ? selectedBytes : size) * 8) / seconds,
+      ),
     },
   };
 }

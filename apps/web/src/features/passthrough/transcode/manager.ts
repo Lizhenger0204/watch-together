@@ -53,7 +53,8 @@ export class TranscodeManager {
     if (
       this.target &&
       this.target.targetHeight === target.targetHeight &&
-      this.target.maxBitrate === target.maxBitrate
+      this.target.maxBitrate === target.maxBitrate &&
+      Boolean(this.target.sourceBitrate) === Boolean(target.sourceBitrate)
     )
       return;
     this.target = target;
