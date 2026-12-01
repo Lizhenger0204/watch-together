@@ -162,3 +162,115 @@ it.each(["cancel", "gate-toggle"] as const)(
     ]);
   },
 );
+
+it("yields pt-data frames while pt-ctl has queued bytes and respects the 256 KiB high-water mark", async () => {
+  const channel = new FakeRtcDataChannel("pt-data");
+  channel.open();
+  const control = { bufferedAmount: 1024 };
+  let now = 1_000;
+  const wakeups: (() => void)[] = [];
+  const sender = new DataSender(
+    channel,
+    65_536,
+    {
+      now: () => now,
+      sleep: (ms) =>
+        new Promise<void>((resolve) => {
+          wakeups.push(() => {
+            now += ms;
+            resolve();
+          });
+        }),
+    },
+    undefined,
+    control,
+  );
+  sender.rateBps = 40_000_000;
+  sender.enqueue({
+    reqId: 1,
+    config: 1,
+    index: 0,
+    track: 0,
+    start: 0,
+    pieces: [0, 1],
+    load: async () => ({ bytes: new Uint8Array(1024), pieces: [] }),
+  });
+  for (let i = 0; i < 10 && wakeups.length === 0; i++)
+    await new Promise((r) => setImmediate(r));
+  // 控制頻道有待送資料時，pt-data 必須禮讓不先送。
+  expect(channel.sent).toHaveLength(0);
+  control.bufferedAmount = 0;
+  wakeups.shift()?.();
+  await new Promise((r) => setImmediate(r));
+  expect(channel.sent).toHaveLength(1);
+
+  // 高水位降到 256 KiB：超過 256 KiB 即應暫停送出並掛上 bufferedamountlow。
+  channel.bufferedAmount = 300 * 1024;
+  sender.enqueue({
+    reqId: 2,
+    config: 1,
+    index: 1,
+    track: 0,
+    start: 2,
+    pieces: [0, 1],
+    load: async () => ({ bytes: new Uint8Array(1024), pieces: [] }),
+  });
+  for (let i = 0; i < 10 && !channel.onbufferedamountlow; i++) {
+    wakeups.shift()?.();
+    await new Promise((r) => setImmediate(r));
+  }
+  expect(channel.onbufferedamountlow).not.toBeNull();
+  expect(channel.sent).toHaveLength(1);
+  channel.drain();
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(channel.sent).toHaveLength(2);
+});
+
+it("splits low-bitrate pieces into ~100 ms frames so pacing stays smooth without multi-second bursts", async () => {
+  const channel = new FakeRtcDataChannel("pt-data");
+  channel.open();
+  let now = 1_000;
+  const sleeps: number[] = [];
+  const sender = new DataSender(channel, 65_536, {
+    now: () => now,
+    sleep: async (ms) => {
+      sleeps.push(ms);
+      now += ms;
+    },
+  });
+  // 160 kbps（20 KB/s）：每幀應縮到 ~2000 B（約 100 ms），而不是一次送整塊 32 KiB（1.6 秒暴衝）。
+  sender.rateBps = 160_000;
+  const payload = new Uint8Array(32 * 1024).fill(0x5a);
+  sender.enqueue({
+    reqId: 1,
+    config: 1,
+    index: 0,
+    track: 0,
+    start: 0,
+    pieces: [0, 1],
+    load: async () => ({ bytes: payload, pieces: [] }),
+  });
+  for (let i = 0; i < 60 && sender.sentBytes < payload.byteLength; i++)
+    await new Promise((r) => setImmediate(r));
+  expect(sender.sentBytes).toBe(payload.byteLength);
+  expect(channel.sent.length).toBeGreaterThan(10);
+  expect(Math.max(...sleeps)).toBeLessThan(200);
+  const assembler = new PieceAssembler(65_536, () => ({
+    status: "active",
+    pieceSize: payload.byteLength,
+  }));
+  let completed = 0;
+  for (const raw of channel.sent) {
+    const buf =
+      raw instanceof ArrayBuffer
+        ? raw
+        : (raw as Uint8Array).buffer.slice(
+            (raw as Uint8Array).byteOffset,
+            (raw as Uint8Array).byteOffset + (raw as Uint8Array).byteLength,
+          );
+    const res = assembler.push(buf as ArrayBuffer);
+    expect(res.type).not.toBe("violation");
+    if (res.type === "piece") completed++;
+  }
+  expect(completed).toBe(1);
+});

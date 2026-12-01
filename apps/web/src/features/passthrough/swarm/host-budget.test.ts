@@ -23,13 +23,12 @@ function room(ids: string[]) {
   return { budget, sessions };
 }
 
-it("paces direct viewers at 1.5× media in steady state and adds the catch-up balance", () => {
+it("strictly caps direct viewer pacing at 1.0× media bitrate in both steady and catch-up states", () => {
   const { budget, sessions } = room(["a", "b", "c"]);
   for (const id of ["a", "b", "c"]) budget.relay(id, true, 100);
   const a = sessions.get("a")!;
-  expect(budget.rate("a", a, false)).toBeCloseTo(60 * M);
-  // B = 77，k = 1 直送 44 ⇒ 追趕餘額 33。
-  expect(budget.rate("a", a, true)).toBeCloseTo(44 * M + 33 * M);
+  expect(budget.rate("a", a, false)).toBeCloseTo(40 * M);
+  expect(budget.rate("a", a, true)).toBeCloseTo(40 * M);
 });
 
 it("counts a viewer paused for its own buffer as willing, but not one that turned relaying off", () => {

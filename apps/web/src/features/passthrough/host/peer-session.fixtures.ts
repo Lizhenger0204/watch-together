@@ -21,7 +21,9 @@ export function fixture(name: string): Blob {
   return new Blob([readFileSync(resolve(process.cwd(), "e2e/fixtures", name))]);
 }
 
-export async function source(name = "h264-aac.mp4"): Promise<PeerSource> {
+export async function source(
+  name = "h264-gop2-30s-aac.mp4",
+): Promise<PeerSource> {
   const opened = await openSource(fixture(name));
   if (!opened.ok) throw new Error(opened.reason);
   return {
