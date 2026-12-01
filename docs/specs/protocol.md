@@ -18,7 +18,7 @@
 | POST | `/api/rooms/join` | 新加入免認證；沿用身份帶 Bearer | `{ inviteCode, nickname, existingRoomId?, excludeRoomIds?, joinKey? }` | 新加入 `200 { roomId, memberToken, memberId }`；沿用 `200 { roomId, memberId, reused: true }` |
 | POST | `/api/rooms/:roomId/invite-code` | host | — | `200 { inviteCode, inviteCodeVersion }`（重新產生） |
 | POST | `/api/rooms/:roomId/leave` | 任一成員 | — | `204` |
-| GET | `/api/rooms/:roomId/ice` | 任一成員 | — | `200 { iceServers: RTCIceServer[], hasTurn?: boolean }`（`hasTurn` 選填，指示是否含 TURN；不升版） |
+| GET | `/api/rooms/:roomId/ice` | 任一成員 | — | `200 { iceServers: RTCIceServer[] }` |
 | POST | `/api/rooms/:roomId/whip` | host | SDP offer（`application/sdp`） | `201` SDP answer + `Location`；P2P 模式回 `409 STREAM_NOT_LIVE` |
 | POST | `/api/rooms/:roomId/whep` | member | SDP offer | `201` SDP answer + `Location`；P2P 模式、未開播或無有效發布回 `409 STREAM_NOT_LIVE` |
 | DELETE | `<Location>` | 同建立者 | — | `200` |
@@ -146,17 +146,17 @@ type StreamInfo = {
 type SignalData =
   | { type: 'offer' | 'answer'; negotiationId: string; sdp: string }
   | { type: 'ice'; negotiationId: string; candidate: RTCIceCandidateInit | null };
-type MemberFailureReason =
-  | 'no_direct_connection' | 'ice_timeout' | 'ice_failed' | 'offer_timeout' | 'signal_error';
 type MemberStatus = {
   state: 'waiting' | 'connecting' | 'playing' | 'buffering' | 'failed';
-  reason?: MemberFailureReason; // state === 'failed' 時的失敗原因代碼（選填，不升版）
   bitrateKbps?: number;
   rttMs?: number;
   packetLoss?: number; // 0–1
-  // 原片直送（ADR 0007，T-143）：層級與相對房主偏差（選填，不升版）。
+  // 原片直送（ADR 0007，T-143）：收看端目前的層級與相對房主的偏差。選填，舊版略過，不升版。
   tier?: 'passthrough' | 'transcode' | 'live';
-  driftMs?: number; // 正值＝超前房主；|driftMs| ≤ 600000
+  driftMs?: number; // 正值＝收看端超前房主；|driftMs| ≤ 600000
+  // 連線失敗原因與自動重試（BUG-007，streaming.md §3）。選填，舊版略過，不升版。
+  reason?: 'no_direct_connection' | 'ice_failed' | 'no_offer'; // 最近一次失敗的原因
+  retry?: number; // 1–10，第幾次自動重試：failed＝等待重試，connecting＝重試中
 };
 type ChatMessage = {
   id: string;
@@ -184,8 +184,4 @@ type ChatMessage = {
 
 ## 版本紀錄
 
-| `PROTOCOL_VERSION` | 內容 |
-| --- | --- |
-| 1 | 第一版（尚未正式發布）：ICE 改為 `/api/rooms/:roomId/ice`、關閉碼表、房主重連、無效房以 `4001` 關閉、P2P 信令必填 `negotiationId`、加入支援 `existingRoomId`/`excludeRoomIds`/`joinKey`、換碼帶 `inviteCodeVersion`、`Quality` 物件化（T-126）、聊天 `chat:send`/`chat:message`（T-127）、心跳逾時 130 秒（`4410`）與房主離線 100 秒寬限、明確退房 `POST /api/rooms/:roomId/leave`。 |
-| 2 | `Quality` 加入解析度 `1440`／`2160`／`'source'` 與位元率 `25_000_000`／`40_000_000`（T-137，ADR 0004）。舊版客戶端的 `qualitySchema` 無法解析新檔位，會丟掉 `room:snapshot`／`room:updated` 而卡住，因此升版：舊分頁送 `auth { protocolVersion: 1 }` 時伺服器以 `4400` 關閉，客戶端照關閉碼表提示重新整理。伺服器讀取儲存的畫質時仍經 `parseStoredQuality`，無法解析的值回到預設畫質。 |
-| 3 | 原片直送與種子式散布（T-141～T-148，ADR 0007）。WebSocket 新增收看者之間的配對與信令 `swarm:*`、`peer:signal`（[swarm-signaling.md](swarm-signaling.md)）、`MemberStatus` 加選填的 `tier`／`driftMs`、`Member` 加 `swarm`；原片直送的 DataChannel 訊息（[passthrough.md](passthrough.md) §5、[swarm-distribution.md](swarm-distribution.md)）的 `config` 加 `height`／`videoBitrate`。欄位多半向後相容；升版是讓舊分頁 `auth` 時收到 `4400`、提示重新整理，確保同房的人都用上支援原片直送的版本（T-149）。 |
+`PROTOCOL_VERSION` 各版內容見 [protocol-versions.md](protocol-versions.md)。

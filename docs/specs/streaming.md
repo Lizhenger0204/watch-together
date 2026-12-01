@@ -256,17 +256,25 @@ Windows、多位收看者、實際送滿 8 Mbps、分頁在背景時的表現列
 - **每位成員同時只等一份 answer**。首次從收到 `peer:request` 起算 15 秒，每次 restart 從送出該次 offer 起算 15 秒。期限內未收到相符的 answer 就結束這條連線。
 - answer 逾時或 3 次 restart 後仍無法恢復時，房主只在本機透過 `onPeerState` 發出 `{ memberId, state: 'failed' }`，透過 `onError` 回報帶 `memberId` 的 `PEER_FAILED`，並呼叫 `removePeer(memberId)`。
 - 房主踢人、或從 `room:members` 看到成員消失／`online: false` 時，房間層也呼叫冪等的 `removePeer(memberId)`，關閉連線並作廢該成員的協商代次。
-- `member:status` 一律由**收看者的房間層**回報該收看者自己的狀態（含失敗時的選填 `reason`）。伺服器會以 `FORBIDDEN` 拒絕房主送出的 `member:status`。
-- **房主成員列表連線狀態（BUG-007）**：房主房間層亦監聽 `transport.onPeerState` 與 `transport.onError`（`PEER_FAILED`），在本機記錄每位收看者的傳輸連線狀態與失敗原因，並與收看者回報的 `member:status` 合併呈現於成員列表（如「連線中」、「觀看中」、「連線失敗（無法直接連線）」等）；即使收看端尚未回報 `member:status`，房主仍可即時看到該收看者的連線狀態與失敗原因。
+- `member:status` 一律由**收看者的房間層**回報該收看者自己的狀態。伺服器會以 `FORBIDDEN` 拒絕房主送出的 `member:status`。
+- **房主成員列表（BUG-007）**：依收看者回報的 `member:status` 顯示每位收看者的 `state`，失敗時附上 `reason`（例如「無法直連」），自動重試時附上 `retry`（「即將重試」「重試中」）。房主端不另外合併本機傳輸的狀態。
 
-**收看者 ICE 連線逾時、失敗分類與自動重試（P2P，BUG-007）**
+**收看者連線逾時、失敗原因與自動重試（P2P，BUG-007）**
 
-- 收看者送出 `answer` 後若 `iceConnectionState` 尚未進入 `connected`／`completed`，啟動 `ICE_CONNECT_TIMEOUT_MS`（15 秒）計時；每次收到新的 offer／ICE restart 時重設計時，連通、進入 `failed` 或結束連線時清除。
-- `iceConnectionState === 'failed'` 或超過 15 秒仍未連通時，收看者不得無限停留在「連線中」：轉為 `failed` 並發出 `TransportError('PEER_FAILED', ..., { reason })`：
-  - 若該次 `GET /api/rooms/:roomId/ice` 回應 `hasTurn === false`（僅提供 STUN），原因為 `no_direct_connection`，提示「無法和房主直接連線。收看端若連的是房主電腦開的熱點，或雙方的網路限制直連，就可能發生。」——維持免金鑰輕量定位，**不得將「請設定 TURN」作為解法提示**。
-  - 若有 TURN（`hasTurn === true`），逾時為 `ice_timeout`、失敗為 `ice_failed`，提示影音連線逾時／失敗並引導重試。
-- 收看者房間層在 P2P 連線失敗（`PEER_FAILED`／`ICE_UNAVAILABLE`）時自動有限次重試（最多 2 次，退避 2 秒、4 秒）；重試等待期間畫面維持顯示失敗原因與重試狀態，且可隨時手動按「重新連線」立即重試（並歸零重試次數）。達上限後停在失敗畫面供手動重試；連通為 `playing` 後歸零次數。
-- **關閉原片直送時**：`createPeerConnection({ iceServers })`、候選收集與 `iceTransportPolicy` 與既有版本完全一致，不改動任何 ICE 行為。
+收看者不可無限停在「連線中」。正式站只有 STUN、沒有 TURN 是刻意的輕量用法，提示文字只描述網路狀況，**不可寫「請設定 TURN」**。ICE API 不變（`{ iceServers }`）；收看端以這次取得的清單有沒有 `turn:`／`turns:` 網址判斷有沒有 TURN。
+
+1. **傳輸層（`p2p/viewer.ts`）**：
+   - 送出 answer 後 ICE 還沒連通（不是 `connected`／`completed`），就開始 `ICE_CONNECT_TIMEOUT_MS`（15 秒）計時。每份新 offer（含 ICE restart）送出 answer 後重新計時；連通、換掉或關閉這次協商時取消。在已連通的同一條連線上重新協商（Safari 模式）不計時。
+   - 逾時：關閉這條連線，狀態轉 `failed`，以 `PEER_FAILED` 回報。
+   - `iceConnectionState` 進入 `failed`：狀態轉 `failed`，以 `PEER_FAILED` 回報，但保留連線，房主的 ICE restart 仍可救回；救回後照常回到 `playing`。
+   - 這兩種錯誤帶 `TransportError.reason`：沒有 TURN 時為 `no_direct_connection`，訊息為「無法和房主直接連線。收看端若連的是房主電腦開的熱點，或雙方的網路限制直連，就可能發生。」；有 TURN 時為 `ice_failed`，訊息為「無法建立影音連線，可能是網路限制或連線不穩。」
+2. **房間層（`features/room/viewer-session.ts`）**：
+   - 等不到首份 offer（下一段）的錯誤帶 `reason: 'no_offer'`。
+   - P2P 傳輸回報錯誤、啟動失敗或等不到 offer 時，顯示原因並**自動重試**，最多 3 次，分別等 2、5、10 秒。重試的做法與手動「重新連線」相同（換新的 WebSocket，讓房主收到新的 `peer:request`）。等待期間不拆掉 ICE `failed` 的傳輸；若因房主的 ICE restart 回到 `playing`，就取消這次重試。
+   - 重試次數跨 WebSocket 保留（由 `use-room` 持有），在 `playing`、手動「重新連線」、停播或切換模式時歸零。3 次都失敗就停在失敗畫面，等收看者手動重試。
+   - 「重新連線」按鈕在失敗、等待重試、重試中都顯示，按下立即重試並把次數歸零。
+   - `member:status` 在 `failed` 與重試中的 `connecting` 帶最近一次失敗的 `reason`（無法分類的錯誤不帶）；自動重試期間另帶 `retry`（第幾次，1 起算）：`failed` 加 `retry` 表示等待重試，`connecting` 加 `retry` 表示重試中。次數用完後只帶 `reason`。其他狀態兩者都不帶。狀態、原因或次數一變就立刻回報（§8）。
+3. 轉發模式不自動重試，行為不變。
 
 **收看者等待第一份 offer（P2P）**
 
@@ -312,7 +320,7 @@ Windows、多位收看者、實際送滿 8 Mbps、分頁在背景時的表現列
 
 ## 5. ICE 設定（`apps/signal/src/ice/`）
 
-- `GET /api/rooms/:roomId/ice` 回傳 `{ iceServers, hasTurn }`（`hasTurn` 指出本次回應是否包含 TURN，未設定或回落純 STUN 時為 `false`），客戶端在**每次建立連線前**取得（TURN 憑證有時效）。前端用 `features/transport/common/ice.ts` 的 `fetchIceConfig(roomId, token)`／`fetchIceServers(roomId, token)`。
+- `GET /api/rooms/:roomId/ice` 回傳 `{ iceServers }`，客戶端在**每次建立連線前**取得（TURN 憑證有時效）。前端用 `features/transport/common/ice.ts` 的 `fetchIceServers(roomId, token)`。
 - STUN：`stun:stun.cloudflare.com:3478`，再加一個中國大陸可用的 STUN（候選如 `stun:stun.miwifi.com:3478`，上線前實測）。**不可只用 Google STUN**。
 - TURN：Cloudflare TURN 短效憑證（TTL 4 小時），由伺服器用 API 產生，金鑰存在 Workers secrets，不可出現在前端程式碼。回傳前過濾掉 port 53 的位址（瀏覽器會擋）。
 - 轉發模式同樣使用這份 ICE 設定。
