@@ -81,13 +81,12 @@ export function ViewerPlayer({
   const [fullscreenError, setFullscreenError] = useState("");
   const { remoteStream, state } = view;
   // 原片直送時 <video> 交給 MSE（ADR 0007），不綁 srcObject。
-  const { passthrough, waitNotice, degraded, label, relay } =
-    usePassthroughPlayback(
-      viewer.passthrough,
-      videoRef,
-      armed,
-      useCallback(() => setArmed(false), []),
-    );
+  const { passthrough, waitNotice, tierLabel, relay } = usePassthroughPlayback(
+    viewer.passthrough,
+    videoRef,
+    armed,
+    useCallback(() => setArmed(false), []),
+  );
   // 經 TURN 觀看時的提示（附錄 H）：第三層的解析度取畫面高度（onResize 更新）。
   const [videoHeight, setVideoHeight] = useState(0);
   const relayHint = relayHintText(relay, { quality, videoHeight });
@@ -185,12 +184,12 @@ export function ViewerPlayer({
           }}
         />
         <audio ref={audioRef} hidden muted={volume.muted} />
-        {(passthrough || degraded) && (
+        {tierLabel && (
           <p
             className="absolute top-2 right-2 z-10 rounded bg-black/60 px-2 py-0.5 text-xs"
             data-testid="viewer-tier"
           >
-            {passthrough ? label : "已改用即時轉播"}
+            {tierLabel}
           </p>
         )}
         {relayHint && (

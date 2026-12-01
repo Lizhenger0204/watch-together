@@ -446,6 +446,21 @@ export const passthroughPreference = {
   set: (on: boolean) => write("local", "passthrough", on ? "on" : "off"),
 };
 
+/** 房主原片直送「我的上傳頻寬」（Mbps）；沒存過時預設 100（passthrough.md §7）。 */
+export const PASSTHROUGH_UPLOAD_OPTIONS = [
+  20, 50, 100, 200, 500, 1000,
+] as const;
+
+export const passthroughUploadPreference = {
+  get: (): number => {
+    const value = Number(read("local", "passthroughUploadMbps") ?? NaN);
+    return (PASSTHROUGH_UPLOAD_OPTIONS as readonly number[]).includes(value)
+      ? value
+      : 100;
+  },
+  set: (mbps: number) => write("local", "passthroughUploadMbps", String(mbps)),
+};
+
 /** 房主「收看者互相轉送」（種子式散布，ADR 0007 D13）的上次選擇；沒存過時關閉。 */
 export const swarmPreference = {
   get: () => read("local", "swarm") === "on",

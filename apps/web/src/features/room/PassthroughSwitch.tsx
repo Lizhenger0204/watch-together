@@ -1,17 +1,12 @@
 import { Notice } from "../../components/ui";
+import { PASSTHROUGH_UPLOAD_OPTIONS } from "../../lib/storage";
+import { sourceIssueLabel } from "../passthrough/protocol/reason-label";
 
-/** 原片直送失敗原因（拆檔、時間軸驗證）給房主看的說明。 */
-function issueText(reason: string): string {
-  if (reason.startsWith("interval")) return "影音長度或起點不一致";
-  if (reason.startsWith("edit")) return "不支援的 edit list";
-  if (reason.includes("codec")) return "影片編碼不支援";
-  if (reason.startsWith("no-entry")) return "找不到可以開始播放的關鍵影格";
-  if (reason.startsWith("mkv") || reason.startsWith("mp4"))
-    return "時間軸驗證沒通過";
-  return "無法分析這個片源";
+export interface FallbackNotice {
+  memberId: string;
+  nickname: string;
+  reason: string;
 }
-
-const UPLOAD_OPTIONS = [20, 50, 100, 200, 500, 1000];
 
 export interface PassthroughSwitchProps {
   /** 全房等待中的暱稱（附錄 I §6）；沒有等待時 null。 */
@@ -27,6 +22,8 @@ export interface PassthroughSwitchProps {
   analyzing: boolean;
   sourceIssue: string | null;
   audioNotice: string | null;
+  /** 落到第三層的成員與可讀原因（passthrough.md §7）。 */
+  fallbackNotices?: readonly FallbackNotice[];
   onChange: (on: boolean) => void;
   /** 「收看者互相轉送」（種子式散布，ADR 0007 D13）；預設關閉，直播中也能切換。 */
   swarmOn: boolean;
@@ -44,6 +41,7 @@ export function PassthroughSwitch({
   analyzing,
   sourceIssue,
   audioNotice,
+  fallbackNotices = [],
   onChange,
   uploadBps,
   onUploadChange,
@@ -111,7 +109,7 @@ export function PassthroughSwitch({
               onUploadChange(Number(event.currentTarget.value) * 1e6)
             }
           >
-            {UPLOAD_OPTIONS.map((mbps) => (
+            {PASSTHROUGH_UPLOAD_OPTIONS.map((mbps) => (
               <option key={mbps} value={mbps}>
                 {mbps} Mbps
               </option>
@@ -146,8 +144,18 @@ export function PassthroughSwitch({
       {on && analyzing && <Notice>正在分析片源…</Notice>}
       {on && sourceIssue && (
         <Notice tone="warning">
-          這個片源無法原片直送（{issueText(sourceIssue)}
+          這個片源無法原片直送（{sourceIssueLabel(sourceIssue)}
           ），全部收看者改用即時轉播。
+        </Notice>
+      )}
+      {on && fallbackNotices.length > 0 && (
+        <Notice tone="warning">
+          <span data-testid="passthrough-fallback-notice">
+            已改用即時轉播：
+            {fallbackNotices
+              .map((item) => `${item.nickname}（${item.reason}）`)
+              .join("、")}
+          </span>
         </Notice>
       )}
       {on && audioNotice && (

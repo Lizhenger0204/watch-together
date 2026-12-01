@@ -6,11 +6,7 @@ import { ptLog } from "../protocol/debug";
 import type { RtcDataChannel, ViewerPeerLink } from "../../transport";
 import { ClockSync } from "../sync/clock";
 import { LEAD_BYTES_DEFAULT, LEAD_BYTES_MIN } from "../protocol/constants";
-import { PieceAssembler } from "../protocol/frame";
 import {
-  hostMessageSchema,
-  parseMessage,
-  REPLACEABLE,
   type ConfigMessage,
   type HostMessage,
   type StateMessage,
@@ -19,6 +15,7 @@ import {
 import type { TrackId } from "../request/plan";
 import type { SegRow } from "../segment/segtable";
 import type { ViewerSwarm } from "../swarm/viewer";
+import { ViewerControlChannel } from "./control-channel";
 import { bindSwarm, createLinkReceiver } from "./link-receiver";
 import { stepReceiver } from "./receiver-step";
 import { isTypeSupported, MseSink } from "./mse-sink";
@@ -41,10 +38,11 @@ const now = () => performance.now();
 const clock = () => performance.timeOrigin + performance.now();
 
 export class ViewerLinkSession {
-  private control: RtcDataChannel | null = null;
-  private assemblers = new Map<RtcDataChannel, PieceAssembler>();
+  private control = new ViewerControlChannel();
   private clockSync = new ClockSync();
   private tier: ViewerTier = "pending";
+  /** 落到第三層的原因（供收看端顯示，passthrough.md §7）；非第三層時 null。 */
+  private liveReason: string | null = null;
   /** 引擎讀 height／videoBitrate 給中繼提示。 */
   config: ConfigMessage | null = null;
   private rows: SegRow[] = [];
@@ -69,7 +67,6 @@ export class ViewerLinkSession {
   private pingTimer: ReturnType<typeof setTimeout> | null = null;
   private lastStatus = 0;
   private leadBytes = LEAD_BYTES_DEFAULT;
-  private pendingCtl = new Map<string, ViewerMessage>();
   /** ManagedMediaSource `endstreaming` 後停止要資料（附錄 F §2）。 */
   private streamingOff = false;
   private lastEpochAt = 0;
@@ -92,7 +89,7 @@ export class ViewerLinkSession {
       video(): HTMLVideoElement | null;
       armed(): boolean;
       selfId(): string | null;
-      onTier(tier: ViewerTier): void;
+      onTier(tier: ViewerTier, reason?: string): void;
       onBlocked(): void;
       swarm?: ViewerSwarm;
     },
@@ -105,7 +102,7 @@ export class ViewerLinkSession {
       segments: () => this.segs,
       maxMessageSize: link.sctpMaxMessageSize,
       chunk: () => this.config?.chunk ?? 0,
-      channels: () => this.assemblers.keys(),
+      channels: () => this.control.dataChannels(),
       piece: (header, data) => this.deliver(header, data),
     });
     link.onDataChannel((channel) => this.onChannel(channel));
@@ -115,50 +112,34 @@ export class ViewerLinkSession {
   private onChannel(channel: RtcDataChannel) {
     ptLog("viewer channel", channel.label, channel.readyState);
     if (channel.label === "pt-ctl") {
-      this.control = channel;
-      channel.onmessage = (event) => this.onControl(event.data);
-      channel.onclose = () => this.goLive("ctl-closed");
-      channel.onbufferedamountlow = () => this.flushCtl();
-      channel.bufferedAmountLowThreshold = 16 * 1024;
-      const hello = () => this.send(helloMessage(this.link.sctpMaxMessageSize));
-      if (channel.readyState === "open") hello();
-      else channel.onopen = hello;
+      this.control.attach(channel, {
+        onOpen: () => this.send(helloMessage(this.link.sctpMaxMessageSize)),
+        onMessage: (m) => {
+          if (this.closed) return;
+          this.env.swarm?.onHost(m);
+          this.handle(m);
+        },
+        onInvalid: () => {
+          if (!this.closed) this.goLive("protocol");
+        },
+        onClose: () => this.goLive("ctl-closed"),
+      });
       return;
     }
     if (channel.label === "pt-data") {
-      const assembler = new PieceAssembler(64 * 1024, (header) =>
-        this.receiver
-          ? this.receiver.target(header, (id) => id <= this.reqId)
-          : { status: "stale" },
-      );
-      this.assemblers.set(channel, assembler);
-      channel.onmessage = (event) => this.onData(assembler, event.data);
-      channel.onclose = () => this.assemblers.delete(channel);
+      this.control.attachData(channel, {
+        target: (header) =>
+          this.receiver
+            ? this.receiver.target(header, (id) => id <= this.reqId)
+            : { status: "stale" },
+        onPiece: (header, data) => this.deliver(header, data),
+        onViolation: (reason) => this.goLive(reason),
+      });
     }
   }
 
   private send(message: ViewerMessage) {
-    const control = this.control;
-    if (!control || control.readyState !== "open") return;
-    if (REPLACEABLE.has(message.type) && control.bufferedAmount > 16 * 1024) {
-      this.pendingCtl.set(message.type, message);
-      return;
-    }
-    control.send(JSON.stringify(message));
-  }
-
-  private flushCtl() {
-    const pending = [...this.pendingCtl.values()];
-    this.pendingCtl.clear();
-    for (const m of pending) this.send(m);
-  }
-
-  private onControl(raw: unknown) {
-    if (this.closed) return;
-    const m = parseMessage(hostMessageSchema, raw);
-    if (!m) return this.goLive("protocol");
-    this.env.swarm?.onHost(m);
-    this.handle(m);
+    this.control.send(message);
   }
 
   private handle(m: HostMessage) {
@@ -401,15 +382,6 @@ export class ViewerLinkSession {
       void this.newEpoch();
   }
 
-  private onData(assembler: PieceAssembler, raw: unknown) {
-    if (!(raw instanceof ArrayBuffer)) return this.goLive("protocol");
-    const result = assembler.push(raw);
-    if (result.type === "violation")
-      return this.goLive(`protocol-${result.reason}`);
-    if (result.type === "piece")
-      this.deliver(result.header, result.data as Uint8Array<ArrayBuffer>);
-  }
-
   /** 收齊一塊（房主或鄰居）：本機 MSE 附加失敗就降層，不怪來源。 */
   private deliver(...[header, data]: Parameters<EpochReceiver["piece"]>) {
     const receiver = this.receiver;
@@ -547,20 +519,30 @@ export class ViewerLinkSession {
     this.failTimer = setTimeout(() => this.goLive(reason), FAIL_WAIT_MS);
   }
 
-  /** 換 config 時也通知，讓播放器更新「原片直送／轉碼」標籤。 */
-  private setTier(tier: ViewerTier) {
-    if (this.tier === tier && tier !== "passthrough") return;
+  /** 換 config 時也通知，讓播放器更新「原片直送／轉碼／即時轉播（原因）」標籤。 */
+  private setTier(tier: ViewerTier, reason?: string) {
+    const nextReason = tier === "live" ? (reason ?? null) : null;
+    if (
+      this.tier === tier &&
+      tier !== "passthrough" &&
+      this.liveReason === nextReason
+    )
+      return;
     this.tier = tier;
-    this.env.onTier(tier);
+    this.liveReason = nextReason;
+    this.env.onTier(tier, reason);
   }
 
   /** 第三層：交回 `srcObject`（播放器負責），等房主恢復的 RTP。 */
   private goLive(reason: string) {
     ptLog("viewer live", reason);
-    if (this.tier === "live") return;
+    if (this.tier === "live") {
+      if (this.liveReason !== reason) this.setTier("live", reason);
+      return;
+    }
     this.teardownMedia();
     this.env.swarm?.onHost({ type: "swarmMode", on: false });
-    this.setTier("live");
+    this.setTier("live", reason);
   }
 
   private teardownMedia() {
