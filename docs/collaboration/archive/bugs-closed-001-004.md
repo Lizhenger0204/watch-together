@@ -1,0 +1,88 @@
+# BUG 清單封存（BUG-001～BUG-004，已 CLOSED）
+
+> 從 [../bugs.md](../bugs.md) 移出，內容未改。
+
+---
+
+## BUG-001：房主關掉瀏覽器之後，不會自動退出房間
+
+- **狀態**：CLOSED（已合進 `main` `64d7e2d`..`00b6d73`；2026-11-26 使用者實測完成）
+- **發現來源**：使用者實測回報（GPT 測試期間並未顯現）
+- **現象**：房主直接關掉瀏覽器後，不會自動退出房間；重新開啟仍保留房主身份，房間與房主席位也不會因此結束。
+- **修正前的行為與可能成因**：
+  1. 現行規格（`docs/specs/room-and-invite.md`）採「房主斷線不轉移、房間繼續存在」，且憑證寫在 `localStorage`（`room:<roomId>:token`），關閉瀏覽器後不會清除。
+  2. 伺服器端 `onDisconnect()`（`apps/signal/src/signaling/process.ts`）在房主斷線時僅更新 `lastSeenAt` 並將直播狀態改為未開播，沒有自動退房或關房流程；`RoomDO`（`apps/signal/src/runtime/workers/room-do.ts`）目前尚未開放 `host_closed` 的主動關房路徑。
+  3. 前端「離開房間」（`apps/web/src/pages/RoomPage.tsx`）僅撤銷本分頁開播意圖並導回首頁，未通知伺服器退出房間或移除身份。
+  4. 伺服器端目前未對 WebSocket 心跳逾時做主動清理；若直接關閉瀏覽器時未送出 close frame，伺服器甚至可能不會即時察覺房主已離線。
+- **為何 GPT 測試期間未顯現**：
+  - 現有單元測試與 E2E（`apps/signal/test/`、`e2e/`）皆依原 spec 驗證「斷線後保留身份並重連恢復」，未涵蓋「關閉真實瀏覽器後自動退房」的驗收案例。
+
+---
+
+## BUG-002：退出房間之後，房間若沒人不會自動釋出空房間
+
+- **狀態**：CLOSED（已合進 `main` `37d8bfd`..`fc2151d`；2026-11-26 使用者實測完成）
+- **發現來源**：使用者實測回報（GPT 測試期間並未顯現）
+- **現象**：成員（含房主）退出房間後，即使房間內已經沒有人，空房間不會自動釋出。
+- **修正前的行為與可能成因**：
+  1. 現行生命週期設定（`apps/signal/src/config.ts`、`apps/signal/wrangler.toml`）在最後一人離線後會等待 **30 分鐘**（`ROOM_IDLE_TTL_MS = 1800000`）才觸發 `RoomDO.alarm()` 關房並釋放邀請碼，而非無人時即時釋出。
+  2. 前端點「離開房間」（`apps/web/src/pages/RoomPage.tsx`）只是前端 `navigate("/")` 斷開 WebSocket，伺服器無法區分「主動退房」與「暫時斷線／重新整理」，因此不會移除成員席位或立刻關閉空房。
+  3. 若疊加 BUG-001（瀏覽器直接關閉導致 WebSocket 未觸發 `webSocketClose`），`onlineAfter.size` 不會歸零、`idleSince` 不會啟動，空房間會一路留到 24 小時上限（`ROOM_MAX_AGE_MS`）。
+- **為何 GPT 測試期間未顯現**：
+  - 既有測試（如 `apps/signal/test/room.test.ts`）只驗證 `closeAt` 等於 `idleSince + 30 分鐘`，E2E 也未驗證「所有人退出房間後，空房間與邀請碼是否立即釋出」。
+
+---
+
+## BUG-003：無法播放 HEVC（H.265）影片
+
+- **狀態**：CLOSED（2026-11-27 使用者決定結案）。
+- **根因**：使用者的片源（`animejanai` + `hevc_nvenc` 產生）HEVC 標頭（hvcC／VPS／SPS）宣告 **Main 10**，實際畫面是 **8-bit `yuv420p`**。Windows 的 D3D11 硬體解碼器拒絕這種矛盾設定（`0x80070057`）；macOS 較寬鬆可播。與 MKV 容器無關。
+- **處理**：網站現有的試播會擋下並顯示診斷，不會進入開播。片源用使用者另做的 Windows 工具 `HevcFixerGui`（把 3 處 profile 標記改回 Main，不重新編碼）修正後，Windows Chrome 可播。瀏覽器內自動修正列為之後的可選改進。
+- **Windows 實測診斷**（2026-11-26 使用者提供）：
+  - 片源：4K mkv 片源。
+  - 診斷：失敗階段為「靜音試播」；影像 3840 × 2160；已解碼影格 0；readyState 4；擷取影像軌 1、音軌 1。
+  - 錯誤：`PIPELINE_ERROR_DECODE: GetVideoDecoderConfigCount failed: 參數錯誤。 (0x80070057)`。
+  - 顯示卡：RTX 3080 12G LHR，硬體支援 HEVC Main／Main 10 解碼。
+  - 判斷：容器已成功解析，是 Chrome 向 D3D11 硬體解碼器要的設定被拒絕，原因不明。
+  - 待補：
+    - `chrome://gpu` 的 HEVC 解碼項目；
+    - `chrome://media-internals` 的錯誤紀錄；
+    - 原片的 MediaInfo（profile、位元深度、色彩取樣、HDR／Dolby Vision）；
+    - 對照測試：原片以 `-c copy` 轉成 mp4 後是否還會出錯，以及 4K Main 8／Main 10 的 mp4／mkv 測試檔（`/Users/lizheng/.t3/projects/bug004-evidence/media/`）。
+- **已驗證**：四種 HEVC 樣本在 macOS Chrome 158 均能解碼、擷取並播放。停用原生 HEVC 解碼時會顯示失敗診斷。macOS 上使用者的原始片源也可播放。
+- **發現來源**：使用者實測回報（GPT 測試期間並未顯現）
+- **現象**：房主選取 HEVC（H.265）影片後無法正常播放（檢查失敗或無法解碼）。
+- **修正前的行為與可能成因**：
+  1. 房主端片源檢查（`apps/web/src/features/source/use-local-source.ts`、`browser-source.ts`）直接以 `<video src={objectURL}>` 載入，再呼叫 `captureStream()` 與靜音試播 1 秒（`probePlayback`）；若 `loadedmetadata` 觸發 `error`、`videoWidth <= 0`、`play()` 拒絕或 `captureStream()` 取不到恰好 1 條 video track，一律歸類為 `VIDEO_UNDECODABLE`。
+  2. 瀏覽器對 HEVC 原生播放有嚴格限制：Windows Chrome／Edge 需系統硬體解碼與 HEVC 延伸模組；此外 `.mkv` 容器封裝、`hev1`（非 `hvc1`）codec tag、或 10-bit（Main 10 / HDR）HEVC 在部分平台與 Chrome 版本常無法透過 `<video>` 直接解碼，或出現有聲無影（`videoWidth === 0`）。
+  3. 現行錯誤處理會把實際的 `video.error`（code / message）與失敗階段統一吞成單一 `VIDEO_UNDECODABLE`，缺乏診斷資訊以分辨是作業系統／瀏覽器環境不支援、容器封裝問題（如 MKV / `hev1`），還是 `captureStream()` 試播流程本身出錯。
+- **為何 GPT 測試期間未顯現**：
+  - `e2e/source.spec.ts`（第 81–108 行）雖然有載入 `e2e/fixtures/hevc-aac.mp4`，但斷言寫成 `/檢查通過|影像無法解碼/`，**就算 HEVC 完全無法解碼也會直接判 PASS**；且 fixture 僅有單一簡單 mp4 樣本，未涵蓋實測常見的 HEVC 容器／位元深度（10-bit、MKV、`hev1`）與不同平台解碼環境。
+
+---
+
+## BUG-004：HEVC Main 10 片源開播後，房主分頁崩潰
+
+- **狀態**：CLOSED（2026-11-27）。T-136 合併 `aa250bf`（`f9604d5`、`cb22069`），GPT 第二輪複驗通過。Windows 實機、多位收看者、背景分頁列入 T-113 人工驗收。
+- **發現來源**：使用者在 macOS 播放 Main 10 時，Chrome 分頁閃退，顯示錯誤代碼 5。Claude 以 Playwright 真 Chrome 重現，GPT 以獨立腳本驗證（共 41 個情境）。
+- **現象與原因**：
+  - HEVC Main 10 的畫面經 `captureStream()` 直接交給 WebRTC 編碼時，房主分頁崩潰。
+  - H.264 或 VP8、有沒有 `scaleResolutionDownBy`、160×90 或 4K、mp4 或 mkv 都會崩潰。只播放，或只擷取不送出，都不會崩潰；8-bit 正常。
+  - 首幀的 `VideoFrame.format`：8-bit 為 `NV12`，Main 10 為 `null`。看起來是 Chrome 本身的 bug。
+- **修法**：首幀格式不是已知的 8-bit 格式時，先經 `MediaStreamTrackProcessor` → `OffscreenCanvas`（原片尺寸，縮放交給 `scaleResolutionDownBy`，ADR 0004 D7）→ `MediaStreamTrackGenerator` 轉成 8-bit 再送出。實測不會崩潰，轉換大約多用一個核心的 0～15%。
+- **第一輪審查退回的阻擋項（已於 `cb22069` 修正）**（既有問題，基底也能重現）：同一個 `<video>` 每次 `captureStream()` 產生的 stream，在之後換片時都會被 Chrome 再加入新的影音 track。現行清理只停止當下的 track，舊 stream 上的新 track 一直是 `live`，換越多片累積越多。規格 §1 第 5 點要求停止所有擷取的 track。
+- **為何 BUG-003 測試期間未顯現**：BUG-003 的 E2E 只驗證選檔、試播、擷取（`?demo=source`），沒有接上 WebRTC 送出。
+- **不在此範圍**：Windows 的 `PIPELINE_ERROR_DECODE: GetVideoDecoderConfigCount failed (0x80070057)` 是解碼階段就失敗，屬 BUG-003。
+
+---
+
+## 修正前待確認（契約先行）
+
+在修改實作前，需先確認預期規格並更新 `docs/specs/room-and-invite.md`、`docs/specs/protocol.md` 與 `docs/specs/streaming.md`：
+
+1. **關閉瀏覽器 vs. 重新整理（BUG-001）**：房主單純按 F5 重新整理是否仍需保留房主身份，或是改用 `sessionStorage`／短寬限期（搭配心跳／`pagehide`）區分「重整」與「關閉瀏覽器」？
+2. **主動退出房間語意（BUG-001／BUG-002）**：點「離開房間」是否應送出明確退房請求、移除席位並清除憑證？房主退出時是要關閉整個房間（`host_closed`），還是僅在房內無人時釋出？
+3. **空房間釋出時機（BUG-002）**：全員退出／離線後是要立即釋出，還是設定較短的空房緩衝時間（例如數十秒內無人回房即關房並釋放邀請碼）？
+4. **HEVC 播放排查與支援策略（BUG-003）**：需先確認實測失敗的環境（作業系統、瀏覽器版本）與片源格式（`.mp4` / `.mkv`、8-bit / 10-bit、`hvc1` / `hev1`、實際失敗訊息），再決定修正方向（例如補齊失敗階段與解碼能力診斷、支援 MKV／`hev1` 解封裝或 WebCodecs 方案，或調整開播前檢查流程）。
+
+---
