@@ -65,6 +65,7 @@
 | T-146 | 收看者之間的信令與配對（`peer:signal`、`swarm:*`，先改 protocol.md 與 shared）。已合併（`72d4abf`） | GPT（實作）、GPT 第二帳號（審查，Mac） | T-142 | DONE |
 | T-147 | 種子式散布（房主開關，預設關閉）：房主協調排程、小塊雜湊、邊收邊轉、收看者「幫忙轉送」設定。已合併（`61c5b8e`），Gemini Mac 複審通過；多機 4K／7 人與改走 TURN 撤銷配對待 T-113 | Claude Opus（實作）、Gemini（審查，Mac） | T-142, T-146 | DONE |
 | T-148 | 收尾：ADR 0007 附錄 H 收看端中繼提示、房主「中繼・轉碼／即時轉播」標籤，開原片直送時第三層經 TURN 壓到 8 Mbps。已合併（`d57bab4`），Gemini 審查通過；實際 TURN 待 T-113 | Claude Opus（實作）、Gemini（審查，Mac） | T-147 | DONE |
+| T-149 | `PROTOCOL_VERSION` 升到 3（使用者決定原片直送為第三版；舊分頁 `4400` 提示重新整理）。已合併（`2ce90ab`） | Claude Opus | T-148 | DONE |
 
 ## 交接備註
 
