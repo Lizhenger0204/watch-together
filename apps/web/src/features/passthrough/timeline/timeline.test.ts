@@ -361,7 +361,7 @@ describe("common interval and packaging offset", () => {
     { dts: 0, pts: 40, duration: 40, size: 1, key: false },
   ];
 
-  it("passes when head and tail differ by at most one audio frame and takes the earlier end", () => {
+  it("trims head and tail to the common overlap when within 1 second", () => {
     const video = videoRange(v, 0, 1000);
     expect(video).toEqual({ start: 0, end: 0.08 });
     const audio = audioRange(
@@ -374,14 +374,40 @@ describe("common interval and packaging offset", () => {
       ok: true,
       interval: { start: 0, end: 0.06, audioStart: 0, audioEnd: 0.06 },
     });
+    // 音訊晚 50 ms 開始、早 50 ms 結束：共同區間裁齊，並以音訊 appendWindow 對齊頭尾。
+    expect(
+      commonInterval({ start: 0, end: 60 }, { start: 0.05, end: 59.95 }, 0.021),
+    ).toEqual({
+      ok: true,
+      interval: { start: 0.05, end: 59.95, audioStart: 0.05, audioEnd: 59.95 },
+    });
+    // 音訊比影像早 50 ms 開始、晚 50 ms 結束：以影像範圍裁掉音訊多出的頭尾。
+    expect(
+      commonInterval({ start: 0.05, end: 59.95 }, { start: 0, end: 60 }, 0.021),
+    ).toEqual({
+      ok: true,
+      interval: { start: 0.05, end: 59.95, audioStart: 0.05, audioEnd: 59.95 },
+    });
   });
 
-  it("fails when audio ends a full frame earlier than video (audio edit ends early)", () => {
+  it("fails when head or tail differs by more than 1 second, or overlap is empty", () => {
+    expect(
+      commonInterval({ start: 0, end: 30 }, { start: 1.05, end: 30 }, 0.021),
+    ).toMatchObject({
+      ok: false,
+      reason: "interval-start-mismatch",
+    });
     expect(
       commonInterval({ start: 0, end: 30 }, { start: 0, end: 28 }, 0.021),
     ).toMatchObject({
       ok: false,
       reason: "interval-end-mismatch",
+    });
+    expect(
+      commonInterval({ start: 0, end: 0.5 }, { start: 0.6, end: 1.1 }, 0.021),
+    ).toMatchObject({
+      ok: false,
+      reason: "interval-empty",
     });
   });
 

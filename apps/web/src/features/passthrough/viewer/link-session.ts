@@ -22,7 +22,12 @@ import { isTypeSupported, MseSink } from "./mse-sink";
 import type { EpochReceiver, SegInfo } from "./receiver";
 import { buildStatus, helloMessage } from "./status";
 import { canResumeStreaming } from "./streaming-position";
-import { entryReady, logSync, outsideEpoch } from "./epoch-rules";
+import {
+  effectiveEntryTime,
+  entryReady,
+  logSync,
+  outsideEpoch,
+} from "./epoch-rules";
 import { WaitDriver } from "./wait-driver";
 import { SyncDriver, type SyncResult } from "./sync-driver";
 
@@ -409,7 +414,9 @@ export class ViewerLinkSession {
     sync.armed = this.env.armed();
     const estimate = this.clockSync.estimate(clock());
     const end = config.end ?? Infinity;
-    const entryTime = receiver ? (this.rows[receiver.entry]?.[0] ?? 0) : 0;
+    const entryTime = receiver
+      ? effectiveEntryTime(this.rows, receiver.entry, config.start)
+      : 0;
     const result = sync.tick({
       state: this.state,
       offset: estimate?.offset ?? null,

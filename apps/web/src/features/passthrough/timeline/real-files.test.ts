@@ -127,29 +127,39 @@ describe("MP4 timeline on real files", () => {
     expect(video.samples.some((s) => s.cts !== s.dts)).toBe(true);
   });
 
-  it("starts audio at the empty-edit offset (not 0)", async () => {
+  it("starts audio and common interval at the empty-edit offset when delay <= 1s", async () => {
     const { result } = await analyzeMp4File(load("h264-audio-delayed.mp4"));
-    // 影像從 0、音訊從 0.5 秒：頭差超過一個 audio frame ⇒ 停用。
-    expect(result).toMatchObject({
-      ok: false,
-      reason: "interval-start-mismatch",
-    });
+    // 影像從 0、音訊從 ~0.5 秒（≤ 1 秒）：以共同區間起點裁齊，不停用原片直送。
+    if (!result.ok) throw new Error(result.reason);
+    expect(result.timeline.interval.start).toBeGreaterThan(0.45);
+    expect(result.timeline.interval.start).toBeLessThan(0.55);
+    expect(result.timeline.interval.audioStart).toBeCloseTo(
+      result.timeline.interval.start,
+      6,
+    );
   });
 
-  it("accepts an audio empty edit shorter than one frame and starts audio at E", async () => {
+  it("accepts an audio empty edit shorter than one frame and aligns start to E", async () => {
     const { result } = await analyzeMp4File(load("h264-audio-empty-edit.mp4"));
     if (!result.ok) throw new Error(result.reason);
     expect(result.timeline.interval.audioStart).toBeGreaterThan(0);
     expect(result.timeline.interval.audioStart).toBeLessThan(0.0214);
-    expect(result.timeline.interval.start).toBeCloseTo(0, 6);
+    expect(result.timeline.interval.start).toBeCloseTo(
+      result.timeline.interval.audioStart!,
+      6,
+    );
   });
 
-  it("disables passthrough when audio ends earlier than video beyond one frame", async () => {
+  it("trims common interval end when audio ends within 1 second before video", async () => {
     const { result } = await analyzeMp4File(load("h264-audio-short.mp4"));
-    expect(result).toMatchObject({
-      ok: false,
-      reason: "interval-end-mismatch",
-    });
+    // 影像 3 秒、音訊 ~2.02 秒（差約 0.98 秒 ≤ 1 秒）：共同區間縮到音訊結尾。
+    if (!result.ok) throw new Error(result.reason);
+    expect(result.timeline.interval.end).toBeGreaterThan(1.95);
+    expect(result.timeline.interval.end).toBeLessThan(2.1);
+    expect(result.timeline.interval.audioEnd).toBeCloseTo(
+      result.timeline.interval.end,
+      6,
+    );
   });
 
   it("never picks a CRA with RASL as an entry in open-GOP HEVC", async () => {
