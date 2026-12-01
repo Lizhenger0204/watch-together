@@ -14,6 +14,13 @@ import { TRANSCODE, TranscodeStore } from "./transcode-store";
 
 /** 房間畫質是「原片」而有人需要第二層時的降階目標（附錄 H 的 8 Mbps 上限）。 */
 export const FALLBACK_TARGET = { height: 1080, bitrate: 8_000_000 } as const;
+const TRIAL_TIMEOUT_MS = 15_000;
+
+export type TranscodeStoreFactory = (
+  model: SourceModel,
+  target: TranscodeTarget,
+  original: SegmentStore,
+) => TranscodeStore;
 
 export class TranscodeManager {
   private store: TranscodeStore | null = null;
@@ -21,6 +28,7 @@ export class TranscodeManager {
   private model: SourceModel | null = null;
   private original: SegmentStore | null = null;
   private token = 0;
+  private trialTimer: ReturnType<typeof setTimeout> | null = null;
   /** 這個片源與畫質已試過且不能用（試轉太慢、失敗或播放中太慢）。 */
   private failed = false;
   source: PeerSource | null = null;
@@ -29,7 +37,11 @@ export class TranscodeManager {
   onChange: (() => void) | null = null;
   onSlow: (() => void) | null = null;
 
-  constructor(private readonly nextConfig: () => number) {}
+  constructor(
+    private readonly nextConfig: () => number,
+    private readonly createStore: TranscodeStoreFactory = (m, t, o) =>
+      new TranscodeStore(m, t, o),
+  ) {}
 
   /** 第二層影像＋原音軌的位元率（預算用）；不可用時 null。還沒試轉時用目標值估計。 */
   get bitrate(): number | null {
@@ -103,8 +115,14 @@ export class TranscodeManager {
     return videoBps + Math.ceil((audioBytes * 8) / (end - start));
   }
 
+  private clearTrialTimer() {
+    if (this.trialTimer) clearTimeout(this.trialTimer);
+    this.trialTimer = null;
+  }
+
   private restart() {
     ++this.token;
+    this.clearTrialTimer();
     this.pending = false;
     this.failed = false;
     this.store?.close();
@@ -115,6 +133,7 @@ export class TranscodeManager {
   }
 
   private fail() {
+    this.clearTrialTimer();
     this.failed = true;
     this.source = null;
     this.store?.close();
@@ -123,6 +142,7 @@ export class TranscodeManager {
 
   private start() {
     const token = ++this.token;
+    this.clearTrialTimer();
     const { model, original, target } = this;
     if (!model || !original || !target) {
       this.onChange?.();
@@ -131,7 +151,7 @@ export class TranscodeManager {
     const encodeTarget = this.encodeTarget();
     let store: TranscodeStore;
     try {
-      store = new TranscodeStore(model, encodeTarget, original);
+      store = this.createStore(model, encodeTarget, original);
     } catch (error) {
       ptLog(
         "transcode unavailable",
@@ -162,12 +182,19 @@ export class TranscodeManager {
     this.onChange?.();
     const bitrate = this.mediaBitrate(encodeTarget.bitrate);
     const done = () => {
+      this.clearTrialTimer();
       this.pending = false;
       this.onChange?.();
     };
+    this.trialTimer = setTimeout(() => {
+      if (token !== this.token || !this.pending) return;
+      ptLog("transcode trial timeout");
+      this.fail();
+      done();
+    }, TRIAL_TIMEOUT_MS);
     void store.trial().then(
       (speed) => {
-        if (token !== this.token) return;
+        if (token !== this.token || !this.pending) return;
         ptLog("transcode trial", speed.toFixed(2));
         if (speed >= TRANSCODE.trialSpeed && store.mime)
           this.source = {
@@ -184,7 +211,7 @@ export class TranscodeManager {
         done();
       },
       (error: unknown) => {
-        if (token !== this.token) return;
+        if (token !== this.token || !this.pending) return;
         ptLog(
           "transcode trial failed",
           error instanceof Error ? error.message : String(error),
@@ -197,6 +224,7 @@ export class TranscodeManager {
 
   close() {
     this.token++;
+    this.clearTrialTimer();
     this.store?.close();
     this.store = null;
     this.source = null;

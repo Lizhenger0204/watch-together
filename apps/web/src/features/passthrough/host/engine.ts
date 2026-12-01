@@ -14,7 +14,10 @@ import { RoomWaitController, type WaitAction } from "../sync/room-wait";
 import { SwarmHost } from "../swarm/host";
 import type { SwarmHostRequest } from "../swarm/host-pairs";
 import type { SignalAck } from "../../../lib/signal";
-import { TranscodeManager } from "../transcode/manager";
+import {
+  TranscodeManager,
+  type TranscodeStoreFactory,
+} from "../transcode/manager";
 import { sourceHeight } from "./config-message";
 import { HostStateTracker, type HostStateEnv } from "./host-state";
 import { HostPeerSession, type PeerSource } from "./peer-session";
@@ -86,7 +89,9 @@ export class PassthroughHost {
   private liveHeight: number | null = null;
   private rebalancing = false;
   /** 第二層（ADR 0007 D6）：一種畫質只轉一份。 */
-  private transcode = new TranscodeManager(() => ++this.config);
+  private transcode: TranscodeManager;
+  /** 這個片源上已試過原片並降到第二層的連線：第二層變慢時不回頭再試原片。 */
+  private rejectedOriginal = new WeakMap<HostPeerSession, PeerSource>();
   private listeners = new Set<() => void>();
   private swarmRequest: ((m: SwarmHostRequest) => Promise<SignalAck>) | null =
     null;
@@ -110,15 +115,27 @@ export class PassthroughHost {
     this.swarmRequest = request;
   }
 
-  constructor(private readonly env = realEnv()) {
+  constructor(
+    private readonly env = realEnv(),
+    createTranscodeStore?: TranscodeStoreFactory,
+  ) {
+    this.transcode = new TranscodeManager(
+      () => ++this.config,
+      createTranscodeStore,
+    );
     this.transcode.onChange = () => this.applySource();
     this.transcode.onSlow = () => {
-      for (const s of this.sessions.values())
-        if (s.tier === "transcode") s.fallback("transcode-slow");
+      const original = this.source;
+      for (const s of this.sessions.values()) {
+        if (s.tier !== "transcode") continue;
+        // 原本因房間畫質低於片源才走第二層、尚未被原片拒絕者，交給緊接著的 applySource 改試第一層。
+        if (original && this.rejectedOriginal.get(s) !== original) continue;
+        s.fallback("transcode-slow");
+      }
     };
   }
 
-  /** 房間畫質（已解析的編碼目標）；低於片源時全房改第二層（D8）。 */
+  /** 房間畫質（已解析的編碼目標）；低於片源時先試第二層（D8）。 */
   setRoomTarget(target: RoomTarget) {
     this.liveBitrate = target.maxBitrate;
     this.liveHeight = target.targetHeight;
@@ -127,9 +144,16 @@ export class PassthroughHost {
     if (!this.transcode.pending) this.rebalance();
   }
 
-  /** 這位收看者此刻該用哪個來源：畫質低於片源時只能第二層；否則原片優先。 */
+  /**
+   * 這位收看者此刻該用哪個來源（passthrough.md §8）：
+   * 畫質低於片源時先試第二層；若第二層不可用、試轉失敗／逾時或變慢，改試第一層（原片）。
+   */
   private preferred(): PeerSource | null {
-    if (this.transcode.required()) return this.transcode.source;
+    if (this.transcode.required()) {
+      if (this.transcode.source) return this.transcode.source;
+      if (this.transcode.pending) return null;
+      return this.source;
+    }
     return this.source;
   }
 
@@ -141,6 +165,7 @@ export class PassthroughHost {
     session: HostPeerSession,
     current: PeerSource,
   ): PeerSource | null | "wait" {
+    if (current === this.source) this.rejectedOriginal.set(session, current);
     if (current.tier === "transcode" || !session.h264) return null;
     if (this.transcode.source) return this.transcode.source;
     if (!this.transcode.demand()) return null;
@@ -223,10 +248,17 @@ export class PassthroughHost {
       if (this.awaiting.has(session)) continue;
       const current = session.currentSource;
       if (current?.tier === "transcode") {
-        // 第二層的人：重新產生（新 config）時跟著換；第二層不能用了就照偏好重來。
+        // 第二層的人：重新產生（新 config）時跟著換；第二層不能用時，沒被原片拒絕者改試第一層。
         if (transcoded && current.config !== transcoded.config)
           session.setSource(transcoded);
-        else if (!transcoded) session.setSource(preferred);
+        else if (!transcoded) {
+          const fallback =
+            preferred && this.rejectedOriginal.get(session) !== preferred
+              ? preferred
+              : null;
+          if (fallback) session.setSource(fallback);
+          else session.fallback("transcode-slow");
+        }
         continue;
       }
       if (current !== preferred) session.setSource(preferred);

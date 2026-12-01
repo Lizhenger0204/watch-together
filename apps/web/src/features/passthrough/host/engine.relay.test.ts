@@ -13,7 +13,22 @@ describe("relay hints on the host", () => {
       const h = harness("relay");
       host.hook.onPeerLink(h.link);
       h.send(hello);
-      expect(h.received.at(-1)).toMatchObject({ type: "config", tier: "live" });
+      // 第二層不可用時改試原片；probe 通過後因路徑為 relay 落到第三層。
+      const probe = h.received.at(-1);
+      expect(probe).toMatchObject({ type: "probe" });
+      if (probe?.type === "probe") {
+        h.send({
+          type: "probeResult",
+          config: probe.config,
+          video: true,
+          audio: true,
+        });
+      }
+      expect(h.received.at(-1)).toMatchObject({
+        type: "config",
+        tier: "live",
+        reason: "relay",
+      });
       expect(host.getView().relayed).toEqual({ viewer: "1080P" });
       h.setPath("direct");
       expect(host.getView().relayed).toEqual({});
