@@ -2,7 +2,7 @@
 
 > 記錄實測發現的缺陷與行為落差。若修正涉及規格／協定變更，依協作鐵律先更新 `docs/specs/` 與 `packages/shared`，再進實作與補回歸測試。
 > 對應看板任務見 [tasks.md](tasks.md)。
-> 2026-12-02 起 Gemini 額度不足，BUG-006、007、010 改由 Claude 實作對話接手，審查仍由 Claude 實作對話（`mcp:01b645f4…`）負責。
+> 2026-12-02 起 Gemini 額度不足，BUG-006、007、012 改由 Claude 實作對話接手，審查仍由 Claude 實作對話（`mcp:01b645f4…`）負責。
 
 ## 總覽
 
@@ -17,9 +17,9 @@
 | BUG-007 | Windows 房主 P2P 開播，同機無痕視窗看得到，同一個 Wi-Fi 的 Mac 一直「連線中」 | 人工實測（使用者回報，2026-12-01） | Claude 接手實作（`claude/BUG-007-connect-timeout`）、Claude 審查 | OPEN |
 | BUG-008 | Windows 房主幾乎所有片源，收看端都顯示「片源不支援原片直送」（`no-source`） | 人工實測（使用者回報，2026-12-01） | Gemini 修正（新對話，分支 `gemini/BUG-008-no-source`）、Claude 審查 | FIXED（2026-12-01 合併 `203060e`，待使用者實測） |
 | BUG-009 | Windows 房主即時轉播嚴重掉幀，工作管理員的 NVIDIA「Video Encode」沒有使用量 | 人工實測（使用者回報，2026-12-01） | Claude 診斷；使用者把 Chrome 設成高效能後恢復 | 環境問題，待補說明 |
-| BUG-010 | 原片直送開啟、房間畫質選 1080P 8 Mbps，收看端卻收到約 69 Mbps | 人工實測（使用者回報，2026-12-02） | Claude 實作（`claude/BUG-010-honor-room-quality`）、Claude 審查 | OPEN |
 | BUG-010 | 收看人數一多，原片直送就出現各種錯誤而中斷 | 人工實測（使用者回報，2026-12-01） | Claude Opus 新對話（等 BUG-006、BUG-008 的 Gemini 交件後派工） | OPEN |
 | BUG-011 | 調整畫質時位元率失控：不是約為片源的三倍，就是只剩個位數 Mbps（原片直送開或關都會） | 人工實測（使用者回報，2026-12-01） | 同 BUG-010 | OPEN |
+| BUG-012 | 原片直送開啟、房間畫質選 1080P 8 Mbps，收看端卻收到約 69 Mbps | 人工實測（使用者回報，2026-12-02） | Claude 實作（`claude/BUG-010-honor-room-quality`）、Claude 審查 | OPEN（和 BUG-011 相關） |
 
 ---
 
@@ -29,7 +29,7 @@ BUG-001～BUG-004 的詳細記錄（含當時的「修正前待確認」）已�
 
 ## BUG-005：原片直送 4K 收看端只有約 3.4 Mbps
 
-詳細記錄已移到 [archive/bug-005.md](archive/bug-005.md)。注意：當時的決定 1「第二層不可用時改送原片」已被 BUG-010 的決定（2026-12-02）取代。
+詳細記錄已移到 [archive/bug-005.md](archive/bug-005.md)。注意：當時的決定 1「第二層不可用時改送原片」已被 BUG-012 的決定（2026-12-02）取代。
 
 ---
 
@@ -93,7 +93,9 @@ BUG-001～BUG-004 的詳細記錄（含當時的「修正前待確認」）已�
 - **協調者線索（未驗證）**：「三倍」可能和 BUG-006 的配速倍率（`paceSteady 1.5`、`paceCatchup 6`）有關；「個位數」和 BUG-005／BUG-006 落到即時轉播後只剩 2～3 Mbps 的現象相同。原片直送關閉時也會發生，所以第三層 WebRTC 的位元率設定（`maxBitrate`、`scaleResolutionDownBy`、改畫質後的重新套用）也要查。T-151（改成畫質等級）依賴這個 BUG 修好。
 - **派工**：同 BUG-010。
 
-## BUG-010：房間畫質選 1080P 8 Mbps，收看端卻收到約 69 Mbps
+## BUG-012：房間畫質選 1080P 8 Mbps，收看端卻收到約 69 Mbps
+
+- **編號說明**：原本誤登記為 BUG-010（和另一個會話登記的 BUG-010／011 撞號），已改為 BUG-012。實作分支名稱維持 `claude/BUG-010-honor-room-quality`。這是 BUG-011 在「原片直送開啟」時的根因之一；BUG-011 在原片直送關閉時（第三層）的部分不在這裡處理。
 
 - **狀態**：OPEN
 - **現象**：Windows 房主開原片直送，房間畫質選 1080P 8 Mbps，收看端收到約 69 Mbps。
