@@ -5,7 +5,7 @@
  * - 編碼：先問 `prefer-hardware`，不支援改 `prefer-software`（Windows 為 OpenH264）；
  *   硬體在途中出錯（例如 NVENC 工作階段用完）時，呼叫端改下一個候選重開。
  * - 錯誤分成解碼器、編碼器與其他，讓房主與收看端看得出是哪一種情況。
- * - 診斷只帶固定代碼（`missing-api`、`unsupported-config`、`no-video` 或錯誤的 `name`），
+ * - 診斷只帶允許清單中的固定代碼，
  *   不帶錯誤訊息原文：訊息可能含檔名或其他自由字串。
  */
 
@@ -91,11 +91,33 @@ export async function pickEncoders(
   return choices;
 }
 
-/** 診斷用的錯誤代碼：只取 `name` 這類固定識別字（例如 `NotSupportedError`），不帶訊息原文。 */
+const DIAGNOSTIC_CODES = new Set([
+  "missing-api",
+  "unsupported-config",
+  "no-video",
+  "decoder-no-output",
+  "decoder-incomplete",
+  "slot-frame-budget",
+  "AbortError",
+  "DataError",
+  "EncodingError",
+  "InvalidStateError",
+  "NotSupportedError",
+  "OperationError",
+  "QuotaExceededError",
+  "RangeError",
+  "ReferenceError",
+  "SecurityError",
+  "TypeError",
+]);
+
+/** 內部代碼和標準錯誤名稱同樣經過允許清單，供兩端診斷與記錄使用。 */
 export function errorCode(error: unknown): string {
-  if (error instanceof TranscodeError) return error.code;
-  const name = (error as { name?: unknown } | null)?.name;
-  return typeof name === "string" && /^[A-Za-z]{1,40}$/.test(name)
-    ? name
+  const code =
+    error instanceof TranscodeError
+      ? error.code
+      : (error as { name?: unknown } | null)?.name;
+  return typeof code === "string" && DIAGNOSTIC_CODES.has(code)
+    ? code
     : "Error";
 }
