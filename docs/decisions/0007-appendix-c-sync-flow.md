@@ -41,7 +41,7 @@
 | 7 | `hold` | 80 ms ≤ 超前 < 3 秒 | 暫停，排 `drift / R` 秒的計時器 |
 | 8 | `play` | 其他 | 若暫停中就 `play()`（這是從 `hold`、`waitData`、`hostPaused` 恢復的唯一路徑）；`playbackRate = R × (1 − sign(drift) × min(0.05, 0.5 × \|drift\|))`，`\|drift\| ≤ 15 ms` 時 `= R` |
 
-- **起播門檻**：目標位置所在時段的位元率為 `b_k`（§4；未知用平均值）。`T_start = min(4, max(1, 0.9 × LEAD_BYTES × 8 / b_k))` 秒，依 §1 截到片尾。若所需的第一秒（不足一秒時到片尾）估算位元組仍超過 `LEAD_BYTES + 4 MiB`，才以 `fail-quota` 降一層。
+- **起播門檻**：目標位置所在時段的位元率為 `b_k`（§4；未知用平均值）。`T_start = min(4, max(1, 0.9 × LEAD_BYTES × 8 / b_k))` 秒，依 §1 截到片尾。第一秒（截到片尾）所需的各軌完整片段已知且合計超過 `LEAD_BYTES + 4 MiB` 時，以 `fail-quota` 降一層。
 - 開播與房主跳轉時，起播門檻達標且呈現對齊影格後才顯示影片。
 - `play()` 被自動播放政策拒絕：回到「點擊開始觀看」，不重試。
 
@@ -72,9 +72,9 @@
 **房主送下一塊之前**，下列全部成立：
 
 1. **配速**（雙水位）：`vt`（毫秒）不超前 `performance.now()` 15 ms 以上；每塊送出後 `vt += bytes × 8 / rate × 1000`；`vt` 最多落後現在 50 ms。依這位收看者本 `(config, epoch)` 最新 `status.aheadSeconds`（還沒收到時當 0）：
-   - 低於下限 `A_lo = min(10 秒, LEAD_S)`：**快速補**，`rate = min(預算上限, 100 Mbps)`；超前量回到 `A_lo + 1 秒`以上才離開（避免來回切換）。
+   - 低於下限 `A_lo = min(10 秒, LEAD_S)`：**快速補**，`rate = min(預算上限, 100 Mbps)`。
    - 介於兩者之間：`rate = min(b_k, 預算上限, 100 Mbps)`。`b_k` 是這塊所屬時段 k 的局部位元率 = 該時段所有實際選用軌的片段封裝後位元組合計 × 8 ÷ `(end_k − start_k)`；INIT、時段長 ≤ 0、或第二層某軌大小未知時用該層平均位元率 `b`。
-   - 達到上限 `LEAD_S`：**暫停送**（送完已開始的小塊）。若起播仍缺最少 1 秒，准送急件（F §2）。
+   - 達到上限 `LEAD_S`：**暫停預讀**，已開始的小塊送完。只准送 F §2 的 `status.need` 範圍內急件，依穩態配速及 F 的位元組上限。
    - 預算上限見 §5（散布時附錄 D §8）；沒有預算分配時只有 100 Mbps。
 2. `bufferedAmount ≤ 256 KiB`（否則等 `bufferedamountlow`，門檻 64 KiB）；且同連線的 `pt-ctl` 控制頻道若有待送資料（`bufferedAmount > 0`），`pt-data` 在下一幀前先禮讓，避免大量資料把控制頻道擠到 `silent`。
 3. **網路在途** = 已送 − `receivedBytes` ≤ 8 MiB。

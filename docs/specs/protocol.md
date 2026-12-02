@@ -185,3 +185,9 @@ type ChatMessage = {
 ## 版本紀錄
 
 `PROTOCOL_VERSION` 各版內容見 [protocol-versions.md](protocol-versions.md)。
+
+
+### 原片直送資料頻道
+
+`pt-ctl`、`pt-data` 與散布頻道是瀏覽器間的協定，見 [ADR 0007 附錄 F](../decisions/0007-appendix-f-swarm-protocol.md)。
+雙水位急件使用選填的 `status.need`。換來源時以選填的 `cancel.drain` 請求資料頻道上的排空確認。
