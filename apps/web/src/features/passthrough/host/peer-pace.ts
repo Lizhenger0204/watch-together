@@ -2,14 +2,18 @@
  * 房主單一連線的雙水位配速與 `quota` 水位追蹤（附錄 C §4、F §2）。
  * 從 `peer-session.ts` 拆出以維持檔案大小上限與單一職責。
  */
-import { aheadHigh, PACE, paceMode, type PaceMode } from "../budget/pace";
-import { LEAD_BYTES_DEFAULT } from "../protocol/constants";
+import { paceMode, type PaceMode } from "../budget/pace";
+import { LEAD_BYTES_DEFAULT, urgentCapacity } from "../protocol/constants";
+import type { StatusMessage } from "../protocol/messages";
+import { overlaps } from "../request/plan";
+import type { SegRow } from "../segment/segtable";
 import { halveLeadBytes } from "./peer-session-rules";
 
 export class PeerPace {
   private _mode: PaceMode = "fill";
   private _leadBytes = LEAD_BYTES_DEFAULT;
   private quotas = 0;
+  private need: StatusMessage["need"];
 
   get mode(): PaceMode {
     return this._mode;
@@ -26,6 +30,7 @@ export class PeerPace {
   /** 換 config（換片或改層）：`quota` 計數與 `LEAD_BYTES` 兩端統一重設為 80 MiB。 */
   resetConfig() {
     this.quotas = 0;
+    this.need = undefined;
     this._leadBytes = LEAD_BYTES_DEFAULT;
   }
 
@@ -33,30 +38,36 @@ export class PeerPace {
   enterNewEpoch(): boolean {
     const refill = this._mode !== "fill";
     this._mode = "fill";
+    this.need = undefined;
     return refill;
   }
 
   /** 依收看端最新 `status.aheadSeconds` 更新雙水位模式。 */
   update(
-    aheadSeconds: number | null,
+    status: StatusMessage,
     bitrateBps: number,
-    buffering: boolean,
   ): { changed: boolean; refill: boolean; mode: PaceMode } {
-    const high = Math.max(
-      buffering ? PACE.minStartS : 0,
-      aheadHigh(bitrateBps, this._leadBytes),
-    );
-    const next = paceMode(
-      aheadSeconds,
-      this._mode,
-      Math.min(PACE.lowMaxS, high),
-      high,
-    );
+    const { need, aheadBytes, reservedBytes, receivedBytes, appendedBytes } =
+      status;
+    const committed =
+      aheadBytes + reservedBytes + receivedBytes - appendedBytes;
+    this.need =
+      need && committed <= urgentCapacity(this._leadBytes, need.initBytes)
+        ? need
+        : undefined;
+    const next = paceMode(status.aheadSeconds, bitrateBps, this._leadBytes);
     if (next === this._mode)
       return { changed: false, refill: false, mode: next };
     const refill = next === "fill" || this._mode === "fill";
     this._mode = next;
     return { changed: true, refill, mode: next };
+  }
+
+  permits(index: number | null, rows: readonly SegRow[]): boolean {
+    return (
+      this._mode !== "pause" ||
+      (!!this.need && (index === null || overlaps(rows[index], this.need)))
+    );
   }
 
   /**

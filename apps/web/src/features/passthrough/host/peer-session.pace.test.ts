@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { PeerPace } from "./peer-pace";
+import type { SegRow } from "../segment/segtable";
 import type { ViewerMessage } from "../protocol/messages";
 import { buildSendRequest, planPosition } from "./peer-request";
 import { flush, harness, hello, source, until } from "./peer-session.fixtures";
@@ -63,7 +65,7 @@ describe("HostPeerSession pacing", () => {
     // 低位元率測試片：LEAD_S = 20 秒、下限 10 秒。
     const trace: string[] = [];
     const filling: boolean[] = [];
-    for (const ahead of [2, 9.9, 10.5, 11, 14, 20, 15, 9.7]) {
+    for (const ahead of [2, 9.99, 10, 10.5, 14, 20, 15, 9.7]) {
       h.send({ ...status(ahead), aligned: false });
       await flush();
       trace.push(sender.paceMode);
@@ -72,7 +74,7 @@ describe("HostPeerSession pacing", () => {
     expect(trace).toEqual([
       "fill",
       "fill",
-      "fill",
+      "steady",
       "steady",
       "steady",
       "pause",
@@ -82,7 +84,7 @@ describe("HostPeerSession pacing", () => {
     expect(filling).toEqual([
       true,
       true,
-      true,
+      false,
       false,
       false,
       false,
@@ -198,4 +200,43 @@ describe("HostPeerSession pacing", () => {
     // 真的暫停：只看 Kp。
     expect(rows[plan(0).entry]![0]).toBeLessThanOrEqual(6.1);
   });
+});
+
+it("admits only the playback-unlocking request at the quota-reduced high watermark", () => {
+  const tracker = new PeerPace();
+  const bitrate = 60_000_000;
+  for (const epoch of [1, 2]) {
+    tracker.enterNewEpoch();
+    expect(tracker.onQuota({ config: 1, epoch }, 1, epoch)).toBe("ok");
+  }
+  tracker.enterNewEpoch();
+  const rows: SegRow[] = [
+    [0, 2, 1],
+    [2, 4, 0],
+    [4, 6, 0],
+  ];
+  expect(
+    tracker.update(
+      {
+        ...status(3, 3),
+        state: "buffering",
+        aheadBytes: 8_000_000,
+        reservedBytes: 2_000_000,
+        need: { from: 3, to: 4, initBytes: 0 },
+      },
+      bitrate,
+    ).mode,
+  ).toBe("pause");
+  expect(tracker.permits(1, rows)).toBe(true);
+  expect(tracker.permits(2, rows)).toBe(false);
+  tracker.update(
+    {
+      ...status(3, 3),
+      aheadBytes: 24 * 1024 * 1024,
+      reservedBytes: 1,
+      need: { from: 3, to: 4, initBytes: 0 },
+    },
+    bitrate,
+  );
+  expect(tracker.permits(1, rows)).toBe(false);
 });

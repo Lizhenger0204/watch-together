@@ -50,8 +50,7 @@ export function bindSwarm(
 export function createLinkReceiver(input: {
   position: Extract<HostMessage, { type: "position" }>;
   mediaBps?: number;
-  ahead?(): number;
-  leadBytes?(): number;
+  closeHostData?(): void;
   sink: MseSink;
   rows: readonly SegRow[];
   segments: ReadonlyMap<number, Map<TrackId, SegInfo>>;
@@ -79,8 +78,11 @@ export function createLinkReceiver(input: {
     {
       now: () => performance.now(),
       mediaBps: input.mediaBps,
-      ahead: input.ahead,
-      leadBytes: input.leadBytes,
+      willDrain: () => !!swarm?.getView().enabled,
+      closeData: (from) => {
+        if (from === "host") input.closeHostData?.();
+        else swarm?.closeData(from);
+      },
       sendReq: (r) => {
         if (!swarm?.request(config, epoch, r)) {
           const { reqId, index, track, pieces } = r;
@@ -95,9 +97,13 @@ export function createLinkReceiver(input: {
           });
         }
       },
-      sendCancel: (reqId, source) => {
-        if (!swarm?.cancel(reqId, source))
-          input.send({ type: "cancel", reqId });
+      sendCancel: (reqId, source, drain) => {
+        if (!swarm?.cancel(reqId, source, drain))
+          input.send({
+            type: "cancel",
+            reqId,
+            ...(drain ? { drain: true } : {}),
+          });
       },
       routes: swarm?.routes,
       sourceCount: swarm?.sources,

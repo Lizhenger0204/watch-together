@@ -110,3 +110,30 @@ it("hands complete neighbour pieces to the session without closing the link", ()
   expect(delivered).toEqual([2]);
   expect(link.data.close).not.toHaveBeenCalled();
 });
+
+it("applies rate updates only to the current config and epoch", () => {
+  const swarm = new ViewerSwarm({
+    send: () => true,
+    iceServers: async () => [],
+    savedUploadMbps: 30,
+  });
+  const updateEdgeRates = vi.fn();
+  swarm.attach({
+    send: () => {},
+    receiver: () => ({ epoch: 2, updateEdgeRates }) as unknown as EpochReceiver,
+    piece: () => {},
+    hostClock: () => 1_000,
+    offset: () => 0,
+    rows: () => [],
+    segments: () => new Map(),
+    audit: () => false,
+    hostChunk: () => 65_536,
+  });
+  swarm.configure(3, 20_000_000);
+  const edges = [{ from: "peer-x", edgeRateBps: 10_000_000 }];
+  swarm.onHost({ type: "rate", config: 2, epoch: 2, hostRateBps: 0, edges });
+  swarm.onHost({ type: "rate", config: 3, epoch: 1, hostRateBps: 0, edges });
+  expect(updateEdgeRates).not.toHaveBeenCalled();
+  swarm.onHost({ type: "rate", config: 3, epoch: 2, hostRateBps: 0, edges });
+  expect(updateEdgeRates).toHaveBeenCalledExactlyOnceWith(edges);
+});

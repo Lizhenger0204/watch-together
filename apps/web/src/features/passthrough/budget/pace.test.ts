@@ -4,11 +4,9 @@ import { estimateEntry } from "../sync/entry-select";
 import {
   aheadHigh,
   aheadLow,
-  fitsMinimumStartBuffer,
   indexBitrate,
   PACE,
   paceMode,
-  type PaceMode,
   slotBitrate,
   startBufferSeconds,
 } from "./pace";
@@ -71,32 +69,16 @@ describe("double watermark (user decision 2026-12-02)", () => {
     expect(aheadHigh(0)).toBe(20);
   });
 
-  it("fills below low, leaves fill only at low + 1 s, sends 1.0× in between, and pauses at high", () => {
-    const low = 10;
-    const high = 16.8;
-    let mode: PaceMode = "fill";
-    const trace = [undefined, 2, 9.9, 10.5, 11, 12, 16.8, 20, 16, 9.5].map(
-      (ahead) => (mode = paceMode(ahead, mode, low, high)),
-    );
-    expect(trace).toEqual([
-      "fill", // 還沒有 status
-      "fill",
-      "fill",
-      "fill", // 10.5 < 11：還在快速補（避免來回切換）
-      "steady",
-      "steady",
-      "pause", // 到上限：暫停送
-      "pause",
-      "steady", // 收看端播掉一些
-      "fill",
-    ]);
-    // 從 steady 往下掉到下限以上：仍是 steady。
-    expect(paceMode(10.2, "steady", low, high)).toBe("steady");
+  it("switches precisely at the low and high watermarks", () => {
+    expect(
+      [9.99, 10, 10.5, 19.99, 20].map((ahead) => paceMode(ahead, 10 * M)),
+    ).toEqual(["fill", "steady", "steady", "steady", "pause"]);
   });
 
-  it("never sticks in fill when low = high (very high bitrate)", () => {
-    expect(paceMode(6.7, "fill", 6.7, 6.7)).toBe("pause");
-    expect(paceMode(6.6, "pause", 6.7, 6.7)).toBe("fill");
+  it("pauses when high equals low", () => {
+    const high = aheadHigh(100 * M);
+    expect(paceMode(high, 100 * M)).toBe("pause");
+    expect(paceMode(high - 0.01, 100 * M)).toBe("fill");
   });
 });
 
@@ -106,9 +88,6 @@ it("starts with 4 s by default and scales to the local rate after a quota reduct
   expect(startBufferSeconds(40 * M, bytes)).toBeCloseTo(3.77);
   expect(startBufferSeconds(78 * M, bytes)).toBeCloseTo(1.94);
   expect(startBufferSeconds(180 * M, bytes)).toBe(1);
-  expect(fitsMinimumStartBuffer(180 * M, bytes, 1)).toBe(true);
-  expect(fitsMinimumStartBuffer(210 * M, bytes, 1)).toBe(false);
-  expect(fitsMinimumStartBuffer(210 * M, bytes, 0.9)).toBe(true);
 });
 
 describe("entry choice with the 4 s start threshold (appendix C §3)", () => {

@@ -136,12 +136,13 @@ export class SwarmUpload {
       case "req":
         return this.request(from, message, edge);
       case "cancel":
+        if (message.drain) edge.sender.cancelAndDrain(message.reqId);
+        else edge.sender.cancel(message.reqId);
         for (const [id, upload] of this.active)
           if (
             upload.grant.to === from &&
             upload.request.reqId === message.reqId
           ) {
-            edge.sender.cancel(message.reqId);
             this.active.delete(id);
           }
     }

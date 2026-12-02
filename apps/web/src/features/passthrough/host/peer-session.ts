@@ -15,6 +15,7 @@ import {
 import {
   type HostMessage,
   type StateMessage,
+  type StatusMessage,
   type ViewerMessage,
 } from "../protocol/messages";
 import { MAX_CHANNEL_RATE_BPS, type PaceMode } from "../budget/pace";
@@ -271,7 +272,8 @@ export class HostPeerSession {
       case "req":
         return this.onReq(m);
       case "cancel":
-        this.sender?.cancel(m.reqId);
+        if (m.drain) this.sender?.cancelAndDrain(m.reqId);
+        else this.sender?.cancel(m.reqId);
         return;
       case "status": {
         this.heard();
@@ -284,7 +286,7 @@ export class HostPeerSession {
           this.env.onChange?.();
           this.applyBudget();
         }
-        this.pace(m.aheadSeconds, m.state === "buffering");
+        this.pace(m);
         if (m.state === "stuck")
           this.send({ type: "reposition", config: m.config });
         this.awaitingClick = m.state === "awaitingClick";
@@ -391,7 +393,7 @@ export class HostPeerSession {
 
   // ── 定位與送出
 
-  /** 預算分配的輸入：能解原片且路徑直連（第一層候選）、還在追趕（尚未對齊）。 */
+  /** 能解原片且路徑直連。 */
   capable = false;
   /** 這次直播已對齊過一次（附錄 I §2 的參與者條件）。 */
   private everAligned = false;
@@ -401,7 +403,6 @@ export class HostPeerSession {
   get waitParticipant(): boolean {
     return this.phase === "serving" && this.everAligned && !this.awaitingClick;
   }
-  /** 雙水位的模式（附錄 C §4 條件 1）；快速補的人平分剩下的預算（§5）。 */
   get paceMode(): PaceMode {
     return this.paceTracker.mode;
   }
@@ -410,14 +411,17 @@ export class HostPeerSession {
     return this.paceTracker.catchingUp;
   }
 
-  private pace(ahead: number | null, buffering: boolean) {
+  permitsSegment(index: number | null): boolean {
+    return this.paceTracker.permits(index, this.source?.model.plan.rows ?? []);
+  }
+
+  private pace(status: StatusMessage) {
     const { changed, refill, mode } = this.paceTracker.update(
-      ahead,
+      status,
       this.source?.bitrate ?? 0,
-      buffering,
     );
-    if (!changed) return;
-    this.sender?.setMode(mode);
+    if (changed) this.sender?.setMode(mode);
+    else if (mode === "pause") this.sender?.wake();
     if (refill) this.env.onChange?.();
   }
 
@@ -484,6 +488,7 @@ export class HostPeerSession {
         this.env.paceSwarm,
         this.link.control,
       );
+      this.sender.setPauseFilter((r) => this.permitsSegment(r.index));
     }
     this.sender!.cancelWhere(() => true);
     this.sender!.capBps = cap;
@@ -497,7 +502,7 @@ export class HostPeerSession {
       until,
       rateHint: Math.round(r),
     };
-    // 先送選入口時的 state，收看端才知道之後的跳轉發生在定位之後（seekId，附錄 F §2）。
+    // 先送定位當下的 seekId（F §2）。
     const state = this.env.state();
     if (state) this.sendState(state);
     this.send(this.position);

@@ -255,7 +255,6 @@ it.each([
       {
         now: () => 0,
         mediaBps: 40_000_000,
-        ahead: () => ahead,
         sourceCount: () => 2,
         routes: () => [
           { from: "peer-b", pieces: [0, 1], grantId: 1, edgeRateBps },
@@ -270,9 +269,86 @@ it.each([
     );
     receiver.plan({
       aheadBytes: 0,
-      lead: { from: 0, seconds: 5, bytes: 4 * PIECE_BYTES },
+      aheadSeconds: ahead,
+      lead: { from: 0, seconds: 16.7, bytes: 80 * 1024 * 1024 },
       urgent: { from: 0, to: 2 },
     });
     expect(sent).toEqual(["peer-b", "peer-c"].slice(0, expected));
   },
 );
+
+it("updates single and combined edge limits and waits for a canceled source to drain", () => {
+  const sent: string[] = [];
+  const canceled: [number, boolean | undefined][] = [];
+  const size = 2 * PIECE_BYTES;
+  let id = 0;
+  let replace = false;
+  const receiver = new EpochReceiver(
+    3,
+    0,
+    1,
+    [0],
+    [[0, (size * 8) / 20_000_000, 3]],
+    new Map([[0, new Map([[0, { size, pieces: ["a", "b"] }]])]]),
+    new Map(),
+    true,
+    {
+      now: () => 0,
+      mediaBps: 40_000_000,
+      sourceCount: () => 3,
+      willDrain: () => true,
+      routes: () =>
+        replace
+          ? [{ from: "host", pieces: [0, 2] }]
+          : [
+              {
+                from: "a",
+                pieces: [0, 1],
+                grantId: 1,
+                edgeRateBps: 45_000_000,
+              },
+              {
+                from: "b",
+                pieces: [1, 2],
+                grantId: 2,
+                edgeRateBps: 45_000_000,
+              },
+            ],
+      sendReq: ({ source }) => sent.push(source?.from ?? "host"),
+      sendCancel: (id, _source, drain) => canceled.push([id, drain]),
+      verify: async () => true,
+      append: async () => {},
+    },
+    () => ++id,
+  );
+  const plan = () =>
+    receiver.plan({
+      aheadBytes: 0,
+      aheadSeconds: 10,
+      lead: { from: 0, seconds: 16, bytes: 80 * 1024 * 1024 },
+      urgent: { from: 0, to: 1 },
+    });
+  plan();
+  expect(sent).toEqual([]);
+  receiver.updateEdgeRates([
+    { from: "a", edgeRateBps: 10_000_000 },
+    { from: "b", edgeRateBps: 10_000_000 },
+  ]);
+  plan();
+  expect(sent).toEqual(["a", "b"]);
+
+  replace = true;
+  receiver.retireSource("a");
+  receiver.retireSource("b");
+  expect(canceled).toEqual([
+    [1, true],
+    [2, true],
+  ]);
+  receiver.drained(1, "b");
+  receiver.drained(2, "b");
+  plan();
+  expect(sent).toEqual(["a", "b"]);
+  receiver.drained(1, "a");
+  plan();
+  expect(sent).toEqual(["a", "b", "host"]);
+});

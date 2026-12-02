@@ -13,6 +13,7 @@ import {
   type ViewerMessage,
 } from "../protocol/messages";
 import {
+  drainedSchema,
   swarmControlSchema,
   type SourceAssignment,
 } from "../protocol/swarm-messages";
@@ -206,9 +207,15 @@ export class ViewerSwarm {
         return this.upload.revoke(message.grantId);
       case "edge":
         return this.upload.edgeRate(message.to, message.edgeRateBps);
+      case "rate": {
+        const receiver = this.binding?.receiver();
+        if (message.config === this.config && message.epoch === receiver?.epoch)
+          receiver.updateEdgeRates(message.edges);
+        return;
+      }
       case "drop":
         this.blocked.set(message.peer, Infinity);
-        this.binding?.receiver()?.closeSource(message.peer);
+        this.binding?.receiver()?.retireSource(message.peer);
         return;
       case "audit": {
         const piece = this.cache.get(message);
@@ -326,11 +333,21 @@ export class ViewerSwarm {
     return true;
   }
 
-  cancel(reqId: number, source?: RequestSource): boolean {
+  closeData(from: string) {
+    this.channels.get(from)?.link.data.close();
+  }
+
+  cancel(reqId: number, source?: RequestSource, drain?: boolean): boolean {
     if (!source || source.from === "host") return false;
     const control = this.channels.get(source.from)?.link.control;
     if (control?.readyState === "open")
-      control.send(JSON.stringify({ type: "cancel", reqId }));
+      control.send(
+        JSON.stringify({
+          type: "cancel",
+          reqId,
+          ...(drain ? { drain: true } : {}),
+        }),
+      );
     return true;
   }
 
@@ -507,6 +524,9 @@ export class ViewerSwarm {
       else this.upload.receive(peer, m);
     };
     link.data.onmessage = ({ data }) => {
+      const drained = parseMessage(drainedSchema, data);
+      if (drained)
+        return this.binding?.receiver()?.drained(drained.reqId, peer);
       if (!(data instanceof ArrayBuffer)) return link.data.close();
       const result = assembler.push(data);
       if (result.type === "violation") link.data.close();

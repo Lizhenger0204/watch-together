@@ -78,7 +78,6 @@ export class ViewerLinkSession {
   private epochSeekId: number | null = null;
   private lastDriftMs: number | null = null;
   /** 最近一次 status 的超前量（秒），給跨來源閘門判斷快速補（附錄 D §4）。 */
-  private ahead = 0;
   private lastDiag = "";
   private wait = new WaitDriver(
     () => this.state,
@@ -140,6 +139,10 @@ export class ViewerLinkSession {
             ? this.receiver.target(header, (id) => id <= this.reqId)
             : { status: "stale" },
         onProgress: (header) => this.receiver?.progress(header.reqId),
+        onDrained: (id) => this.receiver?.drained(id, "host"),
+        onClose: () => {
+          if (this.receiver) void this.newEpoch();
+        },
         onPiece: (header, data) => this.deliver(header, data),
         onViolation: (reason) => this.goLive(reason),
       });
@@ -290,7 +293,6 @@ export class ViewerLinkSession {
     this.receiver?.cancelAll();
     this.totalReceived += this.receiver?.receivedBytes ?? 0;
     this.receiver = null;
-    this.ahead = 0;
     this.epoch++;
     this.lastEpochAt = now();
     this.epochSeekId = this.state?.seekId ?? null;
@@ -335,8 +337,7 @@ export class ViewerLinkSession {
     this.receiver = createLinkReceiver({
       position: m,
       mediaBps: config.bitrate,
-      ahead: () => this.ahead,
-      leadBytes: () => this.leadBytes,
+      closeHostData: () => this.control.closeData(),
       sink,
       rows: this.rows,
       segments: this.segs,
@@ -435,7 +436,6 @@ export class ViewerLinkSession {
       state: this.state,
       offset: estimate?.offset ?? null,
       localClock: clock(),
-      // 入口資料到齊後在這個 epoch 內一直有效（之後清已播緩衝會裁掉入口段）。
       hasEntryData: entryReady(this.entryLatch, receiver, sink, entryTime),
       entryTime,
       hasBuffer: (at, seconds) => {
@@ -498,7 +498,7 @@ export class ViewerLinkSession {
     }
   }
 
-  /** member:status 用（附錄 B §9）：最近的偏差與累計收到的位元組。 */
+  /** member:status 用（附錄 B §9）。 */
   stats(): { driftMs: number | null; receivedBytes: number } {
     return {
       driftMs: this.lastDriftMs,
@@ -510,7 +510,6 @@ export class ViewerLinkSession {
     this.lastDriftMs = result.driftMs;
     if (!this.config || !this.receiver || !this.sink) return;
     const E = result.expected;
-    this.ahead = E === null ? 0 : this.sink.aheadSeconds(E);
     if (E !== null)
       this.env.swarm?.sample(
         E,
@@ -584,7 +583,6 @@ export class ViewerLinkSession {
     }
     this.sink = null;
     this.sinkReady = false;
-    this.ahead = 0;
     this.epoch = 0;
     // 新 config 的 epoch 從頭算：舊 epoch 的入口判斷、清除中的 reset 與定位起點都作廢。
     this.entryLatch = { epoch: -1 };

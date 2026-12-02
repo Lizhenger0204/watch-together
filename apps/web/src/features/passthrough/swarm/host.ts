@@ -224,7 +224,7 @@ export class SwarmHost {
     if (this.stall.status(id, message.grants ?? [], live, now))
       this.grants.revokeWhere((g) => g.from === id, true);
     else if (message.state === "buffering") this.grants.prune();
-    if (session.paceMode === "pause") {
+    if (session.paceMode === "pause" && !message.need) {
       this.recvTimes.delete(id);
       for (const edge of this.edgeTimes.keys())
         if (edge.endsWith(`:${id}`)) this.edgeTimes.delete(edge);
@@ -437,17 +437,17 @@ export class SwarmHost {
               : Math.max(now + 1500, until),
         };
       });
-    // 每人跨來源合計照雙水位：快速補 ≤ 100 Mbps，其餘 ≤ b_k（附錄 D §4、C §4 條件 1）。
+    // 跨來源接收上限（附錄 D §4）。
     const mediaBps = session.currentSource?.bitrate ?? 0;
     const trackBytes: number[] = [];
     for (const t of segment.tracks) trackBytes[t.track] = t.size;
     const localBps = slotBitrate(row, trackBytes, mediaBps);
     const maxReceiveBps = (id: string) => {
-      const mode = this.roster.get(id)?.paceMode;
-      if (mode === "pause") return 0;
+      const viewer = this.roster.get(id);
+      if (!viewer?.permitsSegment(segment.index)) return 0;
       return Math.min(
         MAX_CHANNEL_RATE_BPS,
-        mode === "fill" ? Infinity : localBps,
+        viewer.catchingUp ? Infinity : localBps,
       );
     };
     const sourceLists = new Map<string, SourceAssignment[]>();

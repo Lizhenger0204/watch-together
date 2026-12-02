@@ -66,6 +66,9 @@ export class DataSender {
   /** 預算或邊配額給的配速上限（bit/s）。 */
   capBps = Infinity;
   private mode: PaceMode = "fill";
+  private pauseFilter?: (request: SendRequest) => boolean;
+  private sending = false;
+  private drainMarkers: number[] = [];
 
   constructor(
     private channel: RtcDataChannel,
@@ -116,6 +119,19 @@ export class DataSender {
     this.nextPiece.delete(reqId);
   }
 
+  cancelAndDrain(reqId: number) {
+    this.cancel(reqId);
+    this.drainMarkers.push(reqId);
+    if (!this.sending) this.flushDrainMarkers();
+  }
+
+  private flushDrainMarkers() {
+    const markers = this.drainMarkers.splice(0);
+    if (this.channel.readyState !== "open") return;
+    for (const reqId of markers)
+      this.channel.send(JSON.stringify({ type: "drained", reqId }));
+  }
+
   /** 取消符合條件的請求（換 config／epoch、換頻道）。 */
   cancelWhere(predicate: (r: SendRequest) => boolean) {
     for (const r of this.queue.filter(predicate)) this.cancel(r.reqId);
@@ -133,6 +149,7 @@ export class DataSender {
         this.cancel(r.reqId);
         continue;
       }
+      if (!this.permits(r)) continue;
       if (r.ready && !r.ready(this.nextPiece.get(r.reqId)!)) continue;
       if (!best || r.start < best.start) best = r;
     }
@@ -148,13 +165,9 @@ export class DataSender {
     this.running = true;
     void this.run().finally(() => {
       this.running = false;
-      if (
-        !this.stopped &&
-        this.gateOpen &&
-        this.mode !== "pause" &&
-        this.pick()
-      )
-        this.pump();
+      this.sending = false;
+      this.flushDrainMarkers();
+      if (!this.stopped && this.gateOpen && this.pick()) this.pump();
     });
   }
 
@@ -186,15 +199,19 @@ export class DataSender {
     return this.mode;
   }
 
-  private paused(): boolean {
-    return this.mode === "pause";
+  setPauseFilter(filter: (request: SendRequest) => boolean) {
+    this.pauseFilter = filter;
+  }
+
+  private permits(request: SendRequest): boolean {
+    return this.mode !== "pause" || this.pauseFilter?.(request) === true;
   }
 
   /** 雙水位模式（`budget/pace.ts`）；離開 `pause` 時繼續送。 */
   setMode(mode: PaceMode) {
     if (mode === this.mode) return;
     this.mode = mode;
-    if (mode !== "pause") this.pump();
+    this.pump();
   }
 
   /** 這個請求此刻的配速（bit/s）。 */
@@ -217,7 +234,7 @@ export class DataSender {
 
   private async run() {
     for (;;) {
-      if (this.stopped || !this.gateOpen || this.mode === "pause") return;
+      if (this.stopped || !this.gateOpen) return;
       const request = this.pick();
       if (!request) return;
       const piece = this.nextPiece.get(request.reqId)!;
@@ -238,7 +255,7 @@ export class DataSender {
         continue;
       }
       if (!this.queue.includes(request) || !this.gateOpen) continue;
-      if (this.paused()) return;
+      if (!this.permits(request)) continue;
       if (!bytes) {
         this.cancel(request.reqId);
         continue;
@@ -275,15 +292,22 @@ export class DataSender {
         // 附錄 F §2／§3：取消、過期、關閘只在小塊邊界（第 0 幀送出前）生效；
         // 已開始送出的小塊必須送完，否則收看端 PieceAssembler 會判 frame-not-contiguous 違規。
         if (!started) {
-          if (!this.gateOpen || this.paused()) return;
-          if (!this.queue.includes(request) || request.expires?.()) {
+          if (!this.gateOpen) return;
+          if (
+            !this.permits(request) ||
+            !this.queue.includes(request) ||
+            request.expires?.()
+          ) {
             aborted = true;
             break;
           }
           started = true;
+          this.sending = true;
         }
         channel.send(frame);
       }
+      this.sending = false;
+      this.flushDrainMarkers();
       if (aborted) continue;
       this.sentBytes += bytes.byteLength;
       request.sent?.(bytes.byteLength);

@@ -1,17 +1,13 @@
 /**
  * 送出配速：雙水位（附錄 C §4 條件 1；使用者決定 2026-12-02，類似 Twitch）。
  *
- * - 超前量低於下限 `min(10 秒, LEAD_S)`：快速補，用預算上限送（單條 `pt-data` ≤ 100 Mbps）；
- *   回到下限 + 1 秒以上才離開。還沒有 status 時當 0。
+ * - 超前量低於下限 `min(10 秒, LEAD_S)`：快速補，用預算上限送（單條 `pt-data` ≤ 100 Mbps）。
+ *   還沒有 status 時當 0。
  * - 介於下限與上限之間：依時段局部位元率 `b_k` 的 1.0 倍送。
- * - 達到上限 `LEAD_S`：暫停送，等收看端播掉一些。
+ * - 達到上限 `LEAD_S`：暫停預讀，保留解鎖播放的急件。
  * - 起播通常要先有 4 秒超前量（附錄 C §2、§3）。
  */
-import {
-  LEAD_BYTES_DEFAULT,
-  leadSeconds,
-  MAX_SEGMENT_BYTES,
-} from "../protocol/constants";
+import { LEAD_BYTES_DEFAULT, leadSeconds } from "../protocol/constants";
 import type { SegRow } from "../segment/segtable";
 
 /**
@@ -23,8 +19,6 @@ export const MAX_CHANNEL_RATE_BPS = 100_000_000;
 export const PACE = {
   /** 下限的上界（秒），實際為 `min(10, LEAD_S)`。 */
   lowMaxS: 10,
-  /** 回到下限 + 這麼多秒才離開快速補，避免來回切換。 */
-  exitMarginS: 1,
   /** 起播門檻範圍（秒）。 */
   startS: 4,
   minStartS: 1,
@@ -62,28 +56,15 @@ export function startBufferSeconds(
   );
 }
 
-export function fitsMinimumStartBuffer(
-  bitrateBps: number,
-  leadBytes: number,
-  remainingSeconds: number,
-): boolean {
-  const seconds = Math.min(PACE.minStartS, remainingSeconds);
-  return (bitrateBps * seconds) / 8 <= leadBytes + MAX_SEGMENT_BYTES;
-}
-
 /** 依收看端回報的超前量（秒，未知當 0）與目前模式決定下一個模式。 */
 export function paceMode(
   aheadSeconds: number | null | undefined,
-  previous: PaceMode,
-  low: number,
-  high: number,
+  bitrateBps: number,
+  leadBytes = LEAD_BYTES_DEFAULT,
 ): PaceMode {
   const ahead = aheadSeconds ?? 0;
-  if (ahead >= high) return "pause";
-  if (ahead < low) return "fill";
-  if (previous === "fill" && ahead < Math.min(low + PACE.exitMarginS, high))
-    return "fill";
-  return "steady";
+  if (ahead >= aheadHigh(bitrateBps, leadBytes)) return "pause";
+  return ahead < aheadLow(bitrateBps, leadBytes) ? "fill" : "steady";
 }
 
 /**

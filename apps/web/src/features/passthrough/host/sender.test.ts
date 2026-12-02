@@ -75,7 +75,7 @@ it("caps per-channel pacing rate at 100 Mbps and paces per chunk to prevent SCTP
   expect(sleeps.reduce((a, b) => a + b, 0)).toBeGreaterThan(0);
 });
 
-it.each(["cancel", "gate-toggle"] as const)(
+it.each(["cancel", "gate-toggle", "cancel-and-drain"] as const)(
   "finishes the in-progress 256 KiB piece on mid-piece %s so PieceAssembler sees no violation",
   async (mode) => {
     const channel = new FakeRtcDataChannel("pt-data");
@@ -112,6 +112,11 @@ it.each(["cancel", "gate-toggle"] as const)(
 
     if (mode === "cancel") {
       sender.cancel(1);
+    } else if (mode === "cancel-and-drain") {
+      sender.cancelAndDrain(1);
+      expect(channel.sent.every((frame) => typeof frame !== "string")).toBe(
+        true,
+      );
     } else {
       sender.setGate(false);
       sender.setGate(true);
@@ -138,7 +143,15 @@ it.each(["cancel", "gate-toggle"] as const)(
       pieceSize: 256 * 1024,
     }));
     const assembled: { reqId: number; piece: number; byte: number }[] = [];
+    let confirmed = false;
     for (const raw of channel.sent) {
+      if (typeof raw === "string") {
+        expect(mode).toBe("cancel-and-drain");
+        expect(JSON.parse(raw)).toEqual({ type: "drained", reqId: 1 });
+        expect(assembled.map((item) => item.reqId)).toEqual([1]);
+        confirmed = true;
+        continue;
+      }
       const buf =
         raw instanceof ArrayBuffer
           ? raw
@@ -156,6 +169,7 @@ it.each(["cancel", "gate-toggle"] as const)(
         });
       }
     }
+    expect(confirmed).toBe(mode === "cancel-and-drain");
     expect(assembled).toEqual([
       { reqId: 1, piece: 0, byte: 0x11 },
       { reqId: 2, piece: 0, byte: 0x22 },
@@ -380,6 +394,35 @@ describe("double watermark modes (appendix C §4 condition 1, user decision 2026
     expect(sender.rateFor({ localBps: 40_000_000 })).toBe(40_000_000);
     sender.setMode("fill");
     expect(sender.rateFor({ localBps: 40_000_000 })).toBe(100_000_000);
+  });
+
+  it("sends only the allowed urgent piece while paused", async () => {
+    const channel = new FakeRtcDataChannel("pt-data");
+    channel.open();
+    const sender = new DataSender(channel, 65536, {
+      now: () => 0,
+      sleep: async () => {},
+    });
+    sender.setMode("pause");
+    for (const index of [0, 1])
+      sender.enqueue({
+        reqId: index + 1,
+        config: 1,
+        index,
+        track: 0,
+        start: index,
+        localBps: 20_000_000,
+        pieces: [0, 1],
+        load: async () => ({ bytes: new Uint8Array(64), pieces: [] }),
+      });
+    await new Promise((r) => setImmediate(r));
+    expect(channel.sent).toHaveLength(0);
+    sender.setPauseFilter((request) => request.index === 1);
+    sender.wake();
+    await new Promise((r) => setImmediate(r));
+    expect(channel.sent).toHaveLength(1);
+    expect(sender.has(1)).toBe(true);
+    expect(sender.has(2)).toBe(false);
   });
 
   it("pause mid-load does not start the piece, and pause mid-piece finishes only that piece at localBps", async () => {

@@ -2,13 +2,9 @@
  * 收看端每個 loop 的收片步驟（附錄 F §2「超前限制」、C §4）：依同步結果決定急件範圍與預讀，
  * 檢查逾時、片尾 `endOfStream`，開播後裁掉已播超過 10 秒的緩衝。
  */
-import {
-  fitsMinimumStartBuffer,
-  PACE,
-  startBufferSeconds,
-} from "../budget/pace";
+import { PACE, startBufferSeconds } from "../budget/pace";
 import { segmentAt, type SegRow } from "../segment/segtable";
-import { leadSeconds } from "../protocol/constants";
+import { leadSeconds, urgentCapacity } from "../protocol/constants";
 import type { MseSink } from "./mse-sink";
 import type { EpochReceiver } from "./receiver";
 import type { SyncResult } from "./sync-driver";
@@ -32,17 +28,16 @@ export function stepReceiver(input: {
   if (started) void sink.trim(Math.min(input.currentTime, E) - 10);
   const ahead = sink.aheadSeconds(E);
   const high = leadSeconds(leadBytes, bitrate);
-  // 已到水位的在途請求會等房主恢復配速，不把有意暫停判成逾時。
-  if (ahead >= high && !result.waitRange) return;
-  receiver.checkTimeouts();
   // 同 epoch 內房主跳轉尚未對齊新落點時，L 不受跳轉前舊 display + 3 卡住。
   const L =
     started && result.seekAligned
       ? Math.min(E, result.display + 3)
       : Math.max(entryTime, E);
   // 狀態機等待的範圍（waitData／跳轉落點）；定位中（尚未對齊）涵蓋 [entry, until) 與狀態機起播範圍。
+  const roomWait = input.wait.urgent(end, receiver.nextUnappendedTime);
+  const needed = roomWait ?? result.waitRange;
   const urgent =
-    input.wait.urgent(end, receiver.nextUnappendedTime) ??
+    roomWait ??
     (started
       ? (result.waitRange ?? { from: E, to: E + 0.5 })
       : {
@@ -54,7 +49,9 @@ export function stepReceiver(input: {
           ),
         });
   receiver.plan({
-    aheadBytes: Math.round(ahead * (bitrate / 8)),
+    aheadBytes: receiver.aheadBytes(E, (track) => sink.buffered(track)),
+    aheadSeconds: ahead,
+    needed,
     lead: {
       from: L,
       seconds: high,
@@ -62,6 +59,8 @@ export function stepReceiver(input: {
     },
     urgent,
   });
+  // 觸頂停送期間的預讀不計逾時。
+  if (ahead < high || needed) receiver.checkTimeouts();
 }
 
 export function viewerStartBuffer(
@@ -78,11 +77,14 @@ export function viewerStartBuffer(
     blocked: (waiting: SyncResult["waitRange"]) => {
       if (!waiting) return false;
       const remaining = end - waiting.from;
-      return (
-        waiting.to - waiting.from + 1e-6 >=
-          Math.min(PACE.minStartS, remaining) &&
-        !fitsMinimumStartBuffer(local(waiting.from), leadBytes, remaining)
-      );
+      const seconds = Math.min(PACE.minStartS, remaining);
+      if (seconds <= 0 || waiting.to - waiting.from + 1e-6 < seconds)
+        return false;
+      const bytes = receiver?.requiredBytes({
+        from: waiting.from,
+        to: waiting.from + seconds,
+      });
+      return bytes !== undefined && bytes > urgentCapacity(leadBytes);
     },
   };
 }

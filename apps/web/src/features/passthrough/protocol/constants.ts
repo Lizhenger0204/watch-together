@@ -8,6 +8,10 @@ export const MiB = 1024 * KiB;
 export const PIECE_BYTES = 256 * KiB;
 /** 每份片段封裝後上限（附錄 F §3：≤ 4 MiB，最多 16 塊）。 */
 export const MAX_SEGMENT_BYTES = 4 * MiB;
+/** 超前空間加上 F §2 的急件例外（封裝後位元組）。 */
+export const urgentCapacity = (leadBytes: number, initBytes = 0) =>
+  leadBytes + MAX_SEGMENT_BYTES + initBytes;
+
 export const MAX_PIECES = MAX_SEGMENT_BYTES / PIECE_BYTES;
 /** INIT 每軌上限（附錄 F §2；超過就停用第一、二層）。 */
 export const MAX_INIT_BYTES = 1 * MiB;

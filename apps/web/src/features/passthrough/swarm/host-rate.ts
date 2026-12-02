@@ -33,16 +33,20 @@ export class SwarmHostRate {
     const isCurrent = (g: Grant) =>
       g.to === to && g.config === source.config && g.epoch === epoch;
 
-    if (session.paceMode === "pause") {
-      grants.revokeWhere(isCurrent, true);
-      this.newEpoch(to, roster);
-      return;
-    }
+    if (session.paceMode === "pause")
+      grants.revokeWhere(
+        (g) => isCurrent(g) && !session.permitsSegment(g.index),
+        true,
+      );
 
     const byFrom = new Map<string, Grant[]>();
-    if (session.paceMode === "steady") {
+    if (session.paceMode !== "fill") {
       for (const grant of grants.values()) {
-        if (!isCurrent(grant) || !grants.live(grant.id, grant.from, now))
+        if (
+          !isCurrent(grant) ||
+          !grants.live(grant.id, grant.from, now) ||
+          !session.permitsSegment(grant.index)
+        )
           continue;
         const existing = byFrom.get(grant.from);
         if (existing) existing.push(grant);

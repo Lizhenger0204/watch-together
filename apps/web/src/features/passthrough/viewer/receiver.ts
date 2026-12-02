@@ -12,13 +12,16 @@ import {
 } from "../protocol/constants";
 import type { FrameHeader, FrameTarget } from "../protocol/frame";
 import {
+  overlaps,
   planRequests,
+  type MediaRange,
   REQUEST_TIMEOUT_MS,
   type SegmentHolding,
   type TrackId,
 } from "../request/plan";
-import { aheadLow, MAX_CHANNEL_RATE_BPS, slotBitrate } from "../budget/pace";
+import { MAX_CHANNEL_RATE_BPS, paceMode, slotBitrate } from "../budget/pace";
 import type { SegRow } from "../segment/segtable";
+import { bufferedTrackBytes, requiredBytes } from "./receiver-buffer";
 
 export interface SegInfo {
   size: number;
@@ -54,10 +57,6 @@ export interface ReceiverEnv {
    * （超前量低於下限時 100 Mbps，否則 `b_k`）。
    */
   mediaBps?: number;
-  /** 自己此刻的超前量（秒）；省略當 0（快速補）。 */
-  ahead?(): number;
-  /** 本連線當前的 LEAD_BYTES（quota 後會減半）；省略用預設 80 MiB。 */
-  leadBytes?(): number;
   sendReq(req: {
     reqId: number;
     index: number | null;
@@ -65,7 +64,9 @@ export interface ReceiverEnv {
     pieces: [number, number];
     source?: RequestSource;
   }): void;
-  sendCancel(reqId: number, source?: RequestSource): void;
+  sendCancel(reqId: number, source?: RequestSource, drain?: boolean): void;
+  willDrain?(): boolean;
+  closeData?(from: string): void;
   routes?(track: TrackId, index: number): readonly RequestSource[] | null;
   sourceCount?(): number;
   replaceSource?(input: {
@@ -93,6 +94,10 @@ export interface ReceiverEnv {
 
 export class EpochReceiver {
   private pending = new Map<number, Pending>();
+  private draining = new Map<number, { from: string; deadline: number }>();
+  private edgeRates = new Map<string, number>();
+  private mode: ReturnType<typeof paceMode> = "fill";
+  need: (MediaRange & { initBytes: number }) | null = null;
   private sourceActive = new Map<string, number>();
   private buffers = new Map<string, Uint8Array<ArrayBuffer>>();
   private gotPieces = new Map<string, Set<number>>();
@@ -188,8 +193,40 @@ export class EpochReceiver {
     });
   }
 
+  requiredBytes(range: MediaRange): number | undefined {
+    return requiredBytes(this.rows, this.tracks, range, (track, index) =>
+      this.segs.has(index) ? this.size(track, index) : undefined,
+    );
+  }
+
+  aheadBytes(from: number, buffered: (track: TrackId) => [number, number][]) {
+    return this.tracks.reduce<number>(
+      (bytes, track) =>
+        bytes +
+        bufferedTrackBytes(
+          this.rows,
+          buffered(track),
+          from,
+          this.entry,
+          this.lastAppended[track],
+          (i) => this.size(track, i),
+        ),
+      0,
+    );
+  }
+
+  updateEdgeRates(edges: readonly { from: string; edgeRateBps: number }[]) {
+    for (const edge of edges) this.edgeRates.set(edge.from, edge.edgeRateBps);
+  }
+
+  drained(reqId: number, from: string) {
+    if (this.draining.get(reqId)?.from === from) this.draining.delete(reqId);
+  }
+
   plan(input: {
     aheadBytes: number;
+    aheadSeconds?: number;
+    needed?: MediaRange | null;
     lead: { from: number; seconds: number; bytes: number };
     urgent: { from: number; to: number } | null;
   }) {
@@ -207,6 +244,23 @@ export class EpochReceiver {
         requested: this.holdings.has(this.key(t, null)),
       };
     }
+    this.mode = paceMode(
+      input.aheadSeconds,
+      this.env.mediaBps ?? 0,
+      input.lead.bytes,
+    );
+    const paused = this.mode === "pause";
+    const needed = input.needed;
+    this.need =
+      needed && needed.to > needed.from
+        ? { ...needed, initBytes: initPending[0].bytes + initPending[1].bytes }
+        : null;
+    if (paused && !this.need) return;
+    if (paused && this.need) {
+      for (const p of this.pending.values())
+        if (p.index !== null && !overlaps(this.rows[p.index], this.need))
+          this.drop(p, true);
+    }
     const planned = planRequests({
       rows: this.rows,
       tracks: this.tracks,
@@ -219,7 +273,8 @@ export class EpochReceiver {
       receivedUnappendedBytes: this.waitingBytes,
       aheadBytes: input.aheadBytes,
       lead: input.lead,
-      urgent: input.urgent,
+      urgent: paused ? this.need : input.urgent,
+      paused,
       inFlight: this.pending.size,
       maxInFlight: this.env.sourceCount
         ? MAX_REQUESTS_PER_SOURCE * this.env.sourceCount()
@@ -261,8 +316,13 @@ export class EpochReceiver {
   private admits(from: string, index: number | null, source?: RequestSource) {
     const media = this.env.mediaBps;
     if (!(media && media > 0)) return true;
+    // 原來源排空前仍可能送出已開始的小塊，暫緩其他來源。
+    for (const draining of this.draining.values())
+      if (draining.from !== from) return false;
     const rates = new Map<string, number>();
-    if (from !== "host") rates.set(from, source?.edgeRateBps ?? Infinity);
+    const cap = (peer: string, grant?: number) =>
+      Math.min(grant ?? Infinity, this.edgeRates.get(peer) ?? Infinity);
+    if (from !== "host") rates.set(from, cap(from, source?.edgeRateBps));
     let local = this.localBitrate(index, media);
     for (const p of this.pending.values()) {
       const src = p.source?.from ?? "host";
@@ -272,16 +332,18 @@ export class EpochReceiver {
       }
       rates.set(
         src,
-        Math.max(rates.get(src) ?? 0, p.source?.edgeRateBps ?? Infinity),
+        Math.max(rates.get(src) ?? 0, cap(src, p.source?.edgeRateBps)),
       );
       local = Math.min(local, this.localBitrate(p.index, media));
     }
-    if (rates.size <= 1) return true;
+    if (rates.size === 0) return true;
     let total = 0;
     for (const rate of rates.values()) total += rate;
-    const filling =
-      (this.env.ahead?.() ?? 0) < aheadLow(media, this.env.leadBytes?.());
-    return total <= (filling ? MAX_CHANNEL_RATE_BPS : local) * 1.001;
+    const limit =
+      this.mode === "fill"
+        ? MAX_CHANNEL_RATE_BPS
+        : Math.min(local, MAX_CHANNEL_RATE_BPS);
+    return total <= limit + Number.EPSILON * limit;
   }
 
   private request(
@@ -332,6 +394,12 @@ export class EpochReceiver {
   /** 逾時（附錄 F §2）：取消並重新要，向房主補急件或回報預讀改派。 */
   checkTimeouts() {
     const now = this.env.now();
+    for (const drain of this.draining.values()) {
+      if (now > drain.deadline) {
+        drain.deadline = Infinity;
+        this.env.closeData?.(drain.from);
+      }
+    }
     for (const p of [...this.pending.values()]) {
       const limits = p.urgent
         ? REQUEST_TIMEOUT_MS.urgent
@@ -354,8 +422,14 @@ export class EpochReceiver {
   }
 
   closeSource(from: string) {
+    for (const [id, drain] of this.draining)
+      if (drain.from === from) this.draining.delete(id);
+    this.retireSource(from, false);
+  }
+
+  retireSource(from: string, notify = true) {
     for (const p of this.pending.values())
-      if (p.source?.from === from) this.retry(p, false, "closed");
+      if ((p.source?.from ?? "host") === from) this.retry(p, notify, "closed");
   }
 
   private retry(
@@ -388,7 +462,15 @@ export class EpochReceiver {
       )
     )
       this.holdings.delete(key);
-    if (notify) this.env.sendCancel(p.reqId, p.source);
+    if (notify) {
+      const drain = !!this.env.willDrain?.();
+      if (drain)
+        this.draining.set(p.reqId, {
+          from: p.source?.from ?? "host",
+          deadline: this.env.now() + REQUEST_TIMEOUT_MS.prefetch.stall,
+        });
+      this.env.sendCancel(p.reqId, p.source, drain);
+    }
   }
 
   cancelAll() {
