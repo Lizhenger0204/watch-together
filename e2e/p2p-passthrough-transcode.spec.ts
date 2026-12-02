@@ -2,12 +2,8 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { expect, type Page } from "@playwright/test";
 import { expectPlaying, observePeers } from "./p2p-media";
-import {
-  enablePtDebug,
-  expectSynced,
-  hostRoom,
-  joinAndWatch,
-} from "./passthrough-room";
+import { expectSynced, hostRoom, joinAndWatch } from "./passthrough-room";
+import { setRoomQuality } from "./passthrough-traffic";
 import { test } from "./room-pages";
 
 // T-144（ADR 0007 D6）：第二層轉碼在真 Chrome 上的 WebCodecs 管線（不經 ICE）：
@@ -91,7 +87,6 @@ test("4K 片源轉成 1080P：試轉倍速、MSE 播放高度 1080、時段都�
       mime: store.mime,
     };
   }, bytes);
-  console.log(JSON.stringify(result));
   expect(result).not.toHaveProperty("error");
   expect(result.height).toBe(1080);
   expect(result.speed).toBeGreaterThan(1.2);
@@ -114,7 +109,9 @@ test("P2P：4K 片源、房間畫質 1080P → 收看端走第二層轉碼（vid
   test.setTimeout(120_000);
   const [host, viewer] = await Promise.all([newRoomPage(), newRoomPage()]);
   await Promise.all([host, viewer].map(observePeers));
-  await enablePtDebug({ host, viewer });
+  await host.addInitScript(() =>
+    Object.assign(globalThis, { __PT_DEBUG__: true }),
+  );
   const trial = host.waitForEvent("console", {
     predicate: (message) => message.text().startsWith("[pt] transcode trial "),
   });
@@ -124,6 +121,11 @@ test("P2P：4K 片源、房間畫質 1080P → 收看端走第二層轉碼（vid
     async () => {
       // 選片即開始試轉。先等試轉完成，避免同時播放 4K 預覽影響驗收機的編解碼速度。
       // 倍速只印到小數點後兩位，不拿來比門檻（精確門檻見 manager.test.ts）；結果用下面的層級與畫面驗收。
+      await setRoomQuality(host, {
+        height: "1080P",
+        bitrate: "8 Mbps",
+        fps: "30 FPS",
+      });
       await trial;
       await expect(host.getByTestId("passthrough-transcode-issue")).toHaveCount(
         0,

@@ -32,7 +32,7 @@ import { HostStateTracker } from "./host-state";
 import { HostPeerSession, type PeerSource } from "./peer-session";
 import { SegmentStore } from "./segment-store";
 import { openSource } from "./source-model";
-import type { RoomTarget } from "./source-quality";
+import { sameRoomTarget, type RoomTarget } from "./source-quality";
 
 export type { MemberTier, PassthroughHostView } from "./engine-view";
 
@@ -116,10 +116,7 @@ export class PassthroughHost {
   /** 房間畫質（已解析的編碼目標）；低於片源時先試第二層（D8），變更時讓可恢復的第三層重選。 */
   setRoomTarget(target: RoomTarget) {
     const changed =
-      !this.roomTarget ||
-      this.roomTarget.targetHeight !== target.targetHeight ||
-      this.roomTarget.maxBitrate !== target.maxBitrate ||
-      Boolean(this.roomTarget.sourceBitrate) !== Boolean(target.sourceBitrate);
+      !this.roomTarget || !sameRoomTarget(this.roomTarget, target);
     this.roomTarget = target;
     this.liveBitrate = target.maxBitrate;
     this.liveHeight = target.targetHeight;
@@ -250,7 +247,7 @@ export class PassthroughHost {
       }
     const preferred = this.preferred();
     if (!preferred && (this.view.analyzing || this.transcode.pending)) {
-      this.stopOriginalWhileTrial();
+      this.stopDataWhileTrial();
       return;
     }
     const reason = this.liveReason();
@@ -281,14 +278,14 @@ export class PassthroughHost {
   }
 
   /**
-   * BUG-012：房間畫質低於片源而第二層還在試轉時，正在收原片的人先改第三層（`transcode-pending`），
+   * BUG-012：房間畫質低於片源而第二層還在試轉時，正在收原片或舊畫質轉碼的人先改第三層（`transcode-pending`），
    * 試轉結束後照 `pendingRetryLive` 重選；還在握手的人由 `budget()` 擋在送出之前。
    */
-  private stopOriginalWhileTrial() {
+  private stopDataWhileTrial() {
     if (!this.transcode.pending || !this.transcode.required()) return;
     for (const session of this.sessions.values()) {
-      if (session.tier !== "passthrough") continue;
-      if (session.currentSource?.tier !== "passthrough") continue;
+      if (session.tier !== "passthrough" && session.tier !== "transcode")
+        continue;
       this.pendingRetryLive = true;
       session.fallback("transcode-pending");
     }
@@ -344,14 +341,8 @@ export class PassthroughHost {
       this.source?.model ??
       (this.view.analyzing ? session.currentSource?.model : undefined);
     if (!model) return null;
-    // BUG-012：畫質低於片源而第二層試轉中，還沒開始送原片的人先等（不送 config、不開始送），
-    // 試轉結束後 applySource 換成第二層或第三層。
-    if (
-      this.transcode.pending &&
-      this.transcode.required() &&
-      session.currentSource?.tier === "passthrough"
-    )
-      return "wait";
+    // BUG-012：新畫質正在試轉時，阻止握手中的人開始接收舊畫質。
+    if (this.transcode.pending && this.transcode.required()) return "wait";
     // 開啟散布且這一群排得出轉送時，依附錄 D §8 配速；否則照附錄 C §5。
     const shared = this.swarm.rate(session, catchingUp);
     if (shared !== undefined) return shared;

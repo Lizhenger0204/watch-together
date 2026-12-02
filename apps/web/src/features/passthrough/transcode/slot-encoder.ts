@@ -21,6 +21,7 @@ import {
 export interface TranscodeTarget {
   height: number;
   bitrate: number;
+  maxFramerate?: number | null;
 }
 
 export interface EncodedSlot {
@@ -219,6 +220,9 @@ export class SlotEncoder {
         width: this.width,
         height: this.height,
         bitrate: this.target.bitrate,
+        ...(this.target.maxFramerate
+          ? { framerate: this.target.maxFramerate }
+          : {}),
         bitrateMode: "variable",
         latencyMode: "quality",
         avc: { format: "avc" },
@@ -305,6 +309,9 @@ export class SlotEncoder {
       else if (!alreadyFlushed) await this.live().decoder.flush();
       const { encoder } = this.live();
       this.pendingKey = true;
+      const fps = this.target.maxFramerate;
+      let firstTimestamp: number | undefined;
+      let lastBucket = -1;
       for (;;) {
         const frame = this.decoded[0];
         if (!frame || frame.timestamp >= to) break;
@@ -312,6 +319,17 @@ export class SlotEncoder {
         if (frame.timestamp < from) {
           frame.close();
           continue;
+        }
+        if (fps) {
+          firstTimestamp ??= frame.timestamp;
+          const bucket = Math.floor(
+            ((frame.timestamp - firstTimestamp) * fps) / 1e6,
+          );
+          if (bucket === lastBucket) {
+            frame.close();
+            continue;
+          }
+          lastBucket = bucket;
         }
         let scaled: VideoFrame | null = null;
         try {
