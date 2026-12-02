@@ -24,6 +24,7 @@ import { configMessages } from "./config-message";
 import { HostControlChannel } from "./peer-control";
 import { PeerPace } from "./peer-pace";
 import { buildSendRequest, planPosition } from "./peer-request";
+import type { RoomTarget } from "./source-quality";
 import type { PeerEnv, PeerSource } from "./peer-session-types";
 export type { PeerEnv, PeerSource } from "./peer-session-types";
 import {
@@ -161,8 +162,16 @@ export class HostPeerSession {
     this.probe();
   }
 
+  applyRoomTarget(target: RoomTarget) {
+    if (this.data.exceeds(target)) this.fallback("transcode-pending");
+  }
+
+  drainData() {
+    this.data.drain();
+  }
+
   private resetForProbe() {
-    this.sender?.cancelWhere(() => true);
+    this.drainData();
     this.epoch = -1;
     this.position = null;
     this.announcer.clear();
@@ -473,7 +482,7 @@ export class HostPeerSession {
     const { entry, until, waitMs } = planned;
     this.epoch = epoch;
     this.aligned = false;
-    this.data.start(this.chunk, cap, this.gateOpen());
+    this.data.start(source, this.chunk, cap, this.gateOpen());
     this.position = {
       type: "position",
       config,
@@ -520,6 +529,7 @@ export class HostPeerSession {
   private onReq(m: Extract<ViewerMessage, { type: "req" }>) {
     if (m.reqId <= this.maxReqId) return this.fallback("protocol");
     this.maxReqId = m.reqId;
+    if (this.data.draining) return;
     const checked = buildSendRequest(m, {
       source: this.source,
       sender: this.sender,

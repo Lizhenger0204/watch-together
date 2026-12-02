@@ -59,6 +59,11 @@ export class DataSender {
   private queue: SendRequest[] = [];
   private nextPiece = new Map<number, number>();
   private running = false;
+  private sendingConfig: number | null = null;
+
+  get activeConfig(): number | null {
+    return this.sendingConfig;
+  }
   private stopped = false;
   private vt = 0;
   private gateOpen = true;
@@ -262,30 +267,36 @@ export class DataSender {
         this.chunk,
         Math.max(1024, Math.floor((effectiveRate / 8) * 0.1)),
       );
-      let started = false;
       let aborted = false;
-      for (const frame of framePiece(header, bytes, frameChunk)) {
-        const payloadBytes = Math.max(0, frame.byteLength - FRAME_HEADER_BYTES);
-        await this.pace(payloadBytes, request);
-        if (this.paceShared) await this.paceShared(payloadBytes);
-        await this.waitDrain();
-        if (
-          this.stopped ||
-          this.channel !== channel ||
-          channel.readyState !== "open"
-        )
-          return;
-        // 附錄 F §2／§3：取消、過期、關閘只在小塊邊界（第 0 幀送出前）生效；
-        // 已開始送出的小塊必須送完，否則收看端 PieceAssembler 會判 frame-not-contiguous 違規。
-        if (!started) {
-          if (!this.gateOpen || this.paused()) return;
-          if (!this.queue.includes(request) || request.expires?.()) {
-            aborted = true;
-            break;
+      try {
+        for (const frame of framePiece(header, bytes, frameChunk)) {
+          const payloadBytes = Math.max(
+            0,
+            frame.byteLength - FRAME_HEADER_BYTES,
+          );
+          await this.pace(payloadBytes, request);
+          if (this.paceShared) await this.paceShared(payloadBytes);
+          await this.waitDrain();
+          if (
+            this.stopped ||
+            this.channel !== channel ||
+            channel.readyState !== "open"
+          )
+            return;
+          // 附錄 F §2／§3：取消、過期、關閘只在小塊邊界（第 0 幀送出前）生效；
+          // 已開始送出的小塊必須送完，否則收看端 PieceAssembler 會判 frame-not-contiguous 違規。
+          if (this.sendingConfig === null) {
+            if (!this.gateOpen || this.paused()) return;
+            if (!this.queue.includes(request) || request.expires?.()) {
+              aborted = true;
+              break;
+            }
+            this.sendingConfig = request.config;
           }
-          started = true;
+          channel.send(frame);
         }
-        channel.send(frame);
+      } finally {
+        this.sendingConfig = null;
       }
       if (aborted) continue;
       this.sentBytes += bytes.byteLength;

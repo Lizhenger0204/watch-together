@@ -22,18 +22,29 @@ export function frameRateLimit(model: SourceModel, target: RoomTarget) {
   return fps != null && model.video.frameRate > fps ? fps : null;
 }
 
-export function belowSource(
+type DeliveredQuality = { height: number; bitrate: number; frameRate: number };
+
+export function sourceQuality(
   model: SourceModel,
-  target: RoomTarget,
   delivery?: Pick<PeerSource, "videoHeight" | "videoBitrate">,
-): boolean {
+): DeliveredQuality {
   const entry = model.video.entry;
-  const height =
-    delivery?.videoHeight ?? (entry.kind === "video" ? entry.height : 0);
-  const bitrate = delivery?.videoBitrate ?? model.bitrate;
+  return {
+    height:
+      delivery?.videoHeight ?? (entry.kind === "video" ? entry.height : 0),
+    bitrate: delivery?.videoBitrate ?? model.bitrate,
+    frameRate: model.video.frameRate,
+  };
+}
+
+export function exceedsTarget(quality: DeliveredQuality, target: RoomTarget) {
   return (
-    (target.targetHeight !== null && target.targetHeight < height) ||
-    frameRateLimit(model, target) !== null ||
-    (!target.sourceBitrate && target.maxBitrate < bitrate)
+    (target.targetHeight !== null && target.targetHeight < quality.height) ||
+    (target.maxFramerate != null && target.maxFramerate < quality.frameRate) ||
+    (!target.sourceBitrate && target.maxBitrate < quality.bitrate)
   );
+}
+
+export function belowSource(model: SourceModel, target: RoomTarget): boolean {
+  return exceedsTarget(sourceQuality(model), target);
 }

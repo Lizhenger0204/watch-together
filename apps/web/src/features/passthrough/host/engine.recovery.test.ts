@@ -1,8 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
+import type { FakeRtcDataChannel } from "../../transport/common/data-channel-fake";
 import { deferred } from "../../transport/p2p/test-fixtures";
 import type { HostMessage } from "../protocol/messages";
 import { PassthroughHost } from "./engine";
-import { fixture, harness, hello } from "./peer-session.fixtures";
+import {
+  fixture,
+  harness,
+  hello,
+  holdAfterFirstFrame,
+} from "./peer-session.fixtures";
 
 // passthrough.md §7、附錄 B §7：
 // 同一條連線落到第三層後，不因條件波動自動升級；但房主改畫質、改上傳頻寬或換片時，
@@ -482,4 +488,98 @@ describe("PassthroughHost live recovery on host config changes", () => {
       host.destroy();
     }
   });
+
+  it.each([false, true])(
+    "新片在探測或已 ready（%s）時調低畫質，舊 4K 半塊停止送出",
+    async (ready) => {
+      const host = new PassthroughHost();
+      const target = {
+        targetHeight: null,
+        maxBitrate: 40_000_000,
+        sourceBitrate: true,
+      };
+      try {
+        host.setUploadBps(500e6);
+        host.setRoomTarget(target);
+        await host.setFile(fixture("passthrough/h264-2160p-40s-aac.mp4"));
+        const h = harness("direct");
+        const open = vi.spyOn(h.link, "openData");
+        host.hook.onPeerLink(h.link);
+        h.send({ ...hello, chunk: 128 });
+        const first = await waitFor(h.received, "probe");
+        h.send({
+          type: "probeResult",
+          config: first.config,
+          video: true,
+          audio: true,
+        });
+        await waitFor(h.received, "config");
+        h.send({ type: "ready", config: first.config, epoch: 1 });
+        const position = await waitFor(h.received, "position");
+        await waitFor(
+          h.received,
+          "seg",
+          0,
+          (message) => message.index === position.entry,
+        );
+        const channel = open.mock.results[0]!.value as FakeRtcDataChannel;
+        const release = holdAfterFirstFrame(channel);
+        h.send({
+          type: "req",
+          reqId: 1,
+          config: first.config,
+          epoch: 1,
+          index: position.entry,
+          track: 0,
+          pieces: [0, 1],
+        });
+        await vi.waitFor(() => expect(h.data).toHaveLength(1));
+
+        const from = h.received.length;
+        await host.setFile(fixture("h264-gop2-30s-aac.mp4"));
+        const replacement = await waitFor(h.received, "probe", from);
+        expect(replacement.config).not.toBe(first.config);
+        if (ready) {
+          h.send({
+            type: "probeResult",
+            config: replacement.config,
+            video: true,
+            audio: true,
+          });
+          await waitFor(h.received, "config", from);
+          h.send({ type: "ready", config: replacement.config, epoch: 1 });
+          await waitFor(h.received, "position", from);
+          expect(open).toHaveBeenCalledTimes(1);
+        }
+        const changedAt = h.received.length;
+        host.setRoomTarget({ ...target, targetHeight: 1080 });
+        release();
+        await vi.waitFor(() =>
+          expect(channel.readyState === "closed" || h.data.length > 1).toBe(
+            true,
+          ),
+        );
+        expect(h.data).toHaveLength(1);
+        expect(channel.readyState).toBe("closed");
+        const retry = await waitFor(h.received, "probe", changedAt);
+        h.send({
+          type: "probeResult",
+          config: retry.config,
+          video: true,
+          audio: true,
+        });
+        const next = await waitFor(
+          h.received,
+          "config",
+          changedAt,
+          (m) => m.tier === "passthrough",
+        );
+        h.send({ type: "ready", config: next.config, epoch: 1 });
+        await waitFor(h.received, "position", changedAt);
+        expect(open).toHaveBeenCalledTimes(2);
+      } finally {
+        host.destroy();
+      }
+    },
+  );
 });
