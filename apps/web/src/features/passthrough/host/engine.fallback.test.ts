@@ -113,7 +113,7 @@ describe("BUG-012：房間畫質低於片源時絕不送原片", () => {
     ],
     [
       "解碼器不能用",
-      { trialError: new TranscodeError("decoder", "unsupported hev1") },
+      { trialError: new TranscodeError("decoder", "unsupported-config") },
       "transcode-decoder",
     ],
     ["轉碼途中出錯", { trialError: new Error("boom") }, "transcode-error"],
@@ -138,9 +138,37 @@ describe("BUG-012：房間畫質低於片源時絕不送原片", () => {
     },
   );
 
+  it("解析度相同、只有位元率低於片源：也不送原片，走第二層；試轉太慢改第三層", async () => {
+    // hevc-aac.mkv 高度 90：測「原片解析度（null）」與「明確同解析度（90）」。
+    for (const targetHeight of [null, 90]) {
+      const sameHeightLowBitrate = { targetHeight, maxBitrate: 1_000 };
+      for (const [trialSpeed, tier, reason] of [
+        [3, "transcode", undefined],
+        [0.8, "live", "transcode-trial-slow"],
+      ] as const) {
+        const host = new PassthroughHost(
+          undefined,
+          () => fakeStore({ trialSpeed }).store,
+        );
+        try {
+          host.setUploadBps(1000e6);
+          host.setRoomTarget(sameHeightLowBitrate);
+          await host.setFile(fixture("hevc-aac.mkv"));
+          await tick();
+          const { h, config } = await joinViewer(host);
+          expect(config.tier).toBe(tier);
+          if (reason) expect(config).toMatchObject({ reason });
+          expect(probedOriginal(h.received)).toBe(false);
+        } finally {
+          host.destroy();
+        }
+      }
+    }
+  });
+
   it("建不出轉碼器（例如沒有 VideoEncoder）時顯示可分辨的原因", async () => {
     const host = new PassthroughHost(undefined, () => {
-      throw new TranscodeError("encoder", "沒有 VideoEncoder");
+      throw new TranscodeError("encoder", "missing-api");
     });
     try {
       host.setRoomTarget(BELOW);
@@ -151,7 +179,7 @@ describe("BUG-012：房間畫質低於片源時絕不送原片", () => {
         reason: "transcode-encoder",
       });
       expect(host.getView().transcodeIssue?.detail).toContain(
-        "沒有 VideoEncoder",
+        "err=missing-api",
       );
     } finally {
       host.destroy();

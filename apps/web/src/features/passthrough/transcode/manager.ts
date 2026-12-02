@@ -11,7 +11,7 @@ import type { SourceModel } from "../host/source-model";
 import { belowSource, type RoomTarget } from "../host/source-quality";
 import { ptLog } from "../protocol/debug";
 import { SegFlag } from "../segment/segtable";
-import { errorText, failureReason } from "./codec-setup";
+import { errorCode, failureReason } from "./codec-setup";
 import type { TranscodeTarget } from "./slot-encoder";
 import { TRANSCODE, TranscodeStore } from "./transcode-store";
 
@@ -148,8 +148,11 @@ export class TranscodeManager {
     else this.onChange?.();
   }
 
-  /** 診斷字串：片源 codec、尺寸、加速方式、試轉倍速與錯誤訊息（不含檔名或使用者資料）。 */
-  private describe(store: TranscodeStore | null, message?: string) {
+  /**
+   * 診斷字串：片源 codec、尺寸、加速方式、試轉倍速與錯誤代碼（`errorCode`）。
+   * 只放固定格式的欄位，不放錯誤訊息原文、檔名或使用者資料。
+   */
+  private describe(store: TranscodeStore | null, code?: string) {
     const m = this.model;
     const codec = m ? (/codecs="([^"]+)"/.exec(m.video.mime)?.[1] ?? "?") : "?";
     const entry = m?.video.entry;
@@ -159,13 +162,13 @@ export class TranscodeManager {
     const parts = [`${codec} ${from}→${d ? `${d.width}x${d.height}` : "?"}`];
     if (d) parts.push(`dec=${d.decoder ?? "?"} enc=${d.encoder ?? "?"}`);
     if (this.speed !== null) parts.push(`speed=${this.speed.toFixed(2)}x`);
-    if (message) parts.push(message);
+    if (code) parts.push(`err=${code}`);
     return parts.join(" ").slice(0, 200);
   }
 
-  private fail(reason: string, store: TranscodeStore | null, message?: string) {
+  private fail(reason: string, store: TranscodeStore | null, code?: string) {
     this.clearTrialTimer();
-    this.failure = { reason, detail: this.describe(store, message) };
+    this.failure = { reason, detail: this.describe(store, code) };
     ptLog("transcode issue", reason, this.failure.detail);
     this.source = null;
     this.store?.close();
@@ -190,7 +193,7 @@ export class TranscodeManager {
       this.fail(
         reason === "transcode-error" ? "transcode-unavailable" : reason,
         null,
-        errorText(error),
+        errorCode(error),
       );
       this.onChange?.();
       return;
@@ -261,7 +264,7 @@ export class TranscodeManager {
       },
       (error: unknown) => {
         if (token !== this.token || !this.pending) return;
-        this.fail(failureReason(error), store, errorText(error));
+        this.fail(failureReason(error), store, errorCode(error));
         done();
       },
     );

@@ -5,6 +5,8 @@
  * - 編碼：先問 `prefer-hardware`，不支援改 `prefer-software`（Windows 為 OpenH264）；
  *   硬體在途中出錯（例如 NVENC 工作階段用完）時，呼叫端改下一個候選重開。
  * - 錯誤分成解碼器、編碼器與其他，讓房主與收看端看得出是哪一種情況。
+ * - 診斷只帶固定代碼（`missing-api`、`unsupported-config`、`no-video` 或錯誤的 `name`），
+ *   不帶錯誤訊息原文：訊息可能含檔名或其他自由字串。
  */
 
 export type TranscodeFailureKind = "decoder" | "encoder" | "error";
@@ -12,9 +14,10 @@ export type TranscodeFailureKind = "decoder" | "encoder" | "error";
 export class TranscodeError extends Error {
   constructor(
     readonly kind: TranscodeFailureKind,
-    message: string,
+    /** 固定代碼（見檔頭），也當 `message`。 */
+    readonly code: string,
   ) {
-    super(message);
+    super(code);
   }
 }
 
@@ -58,13 +61,12 @@ export async function pickDecoder(
   api: Probe<VideoDecoderConfig> | undefined,
   base: VideoDecoderConfig,
 ): Promise<VideoDecoderConfig> {
-  if (!api) throw new TranscodeError("decoder", "沒有 VideoDecoder");
+  if (!api) throw new TranscodeError("decoder", "missing-api");
   const choices = await supported(api, [
     { ...base, hardwareAcceleration: "prefer-hardware" },
     { ...base, hardwareAcceleration: "no-preference" },
   ]);
-  if (!choices[0])
-    throw new TranscodeError("decoder", `解碼器不支援 ${base.codec}`);
+  if (!choices[0]) throw new TranscodeError("decoder", "unsupported-config");
   return choices[0];
 }
 
@@ -73,19 +75,20 @@ export async function pickEncoders(
   api: Probe<VideoEncoderConfig> | undefined,
   base: VideoEncoderConfig,
 ): Promise<VideoEncoderConfig[]> {
-  if (!api) throw new TranscodeError("encoder", "沒有 VideoEncoder");
+  if (!api) throw new TranscodeError("encoder", "missing-api");
   const choices = await supported(api, [
     { ...base, hardwareAcceleration: "prefer-hardware" },
     { ...base, hardwareAcceleration: "prefer-software" },
   ]);
-  if (!choices[0])
-    throw new TranscodeError(
-      "encoder",
-      `編碼器不支援 ${base.codec} ${base.width}x${base.height}`,
-    );
+  if (!choices[0]) throw new TranscodeError("encoder", "unsupported-config");
   return choices;
 }
 
-export function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+/** 診斷用的錯誤代碼：只取 `name` 這類固定識別字（例如 `NotSupportedError`），不帶訊息原文。 */
+export function errorCode(error: unknown): string {
+  if (error instanceof TranscodeError) return error.code;
+  const name = (error as { name?: unknown } | null)?.name;
+  return typeof name === "string" && /^[A-Za-z]{1,40}$/.test(name)
+    ? name
+    : "Error";
 }
