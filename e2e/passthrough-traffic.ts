@@ -11,6 +11,8 @@ declare global {
       bytes: Record<string, number>;
       tiers: Record<string, string>;
       originalAfterSwitch: number;
+      watchQuality: boolean;
+      qualityApplied: boolean;
     };
   }
 }
@@ -19,90 +21,135 @@ declare global {
 export async function trackPtTraffic(
   page: Page,
   direction: "incoming" | "outgoing" = "incoming",
+  quality?: { height?: number; fps?: number; bitrate?: number },
 ) {
-  await page.addInitScript((direction) => {
-    const traffic: Window["__ptTraffic"] = {
-      bytes: {},
-      tiers: {},
-      originalAfterSwitch: 0,
-    };
-    window.__ptTraffic = traffic;
-    const originalPeers = new Set<number>();
-    const switchedPeers = new Set<number>();
-    let peers = 0;
+  await page.addInitScript(
+    ({ direction, quality }) => {
+      const traffic: Window["__ptTraffic"] = {
+        bytes: {},
+        tiers: {},
+        originalAfterSwitch: 0,
+        watchQuality: false,
+        qualityApplied: false,
+      };
+      window.__ptTraffic = traffic;
+      if (quality) {
+        const expected = Object.entries(quality);
+        const Socket = window.WebSocket;
+        window.WebSocket = class extends Socket {
+          constructor(url: string | URL, protocols?: string | string[]) {
+            super(url, protocols);
+            // 早於應用程式註冊的 onmessage；同一事件內隨即套用新畫質。
+            this.addEventListener("message", (event: MessageEvent<unknown>) => {
+              if (
+                !traffic.watchQuality ||
+                traffic.qualityApplied ||
+                typeof event.data !== "string"
+              )
+                return;
+              const message = JSON.parse(event.data) as {
+                type: string;
+                room?: { quality?: Record<string, number | string> };
+              };
+              if (
+                message.type === "room:updated" &&
+                expected.every(
+                  ([key, value]) => message.room?.quality?.[key] === value,
+                )
+              )
+                traffic.qualityApplied = true;
+            });
+          }
+        };
+      }
+      let peers = 0;
 
-    const record = (peer: number, label: string, data: unknown) => {
-      if (label === "pt-ctl" && typeof data === "string") {
-        let m: { type?: string; config?: number; tier?: string };
-        try {
-          m = JSON.parse(data) as typeof m;
-        } catch {
+      const record = (peer: number, label: string, data: unknown) => {
+        if (label === "pt-ctl" && typeof data === "string") {
+          let m: { type?: string; config?: number; tier?: string };
+          try {
+            m = JSON.parse(data) as typeof m;
+          } catch {
+            return;
+          }
+          if (!m) return;
+          if (m.type !== "config" || typeof m.config !== "number") return;
+          // 第三層通知可能沿用原片 config。保留該 config 原本的資料層級。
+          if (m.tier === "passthrough" || m.tier === "transcode")
+            traffic.tiers[`${peer}:${m.config}`] = m.tier;
           return;
         }
-        if (!m) return;
-        if (m.type !== "config" || typeof m.config !== "number") return;
-        if (m.tier === "passthrough") originalPeers.add(peer);
-        else if (originalPeers.has(peer)) switchedPeers.add(peer);
-        // 第三層通知可能沿用原片 config。保留該 config 原本的資料層級。
-        if (m.tier === "passthrough" || m.tier === "transcode")
-          traffic.tiers[`${peer}:${m.config}`] = m.tier;
-        return;
-      }
-      if (label !== "pt-data") return;
-      const add = (header: DataView, size: number) => {
-        const config = header.byteLength >= 8 ? header.getUint32(4) : -1;
-        const key = `${peer}:${config}`;
-        traffic.bytes[key] = (traffic.bytes[key] ?? 0) + size;
-        if (switchedPeers.has(peer) && traffic.tiers[key] === "passthrough")
-          traffic.originalAfterSwitch += size;
+        if (label !== "pt-data") return;
+        const add = (header: DataView, size: number) => {
+          const config = header.byteLength >= 8 ? header.getUint32(4) : -1;
+          const key = `${peer}:${config}`;
+          traffic.bytes[key] = (traffic.bytes[key] ?? 0) + size;
+          if (traffic.qualityApplied && traffic.tiers[key] === "passthrough")
+            traffic.originalAfterSwitch += size;
+        };
+        if (ArrayBuffer.isView(data))
+          add(
+            new DataView(data.buffer, data.byteOffset, data.byteLength),
+            data.byteLength,
+          );
+        else if (data instanceof ArrayBuffer)
+          add(new DataView(data), data.byteLength);
+        else if (data instanceof Blob)
+          void data
+            .slice(0, 20)
+            .arrayBuffer()
+            .then((h) => add(new DataView(h), data.size));
       };
-      if (ArrayBuffer.isView(data))
-        add(
-          new DataView(data.buffer, data.byteOffset, data.byteLength),
-          data.byteLength,
-        );
-      else if (data instanceof ArrayBuffer)
-        add(new DataView(data), data.byteLength);
-      else if (data instanceof Blob)
-        void data
-          .slice(0, 20)
-          .arrayBuffer()
-          .then((h) => add(new DataView(h), data.size));
-    };
 
-    const Native = window.RTCPeerConnection;
-    window.RTCPeerConnection = class extends Native {
-      private readonly peer = ++peers;
+      const Native = window.RTCPeerConnection;
+      window.RTCPeerConnection = class extends Native {
+        private readonly peer = ++peers;
 
-      constructor(config?: RTCConfiguration) {
-        super(config);
-        if (direction === "incoming")
-          this.addEventListener("datachannel", ({ channel }) => {
-            channel.addEventListener(
-              "message",
-              (event: MessageEvent<unknown>) =>
-                record(this.peer, channel.label, event.data),
-            );
-          });
-      }
-
-      override createDataChannel(label: string, options?: RTCDataChannelInit) {
-        const channel = super.createDataChannel(label, options);
-        if (direction === "outgoing") {
-          const send = channel.send.bind(channel) as (data: unknown) => void;
-          channel.send = (data: unknown) => {
-            send(data);
-            record(this.peer, label, data);
-          };
+        constructor(config?: RTCConfiguration) {
+          super(config);
+          if (direction === "incoming")
+            this.addEventListener("datachannel", ({ channel }) => {
+              channel.addEventListener(
+                "message",
+                (event: MessageEvent<unknown>) =>
+                  record(this.peer, channel.label, event.data),
+              );
+            });
         }
-        return channel;
-      }
-    };
-  }, direction);
+
+        override createDataChannel(
+          label: string,
+          options?: RTCDataChannelInit,
+        ) {
+          const channel = super.createDataChannel(label, options);
+          if (direction === "outgoing") {
+            const send = channel.send.bind(channel) as (data: unknown) => void;
+            channel.send = (data: unknown) => {
+              send(data);
+              record(this.peer, label, data);
+            };
+          }
+          return channel;
+        }
+      };
+    },
+    { direction, quality },
+  );
 }
 
-export function originalBytesSentAfterSwitch(host: Page) {
-  return host.evaluate(() => window.__ptTraffic.originalAfterSwitch);
+export async function armQualityTraffic(host: Page) {
+  await host.evaluate(() => {
+    window.__ptTraffic.watchQuality = true;
+  });
+}
+
+export async function expectNoOriginalAfterQuality(host: Page) {
+  expect(
+    await host.evaluate(() => ({
+      applied: window.__ptTraffic.qualityApplied,
+      originalBytes: window.__ptTraffic.originalAfterSwitch,
+    })),
+  ).toEqual({ applied: true, originalBytes: 0 });
 }
 
 /** 收看端到目前為止各層收到的 `pt-data` 位元組（`unknown` = 對不到 config 的資料）。 */

@@ -1,9 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
+import { decodeFrame, PieceAssembler } from "../protocol/frame";
 import type { HostMessage } from "../protocol/messages";
 import { TranscodeError } from "../transcode/codec-setup";
 import type { TranscodeStore } from "../transcode/transcode-store";
 import { PassthroughHost } from "./engine";
-import { fixture, harness, hello } from "./peer-session.fixtures";
+import { fixture, harness, hello, source } from "./peer-session.fixtures";
 
 // BUG-012（使用者決定 2026-12-02，passthrough.md §8，取代 BUG-005 的「改送原片」）：
 // 房間畫質低於片源時絕不送原片；第二層不能用就第三層，原因碼分得出是哪一種情況。
@@ -166,6 +167,35 @@ describe("BUG-012：房間畫質低於片源時絕不送原片", () => {
     }
   });
 
+  it("直播中只把位元率降約 5% 也會切到第二層", async () => {
+    const host = new PassthroughHost(undefined, () => fakeStore({}).store);
+    const file = "hevc-aac.mkv";
+    try {
+      host.setUploadBps(1000e6);
+      host.setRoomTarget(ORIGINAL);
+      await host.setFile(fixture(file));
+      const { h, config } = await joinViewer(host);
+      expect(config.tier).toBe("passthrough");
+      h.send({ type: "ready", config: config.config, epoch: 1 });
+      await waitFor(h.received, "position");
+      const from = h.received.length;
+      const { bitrate } = await source(file);
+      host.setRoomTarget({
+        ...ORIGINAL,
+        sourceBitrate: false,
+        maxBitrate: Math.floor(bitrate * 0.95),
+      });
+      const next = await answerUntilConfig(h, from);
+      expect(next).toMatchObject({ tier: "live", reason: "transcode-pending" });
+      expect(
+        await answerUntilConfig(h, h.received.indexOf(next) + 1),
+      ).toMatchObject({ tier: "transcode" });
+      expect(probedOriginal(h.received, from)).toBe(false);
+    } finally {
+      host.destroy();
+    }
+  });
+
   it("建不出轉碼器（例如沒有 VideoEncoder）時顯示可分辨的原因", async () => {
     const host = new PassthroughHost(undefined, () => {
       throw new TranscodeError("encoder", "missing-api");
@@ -266,14 +296,39 @@ describe("BUG-012：房間畫質低於片源時絕不送原片", () => {
       host.setUploadBps(1000e6);
       host.setRoomTarget(ORIGINAL);
       await host.setFile(fixture("hevc-aac.mkv"));
-      const { h, config } = await joinViewer(host);
+      const h = harness();
+      host.hook.onPeerLink(h.link);
+      h.send({ ...hello, chunk: 128 });
+      const config = await answerUntilConfig(h);
       const openData = vi.spyOn(h.link, "openData");
       expect(config).toMatchObject({ tier: "passthrough" });
       h.send({ type: "ready", config: config.config, epoch: 1 });
       await waitFor(h.received, "position");
       const originalData = openData.mock.results[0]!.value;
       const from = h.received.length;
-      host.setRoomTarget(BELOW);
+      const data =
+        originalData as import("../../transport/common/data-channel-fake").FakeRtcDataChannel;
+      const peer = data.peer!;
+      const record = peer.onmessage!;
+      const original = new PieceAssembler(128, () => ({
+        status: "active",
+        pieceSize: config.video!.init.size,
+      }));
+      peer.onmessage = (event) => {
+        record(event);
+        host.setRoomTarget(BELOW);
+      };
+      h.send({
+        type: "req",
+        reqId: 1,
+        config: config.config,
+        epoch: 1,
+        index: null,
+        track: 0,
+        pieces: [0, 1],
+      });
+      await vi.waitFor(() => expect(h.data).toHaveLength(1));
+      expect(original.push(h.data[0]!)).toMatchObject({ type: "partial" });
       await waitFor(h.received, "config", from, (m) => m.tier === "live");
       expect(originalData.readyState).toBe("closed");
       release();
@@ -281,6 +336,26 @@ describe("BUG-012：房間畫質低於片源時絕不送原片", () => {
       expect(next).toMatchObject({ tier: "transcode" });
       h.send({ type: "ready", config: next.config, epoch: 1 });
       await waitFor(h.received, "position", from);
+      h.send({
+        type: "req",
+        reqId: 2,
+        config: next.config,
+        epoch: 1,
+        index: null,
+        track: 0,
+        pieces: [0, 1],
+      });
+      await vi.waitFor(() => expect(h.data).toHaveLength(2));
+      const frame = decodeFrame(h.data[1]!);
+      expect(frame).toMatchObject({
+        ok: true,
+        header: { config: next.config, offset: 0 },
+      });
+      const transcoded = new PieceAssembler(128, () => ({
+        status: "active",
+        pieceSize: next.video!.init.size,
+      }));
+      expect(transcoded.push(h.data[1]!)).toMatchObject({ type: "piece" });
       expect(openData).toHaveBeenCalledTimes(2);
       expect(probedOriginal(h.received, from)).toBe(false);
     } finally {

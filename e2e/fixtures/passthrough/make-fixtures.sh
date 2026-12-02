@@ -87,3 +87,9 @@ $FF -f lavfi -i 'color=c=0x244060:size=1920x1080:rate=60:duration=36' $(tone 36)
   -vf 'drawbox=x=200:y=200:w=360:h=160:color=white:t=fill' -pix_fmt yuv420p \
   -c:v libx264 -preset veryfast -threads 4 -g 120 -keyint_min 120 -sc_threshold 0 -bf 0 -crf 32 \
   -c:a aac -b:a 48k -movflags +faststart h264-1080p60-36s-aac.mp4
+
+# BUG-012：MKV 的毫秒 PTS 搭配奈秒 DefaultDuration，用於嚴格幀率比較。
+for fps_fixture in '60p1:601/10' '23p976:24000/1001' '60:60'; do
+  $FF -f lavfi -i "color=size=160x90:rate=${fps_fixture#*:}:duration=3" \
+    -c:v libx264 -pix_fmt yuv420p -bf 0 -g 48 -sc_threshold 0 "h264-fps-${fps_fixture%:*}.mkv"
+done

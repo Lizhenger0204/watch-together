@@ -126,12 +126,12 @@ export function harness(
   };
 }
 
-export const hello: ViewerMessage = {
+export const hello = {
   type: "hello",
   version: 1,
   chunk: 65536,
   caps: { mse: "mse", h264: true, platform: "test" },
-};
+} satisfies ViewerMessage;
 // crypto.subtle 與 Blob 讀取走真的事件迴圈：讓 setImmediate 跑幾輪再推進假計時器。
 export const flush = async () => {
   for (let i = 0; i < 20; i++) {

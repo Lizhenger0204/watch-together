@@ -52,6 +52,8 @@ export interface MkvTrackScan {
   headerPrefix: Uint8Array | null;
   /** DefaultDuration（tick）；無則 null。 */
   defaultDuration: number | null;
+  defaultDurationNs: number | null;
+  timestampScaleNs: number;
 }
 
 export type MkvScanResult =
@@ -204,6 +206,8 @@ function finalizeTrack(
     samples,
     headerPrefix: meta.headerPrefix,
     defaultDuration,
+    defaultDurationNs: meta.defaultDurationNs,
+    timestampScaleNs: timestampScale,
   };
 }
 

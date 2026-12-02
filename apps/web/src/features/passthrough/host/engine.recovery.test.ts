@@ -273,7 +273,7 @@ describe("PassthroughHost live recovery on host config changes", () => {
       } as unknown as Blob;
       await host.setFile(brokenBlob);
       expect(host.getView().analyzing).toBe(false);
-      expect(host.getView().sourceIssue).toContain("disk-read-failed");
+      expect(host.getView().sourceIssue).toBe("demux");
 
       const h = harness("direct");
       host.hook.onPeerLink(h.link);

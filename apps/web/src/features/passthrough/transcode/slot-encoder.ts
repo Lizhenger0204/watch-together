@@ -9,11 +9,13 @@
  * 解碼器只能從入口開始：要的時段不是「下一個」時就從它所在或之前的入口重新開始，前面的輸出丟掉。
  */
 import type { SourceModel } from "../host/source-model";
+import { ptLog } from "../protocol/debug";
+import { frameBudgets } from "./frame-budget";
 import { SegFlag } from "../segment/segtable";
 import {
   accelName,
   errorCode,
-  pickDecoder,
+  pickDecoders,
   pickEncoders,
   TranscodeError,
 } from "./codec-setup";
@@ -84,11 +86,13 @@ function sameBytes(a: Uint8Array, b: Uint8Array) {
   return a.length === b.length && a.every((v, i) => v === b[i]);
 }
 
-class EncoderClosedError extends Error {
+export class EncoderClosedError extends Error {
   constructor() {
-    super("轉碼器已關閉");
+    super("transcode-closed");
   }
 }
+
+const DECODE_TIMEOUT_MS = 2000;
 
 export function outputSize(
   sourceWidth: number,
@@ -112,10 +116,11 @@ export class SlotEncoder {
   private decoded: VideoFrame[] = [];
   private encoded: EncodedSlot["frames"] = [];
   private failure: Error | null = null;
-  private pendingKey = false;
+  private closed = false;
+  private readonly budgets: number[] | null;
   /** 輸出的 `decoderConfig` 與之前的不同（例如重開編碼器後 SPS／PPS 變了）。 */
   private configChanged = false;
-  private decoderConfig: VideoDecoderConfig | null = null;
+  private decoderConfigs: VideoDecoderConfig[] = [];
   /** 支援的編碼設定（硬體在前）；用第一個，途中出錯就丟掉換下一個。 */
   private encoderConfigs: VideoEncoderConfig[] = [];
   private prepared: Promise<void> | null = null;
@@ -128,6 +133,9 @@ export class SlotEncoder {
     private readonly target: TranscodeTarget,
     private readonly codecs: Codecs = browserCodecs(),
   ) {
+    this.budgets = target.maxFramerate
+      ? frameBudgets(model.plan.rows, target.maxFramerate)
+      : null;
     const entry = model.video.entry;
     if (entry.kind !== "video") throw new Error("沒有影像");
     const size = outputSize(entry.width, entry.height, target.height);
@@ -153,7 +161,7 @@ export class SlotEncoder {
   }
 
   private open() {
-    this.close();
+    this.resetCodecs();
     this.failure = null;
     this.encoded = [];
     const entry = this.model.video.entry;
@@ -164,7 +172,7 @@ export class SlotEncoder {
         (this.failure = new TranscodeError("decoder", errorCode(e))),
     });
     try {
-      this.decoder.configure(this.decoderConfig!);
+      this.decoder.configure(this.decoderConfigs[0]!);
     } catch (e) {
       throw new TranscodeError("decoder", errorCode(e));
     }
@@ -211,11 +219,12 @@ export class SlotEncoder {
     this.prepared ??= (async () => {
       const entry = this.model.video.entry;
       if (entry.kind !== "video") throw new TranscodeError("error", "no-video");
-      this.decoderConfig = await pickDecoder(this.codecs.VideoDecoder, {
+      const decoderConfigs = await pickDecoders(this.codecs.VideoDecoder, {
         codec: this.sourceCodec(),
         description: entry.config,
       });
-      this.encoderConfigs = await pickEncoders(this.codecs.VideoEncoder, {
+      this.ensureOpen();
+      const encoderConfigs = await pickEncoders(this.codecs.VideoEncoder, {
         codec: encoderCodec(this.width, this.height),
         width: this.width,
         height: this.height,
@@ -227,6 +236,9 @@ export class SlotEncoder {
         latencyMode: "quality",
         avc: { format: "avc" },
       });
+      this.ensureOpen();
+      this.decoderConfigs = decoderConfigs;
+      this.encoderConfigs = encoderConfigs;
     })();
     return this.prepared;
   }
@@ -234,7 +246,7 @@ export class SlotEncoder {
   /** 實際使用的加速方式（`hardware`／`software`／`any`；還沒挑時 null），診斷用。 */
   get acceleration() {
     return {
-      decoder: accelName(this.decoderConfig?.hardwareAcceleration),
+      decoder: accelName(this.decoderConfigs[0]?.hardwareAcceleration),
       encoder: accelName(this.encoderConfigs[0]?.hardwareAcceleration),
     };
   }
@@ -258,6 +270,7 @@ export class SlotEncoder {
     const end = Math.min(sampleEnd, video.samples.length);
     if (this.fed >= end) return;
     const data = await video.readSlice(this.fed, end - this.fed);
+    this.ensureOpen();
     for (let i = this.fed; i < end; i++) {
       const s = video.samples[i]!;
       const chunk = new EncodedVideoChunk({
@@ -273,22 +286,32 @@ export class SlotEncoder {
 
   /** 轉碼第 `index` 個時段；回傳這段的輸出。 */
   async encode(index: number): Promise<EncodedSlot> {
+    this.ensureOpen();
     await this.prepare();
-    try {
-      return await this.encodeSlot(index);
-    } catch (error) {
-      const cause = this.failure ?? error;
-      if (error instanceof EncoderClosedError) throw error;
-      if (cause instanceof TranscodeError && cause.kind === "encoder") {
-        // 硬體編碼器途中出錯（例如 NVENC 工作階段用完）：改下一個候選，從入口重開一次。
-        if (this.encoderConfigs.length < 2) throw cause;
-        this.encoderConfigs.shift();
-        this.nextSlot = -1;
-        return this.encodeSlot(index);
+    this.ensureOpen();
+    let retriedDecoder = false;
+    for (;;) {
+      try {
+        return await this.encodeSlot(index);
+      } catch (error) {
+        this.ensureOpen();
+        const cause = this.failure ?? error;
+        if (cause instanceof TranscodeError) {
+          if (cause.kind === "decoder-no-output" && !retriedDecoder) {
+            retriedDecoder = true;
+            if (this.decoderConfigs.length > 1) this.decoderConfigs.shift();
+            this.nextSlot = -1;
+            continue;
+          }
+          if (cause.kind === "encoder" && this.encoderConfigs.length > 1) {
+            this.encoderConfigs.shift();
+            this.nextSlot = -1;
+            continue;
+          }
+          throw cause;
+        }
+        throw new TranscodeError("error", errorCode(cause));
       }
-      throw cause instanceof TranscodeError
-        ? cause
-        : new TranscodeError("error", errorCode(cause));
     }
   }
 
@@ -306,45 +329,17 @@ export class SlotEncoder {
       const alreadyFlushed = this.fed === sampleCount;
       await this.feedUntil(next ? next.first + next.count : sampleCount);
       if (this.fed < sampleCount) await this.waitDecodedPast(to);
-      else if (!alreadyFlushed) await this.live().decoder.flush();
+      else if (!alreadyFlushed) await this.flushDecoder(slot);
       const { encoder } = this.live();
-      this.pendingKey = true;
-      const fps = this.target.maxFramerate;
-      let firstTimestamp: number | undefined;
-      let lastBucket = -1;
-      for (;;) {
-        const frame = this.decoded[0];
-        if (!frame || frame.timestamp >= to) break;
-        this.decoded.shift();
-        if (frame.timestamp < from) {
-          frame.close();
-          continue;
-        }
-        if (fps) {
-          firstTimestamp ??= frame.timestamp;
-          const bucket = Math.floor(
-            ((frame.timestamp - firstTimestamp) * fps) / 1e6,
-          );
-          if (bucket === lastBucket) {
-            frame.close();
-            continue;
-          }
-          lastBucket = bucket;
-        }
-        let scaled: VideoFrame | null = null;
-        try {
-          this.ctx.drawImage(frame, 0, 0, this.width, this.height);
-          scaled = new VideoFrame(this.canvas, {
-            timestamp: frame.timestamp,
-            duration: frame.duration ?? undefined,
-          });
-          encoder.encode(scaled, { keyFrame: this.pendingKey });
-          this.pendingKey = false;
-        } finally {
-          frame.close();
-          scaled?.close();
-        }
+      if (this.failure) throw this.failure;
+      const framesInSlot: VideoFrame[] = [];
+      while (this.decoded[0] && this.decoded[0].timestamp < to) {
+        const frame = this.decoded.shift()!;
+        if (frame.timestamp < from) frame.close();
+        else framesInSlot.push(frame);
       }
+      if (framesInSlot.length === 0) throw this.noDecoderOutput(slot);
+      this.encodeFrames(encoder, framesInSlot, this.budgets?.[slot]);
       await encoder.flush();
       this.live();
       if (this.failure) throw this.failure;
@@ -359,22 +354,73 @@ export class SlotEncoder {
     throw new Error("轉碼時段超出範圍");
   }
 
-  /** 等解碼器吐出時間戳 ≥ `to` 的畫面（或已經吐出），最多等 2 秒。 */
+  private encodeFrames(
+    encoder: VideoEncoder,
+    frames: VideoFrame[],
+    budget = frames.length,
+  ) {
+    const count = Math.min(budget, frames.length);
+    try {
+      for (let i = 0; i < count; i++) {
+        const frame = frames[Math.floor((i * frames.length) / count)]!;
+        this.ctx.drawImage(frame, 0, 0, this.width, this.height);
+        const scaled = new VideoFrame(this.canvas, {
+          timestamp: frame.timestamp,
+          duration: frame.duration ?? undefined,
+        });
+        try {
+          encoder.encode(scaled, { keyFrame: i === 0 });
+        } finally {
+          scaled.close();
+        }
+      }
+    } finally {
+      for (const frame of frames) frame.close();
+    }
+  }
+
+  private noDecoderOutput(slot: number) {
+    ptLog(
+      "decoder-no-output",
+      slot,
+      this.decoder?.decodeQueueSize ?? 0,
+      this.decoded.length,
+    );
+    return new TranscodeError("decoder-no-output", "decoder-no-output");
+  }
+
+  private async flushDecoder(slot: number) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        this.live().decoder.flush(),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () => reject(this.noDecoderOutput(slot)),
+            DECODE_TIMEOUT_MS,
+          );
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** 等解碼器吐出下一段的首格，避免把上一段的尾端 B 幀漏掉。 */
   private async waitDecodedPast(to: number) {
-    const deadline = this.codecs.now() + 2000;
+    const deadline = this.codecs.now() + DECODE_TIMEOUT_MS;
     while (
       !this.decoded.some((f) => f.timestamp >= to) &&
       this.codecs.now() < deadline
     ) {
       if (this.failure) throw this.failure;
-      if (
-        this.live().decoder.decodeQueueSize === 0 &&
-        this.decoded.length > 0 &&
-        this.decoded.at(-1)!.timestamp >= to
-      )
-        break;
+      this.ensureOpen();
       await new Promise((r) => setTimeout(r, 5));
     }
+  }
+
+  private ensureOpen() {
+    if (this.closed) throw new EncoderClosedError();
   }
 
   /** `await` 之後確認沒有被 `close()`。 */
@@ -384,6 +430,11 @@ export class SlotEncoder {
   }
 
   close() {
+    this.closed = true;
+    this.resetCodecs();
+  }
+
+  private resetCodecs() {
     for (const f of this.decoded) f.close();
     this.decoded = [];
     if (this.decoder && this.decoder.state !== "closed") this.decoder.close();

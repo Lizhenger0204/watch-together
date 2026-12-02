@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { deferred } from "../../transport/p2p/test-fixtures";
 import { SegmentStore } from "../host/segment-store";
 import { openSource } from "../host/source-model";
 import type { EncodedSlot, SlotEncoder } from "./slot-encoder";
@@ -80,6 +81,20 @@ async function store(
 }
 
 describe("TranscodeStore", () => {
+  it("取消試轉後，遲到的影格不會寫回快取或再開始下一段", async () => {
+    const gate = deferred<void>();
+    const { s, encoded } = await store([500], { gate: () => gate.promise });
+    const trial = s.trial();
+    const rejected = expect(trial).rejects.toThrow("transcode-closed");
+    expect(encoded).toEqual([0]);
+    s.close();
+    await rejected;
+    gate.resolve();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(s.size(0, 0)).toBe(0);
+    expect(encoded).toEqual([0]);
+  });
+
   it("reports trial speed over at least 3 s of media and packages deterministic segments with announced sizes", async () => {
     const { s } = await store([500]); // 每段 2 s 媒體、0.5 s 轉碼 ⇒ 4 倍速
     expect(await s.trial()).toBeCloseTo(4, 5);

@@ -2,19 +2,22 @@ import { expect, type Page } from "@playwright/test";
 import { expectPlaying, observePeers } from "./p2p-media";
 import { hostRoom, joinAndWatch } from "./passthrough-room";
 import {
+  armQualityTraffic,
+  expectNoOriginalAfterQuality,
   hostVideoParameters,
-  originalBytesSentAfterSwitch,
   ptTraffic,
   setRoomQuality,
   trackPtTraffic,
 } from "./passthrough-traffic";
+import { observeVideoSegments, videoSegments } from "./passthrough-fps";
 import { test } from "./room-pages";
 
-const ORIGINAL = { height: "原片", bitrate: "原片", fps: "原片" };
+const ORIGINAL = { height: "原片", bitrate: "8 Mbps", fps: "原片" };
 const TRANSCODE_REASONS = new Set([
   "transcode-pending",
   "transcode-encoder",
   "transcode-decoder",
+  "transcode-decoder-no-output",
   "transcode-error",
   "transcode-timeout",
   "transcode-trial-slow",
@@ -26,14 +29,20 @@ function videoSample(viewer: Page) {
   return viewer.locator("video").evaluate((v: HTMLVideoElement) => ({
     height: v.videoHeight,
     time: v.currentTime,
-    frames: v.getVideoPlaybackQuality().totalVideoFrames,
+    frames:
+      v.getVideoPlaybackQuality().totalVideoFrames -
+      v.getVideoPlaybackQuality().droppedVideoFrames,
     live: v.srcObject instanceof MediaStream,
   }));
 }
 
 // 4K 降解析度同時驗成功切層與強制保底，FPS 案例只動一條滑桿。
 for (const scenario of [
-  { name: "4K 降到 1080P／8 Mbps", fpsOnly: false, disableEncoder: false },
+  {
+    name: "4K 降到 1080P／8 Mbps 後成功切到第二層",
+    fpsOnly: false,
+    disableEncoder: false,
+  },
   {
     name: "4K 降到 1080P／8 Mbps、編碼器不可用",
     fpsOnly: false,
@@ -57,13 +66,23 @@ for (const scenario of [
           message.text(),
         )?.[1];
         if (reason) reasons.push(reason);
+        const hostEvent =
+          /^\[pt\] (decoder-no-output \d+ \d+ \d+|transcode issue [\w-]+)(?: |$)/.exec(
+            message.text(),
+          )?.[1];
+        if (hostEvent) console.log(hostEvent);
       });
     }
     await observePeers(host);
     await Promise.all([
       trackPtTraffic(viewer),
-      trackPtTraffic(host, "outgoing"),
+      trackPtTraffic(
+        host,
+        "outgoing",
+        scenario.fpsOnly ? { fps: 24 } : { height: 1080, bitrate: 8_000_000 },
+      ),
     ]);
+    if (scenario.fpsOnly) await observeVideoSegments(viewer);
     if (scenario.disableEncoder) {
       await host.addInitScript(() => {
         delete (globalThis as { VideoEncoder?: unknown }).VideoEncoder;
@@ -85,22 +104,21 @@ for (const scenario of [
     await expectPlaying(viewer);
     await tier.screenshot({ path: info.outputPath("1-original.png") });
 
+    await armQualityTraffic(host);
     await setRoomQuality(
       host,
-      scenario.fpsOnly
-        ? { fps: "24 FPS" }
-        : { height: "1080P", bitrate: "8 Mbps" },
+      scenario.fpsOnly ? { fps: "24 FPS" } : { height: "1080P" },
       async (panel) => {
         await panel.screenshot({ path: info.outputPath("2-room-quality.png") });
       },
     );
     const finalTier = scenario.disableEncoder
       ? "即時轉播（房主電腦的 H.264 編碼器無法使用）"
-      : /^(轉碼|即時轉播（(?!轉碼準備中).+）)$/;
+      : "轉碼";
     await expect(tier).toHaveText(finalTier, { timeout: 30_000 });
     await expect
       .poll(() => videoSample(viewer))
-      .toMatchObject({ height: 1080 });
+      .toMatchObject({ height: 1080, live: scenario.disableEncoder });
     const before = await ptTraffic(viewer);
     expect(before.passthrough).toBeGreaterThan(0);
     expect((await ptTraffic(host)).passthrough).toBeGreaterThan(0);
@@ -109,7 +127,7 @@ for (const scenario of [
 
     const selectedTier = await tier.innerText();
     const sample = await videoSample(viewer);
-    if (sample.live) {
+    if (scenario.disableEncoder) {
       await expect(
         host.getByTestId("passthrough-fallback-notice"),
       ).toContainText(selectedTier.match(/（(.+)）/)?.[1] ?? selectedTier);
@@ -117,9 +135,9 @@ for (const scenario of [
         .poll(() => hostVideoParameters(host))
         .toEqual([
           {
-            maxBitrate: scenario.fpsOnly ? expect.any(Number) : 8_000_000,
-            scaleResolutionDownBy: scenario.fpsOnly ? 1 : 2,
-            maxFramerate: scenario.fpsOnly ? 24 : null,
+            maxBitrate: 8_000_000,
+            scaleResolutionDownBy: 2,
+            maxFramerate: null,
           },
         ]);
     } else {
@@ -128,15 +146,19 @@ for (const scenario of [
     }
 
     let after = sample;
-    while (after.time < sample.time + 2) {
+    while (after.time < sample.time + 3) {
       await expectPlaying(viewer);
       after = await videoSample(viewer);
       expect(after.height).toBe(1080);
     }
     const fps = (after.frames - sample.frames) / (after.time - sample.time);
     if (scenario.fpsOnly) {
-      expect(fps).toBeGreaterThan(0);
-      expect(fps).toBeLessThanOrEqual(26);
+      expect(fps).toBeGreaterThanOrEqual(22);
+      const segments = await videoSegments(viewer);
+      expect(segments.length).toBeGreaterThanOrEqual(2);
+      for (const { frames, ticks } of segments) {
+        expect(frames * 90_000).toBeLessThanOrEqual(ticks * 24);
+      }
     }
     expect(await ptTraffic(viewer)).toMatchObject({
       passthrough: before.passthrough,
@@ -145,7 +167,7 @@ for (const scenario of [
     expect(reasons.filter((reason) => !TRANSCODE_REASONS.has(reason))).toEqual(
       [],
     );
-    expect(await originalBytesSentAfterSwitch(host)).toBe(0);
+    await expectNoOriginalAfterQuality(host);
     expect(errors).toBe(0);
     await expect(tier).toHaveText(selectedTier);
     await tier.screenshot({ path: info.outputPath("3-downgraded.png") });
