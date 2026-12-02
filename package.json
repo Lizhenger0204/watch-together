@@ -9,6 +9,7 @@
   "scripts": {
     "prepare": "git config core.hooksPath .githooks || true",
     "dev": "node --env-file-if-exists=apps/web/.env scripts/dev.mjs",
+    "dev:preview": "node --env-file-if-exists=apps/web/.env scripts/dev.mjs --preview",
     "build": "pnpm -r build",
     "deploy": "pnpm --filter @project/web build && pnpm --filter @project/signal exec wrangler deploy --env production",
     "typecheck": "pnpm -r typecheck",

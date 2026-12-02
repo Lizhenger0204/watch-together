@@ -19,5 +19,9 @@ export default defineConfig(({ mode }) => {
         "/api": { target: `http://127.0.0.1:${signalPort}`, ws: true },
       },
     },
+    preview: {
+      port: webPort,
+      strictPort: true,
+    },
   };
 });
