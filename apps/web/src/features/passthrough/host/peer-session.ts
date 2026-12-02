@@ -26,30 +26,13 @@ import { HostControlChannel } from "./peer-control";
 import { buildSendRequest, planPosition } from "./peer-request";
 import type { PeerEnv, PeerSource } from "./peer-session-types";
 export type { PeerEnv, PeerSource } from "./peer-session-types";
-
-export const HOST_TIMEOUTS = {
-  hello: 5_000,
-  probe: 3_000,
-  path: 5_000,
-  ready: 5_000,
-  silence: 5_000,
-  position: 10_000,
-  /** 等第二層試轉（引擎稍後 setSource 或 fallback）。 */
-  transcode: 15_000,
-} as const;
-
-/** 收看端 `fail` 裡可以先降到第二層的原因（附錄 B §4 第 6 步）。 */
-const DEMOTABLE = new Set(["mse", "append", "quota"]);
-/** 同一條連線上不可恢復的降層原因（附錄 B §7：協定錯誤、頻道關閉、裝置無 MSE、hello 未通）。 */
-const PERMANENT_LIVE = new Set([
-  "ctl-closed",
-  "caps",
-  "chunk",
-  "timeout-hello",
-]);
-
-type Phase =
-  "hello" | "probe" | "path" | "ready" | "serving" | "live" | "closed";
+import {
+  DEMOTABLE,
+  HOST_TIMEOUTS,
+  PERMANENT_LIVE,
+  type Phase,
+} from "./peer-session-rules";
+export { HOST_TIMEOUTS } from "./peer-session-rules";
 
 export class HostPeerSession {
   private phase: Phase = "hello";
@@ -465,6 +448,7 @@ export class HostPeerSession {
       hostClock: this.env.hostClock(),
       memberId: this.link.memberId,
       rateBps: r,
+      hostRate: this.env.hostRate?.(),
     });
     if (!planned) return this.demote("entry");
     const { entry, until, waitMs } = planned;
@@ -498,6 +482,9 @@ export class HostPeerSession {
       until,
       rateHint: Math.round(r),
     };
+    // 先送選入口時的 state，收看端才知道之後的跳轉發生在定位之後（seekId，附錄 F §2）。
+    const state = this.env.state();
+    if (state) this.sendState(state);
     this.send(this.position);
     this.announceFrom(entry, until);
     this.arm(HOST_TIMEOUTS.position + waitMs, "position");

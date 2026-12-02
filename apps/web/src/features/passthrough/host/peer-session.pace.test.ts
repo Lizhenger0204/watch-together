@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ViewerMessage } from "../protocol/messages";
 import { PACE } from "../budget/pace";
-import { buildSendRequest } from "./peer-request";
+import { buildSendRequest, planPosition } from "./peer-request";
 import { flush, harness, hello, source, until } from "./peer-session.fixtures";
 import type { DataSender } from "./sender";
 
@@ -110,5 +110,36 @@ describe("HostPeerSession pacing", () => {
         ((video[i]!.bytes + (audio?.[i]?.bytes ?? 0)) * 8) / (row[1] - row[0]),
     );
     expect(Math.max(...rates) / Math.min(...rates)).toBeGreaterThan(1.05);
+  });
+
+  it("picks a future entry while the host is seeking (not paused), and Kp only when it is really paused", async () => {
+    const src = await source();
+    const rows = src.model.plan.rows;
+    const state = {
+      type: "state" as const,
+      config: 1,
+      seekId: 1,
+      playing: false,
+      ended: false,
+      mediaTime: 6.1,
+      hostClock: 0,
+      rate: 1,
+      seekTarget: 6.1,
+      waitId: null,
+      waitingFor: [],
+    };
+    const plan = (hostRate: number) =>
+      planPosition({
+        source: src,
+        state,
+        hostClock: 0,
+        memberId: "viewer",
+        rateBps: PACE.catchup * src.bitrate,
+        hostRate,
+      })!;
+    // 跳轉中（沒按暫停）：從 Kp 以 1.05 倍追不上，改挑未來入口。
+    expect(rows[plan(1).entry]![0]).toBeGreaterThan(6.1);
+    // 真的暫停：只看 Kp。
+    expect(rows[plan(0).entry]![0]).toBeLessThanOrEqual(6.1);
   });
 });

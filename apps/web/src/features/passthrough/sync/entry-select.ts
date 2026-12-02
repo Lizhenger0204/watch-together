@@ -39,7 +39,10 @@ export interface EntryEstimate {
   seconds: number;
 }
 
-/** 嚴格 ≤ 1.0× 配速時，入口段下載＋附加後保留的安全餘量（秒）。 */
+/**
+ * 收看端以完整片段附加：開播時超前量至少要涵蓋入口段＋這個餘量（秒）。配速最多只比片源快
+ * 1.05 倍（附錄 C §4 條件 1），開播後補不回來，所以不論 r 是否 > ρ·b 都優先這樣挑。
+ */
 const FULL_SEGMENT_MARGIN_S = 0.35;
 
 export function estimateEntry(input: EntryEstimateInput): EntryEstimate {
@@ -72,7 +75,7 @@ export function estimateEntry(input: EntryEstimateInput): EntryEstimate {
       let bestEntry: number | null = null;
       for (const c of candidates) {
         const minBuf =
-          preferFull && r <= rho * b && c.duration !== undefined
+          preferFull && c.duration !== undefined
             ? Math.min(
                 Math.max(X, c.duration + FULL_SEGMENT_MARGIN_S),
                 remaining,

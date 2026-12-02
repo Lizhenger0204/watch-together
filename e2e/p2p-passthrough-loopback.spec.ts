@@ -152,17 +152,18 @@ for (const name of [
       .toBeLessThan(0.1);
     const duration = name.includes("30s") ? 30 : 3;
     if (duration < 10) return; // 短素材只驗首播與同步
+    // 配速 ≤ 1.05 倍（BUG-006）：跳轉後要等房主走到未來入口，以附錄 C §3 的 10 秒定位期限為準。
     await page.evaluate(() => window.pt.seekHost(20));
     await expect
       .poll(() => page.evaluate(() => window.pt.drift()), {
-        timeout: 5_000,
+        timeout: 10_000,
         intervals: [250],
       })
       .toBeLessThan(0.1);
     await page.evaluate(() => window.pt.seekHost(6));
     await expect
       .poll(() => page.evaluate(() => window.pt.drift()), {
-        timeout: 5_000,
+        timeout: 10_000,
         intervals: [250],
       })
       .toBeLessThan(0.1);

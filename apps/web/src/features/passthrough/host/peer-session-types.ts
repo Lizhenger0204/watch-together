@@ -30,6 +30,8 @@ export interface PeerEnv {
   hostClock(): number;
   /** 目前的 `state`（給新 epoch 選入口與定位用）。 */
   state(): StateMessage | null;
+  /** 選入口用的房主播放速率 ρ（跳轉中、緩衝中仍算在播）；省略時用 `state.playing`。 */
+  hostRate?(): number;
   onTier(
     memberId: string,
     tier: "passthrough" | "transcode" | "live" | "pending",

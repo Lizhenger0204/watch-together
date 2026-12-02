@@ -389,6 +389,7 @@ export class PassthroughHost {
       clearTimeout: this.env.clearTimeout,
       hostClock: this.env.hostClock,
       state: () => this.state(),
+      hostRate: () => this.tracker?.intendedRate() ?? 0,
       onTier: (memberId, tier, reason) => {
         this.setTier(memberId, tier, reason);
         if (tier === "live") this.waitGlue.remove(memberId);

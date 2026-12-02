@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SegRow } from "../segment/segtable";
+import { estimateEntry } from "../sync/entry-select";
 import {
   aheadTarget,
   indexBitrate,
@@ -73,5 +74,24 @@ describe("catch-up factor f (user decision 2026-12-02)", () => {
     expect(trace).toEqual([1.05, 1.05, 1.05, 1, 1, 1.05, 1]);
     expect(PACE.catchup).toBe(1.05);
     expect(PACE.steady).toBe(1);
+  });
+});
+
+describe("entry choice with 1.05× catch-up (appendix C §3)", () => {
+  it("still prefers an entry whose lead covers a whole segment + 0.35 s when r = 1.05 b > ρ b", () => {
+    const entries = [22, 24, 26].map((time) => ({ time, duration: 2 }));
+    const e = estimateEntry({
+      t: 20,
+      rho: 1,
+      b: 40 * M,
+      r: PACE.catchup * 40 * M,
+      end: 100,
+      kp: 20,
+      kn: 22,
+      nextEntries: entries,
+    });
+    // 22：1.05 × 2 = 2.1 秒 < 2.35，要多等 (2.35 − 2) × 20 = 7 秒；24：1.05 × 4 ≥ 2.35，4 秒就開播。
+    expect(e.entry).toBe(24);
+    expect(e.seconds).toBeCloseTo(4);
   });
 });

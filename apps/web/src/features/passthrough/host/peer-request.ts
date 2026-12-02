@@ -17,6 +17,8 @@ export function planPosition(input: {
   hostClock: number;
   memberId: string;
   rateBps: number;
+  /** 房主意圖的播放速率（附錄 C §3 的 ρ）；省略時 `state.playing ? rate : 0`。 */
+  hostRate?: number;
 }): { entry: number; until: number; waitMs: number } | null {
   const { source, state, hostClock, memberId, rateBps } = input;
   const waitExempt = state?.waitingFor.includes(memberId) ?? false;
@@ -25,7 +27,7 @@ export function planPosition(input: {
     ? state.mediaTime +
       (state.playing ? ((hostClock - state.hostClock) / 1000) * state.rate : 0)
     : rows[0]![0];
-  const rho = state?.playing ? state.rate : 0;
+  const rho = state?.playing ? state.rate : (input.hostRate ?? 0);
   const kpIndex = entryAtOrBefore(rows, t) ?? 0;
   const futureIndices = entriesAfter(
     rows,
