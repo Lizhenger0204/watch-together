@@ -72,7 +72,6 @@ test("4K 片源轉成 1080P：試轉倍速、MSE 播放高度 1080、時段都�
         await append(ab, (await original.segment(1, i)).bytes);
     }
     await video.play().catch(() => {});
-    await new Promise((r) => setTimeout(r, 1500));
     return {
       speed,
       height: video.videoHeight,
@@ -81,16 +80,14 @@ test("4K 片源轉成 1080P：試轉倍速、MSE 播放高度 1080、時段都�
         vb.buffered.start(i),
         vb.buffered.end(i),
       ]),
-      currentTime: video.currentTime,
       expectedEnd: model.plan.rows[n - 1]![1],
-      frames: video.getVideoPlaybackQuality().totalVideoFrames,
       mime: store.mime,
     };
   }, bytes);
   expect(result).not.toHaveProperty("error");
   expect(result.height).toBe(1080);
   expect(result.speed).toBeGreaterThan(1.2);
-  expect(result.currentTime).toBeGreaterThan(0.5);
+  await expectPlaying(page);
   expect(result.buffered).toHaveLength(1);
   expect(result.buffered?.[0]?.[1]).toBeCloseTo(result.expectedEnd!, 2);
 });

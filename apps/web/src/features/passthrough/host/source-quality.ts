@@ -18,7 +18,7 @@ export function sameRoomTarget(a: RoomTarget, b: RoomTarget): boolean {
 
 export function frameRateLimit(model: SourceModel, target: RoomTarget) {
   const fps = target.maxFramerate;
-  return fps != null && model.video.frameSeconds < 1 / fps ? fps : null;
+  return fps != null && model.video.frameRate > fps ? fps : null;
 }
 
 export function belowSource(model: SourceModel, target: RoomTarget): boolean {
@@ -28,6 +28,6 @@ export function belowSource(model: SourceModel, target: RoomTarget): boolean {
       target.targetHeight !== null &&
       target.targetHeight < entry.height) ||
     frameRateLimit(model, target) !== null ||
-    (!target.sourceBitrate && target.maxBitrate < model.bitrate * 0.9)
+    (!target.sourceBitrate && target.maxBitrate < model.bitrate)
   );
 }

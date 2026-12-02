@@ -205,6 +205,11 @@ export class TranscodeManager {
       this.onSlow?.();
       this.onChange?.();
     };
+    store.onEncodeError = (error) => {
+      if (token !== this.token || this.store !== store || !this.source) return;
+      this.fail(failureReason(error), store, errorCode(error));
+      this.onChange?.();
+    };
     store.onRegenerate = () => {
       if (token !== this.token || !this.source) return;
       this.source = {
@@ -238,6 +243,7 @@ export class TranscodeManager {
             ...model,
             video: {
               ...model.video,
+              frameRate: encodeTarget.maxFramerate ?? model.video.frameRate,
               frameSeconds: encodeTarget.maxFramerate
                 ? 1 / encodeTarget.maxFramerate
                 : model.video.frameSeconds,

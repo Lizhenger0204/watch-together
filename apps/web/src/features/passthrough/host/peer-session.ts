@@ -73,12 +73,7 @@ export class HostPeerSession {
         else this.send(seg);
       },
       yieldTick: () => this.env.clock.sleep(0),
-      onError: (index, error) =>
-        ptLog(
-          "host packageSeg failed",
-          index,
-          error instanceof Error ? error.message : String(error),
-        ),
+      onError: (index) => ptLog("segment-package-error", index),
     });
     this.control = new HostControlChannel(link.control, {
       onOpen: () => {
@@ -386,8 +381,11 @@ export class HostPeerSession {
   private async sendConfig() {
     const source = this.source!;
     const { store } = source;
-    const init = await Promise.all(store.tracks().map((t) => store.init(t)));
+    const init = await Promise.all(
+      store.tracks().map((t) => store.init(t)),
+    ).catch(() => null);
     if (this.source !== source || this.phase !== "path") return;
+    if (!init) return this.demote("package-init");
     this.paceTracker.configure(source.config);
     for (const message of configMessages(source, this.chunk, init))
       this.send(message);

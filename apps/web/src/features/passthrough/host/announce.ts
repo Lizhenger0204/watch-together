@@ -78,7 +78,7 @@ export class AnnounceQueue {
       active(): boolean;
       deliver(seg: Seg): void;
       yieldTick(): Promise<void>;
-      onError(index: number, error: unknown): void;
+      onError(index: number): void;
     },
   ) {}
 
@@ -106,11 +106,13 @@ export class AnnounceQueue {
         const index = this.queue.shift()!;
         try {
           const seg = await packageSeg(source, index);
-          if (this.env.source() !== source || !this.env.active()) return;
-          this.env.deliver(seg);
-        } catch (error: unknown) {
-          this.env.onError(index, error);
-          if (this.env.source() === source) this.seen.delete(index);
+          if (this.env.source() === source && this.env.active())
+            this.env.deliver(seg);
+        } catch {
+          if (this.env.source() === source && this.env.active()) {
+            this.env.onError(index);
+            this.seen.delete(index);
+          }
         }
         if (this.queue.length > 0) await this.env.yieldTick();
       }

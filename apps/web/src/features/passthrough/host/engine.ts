@@ -220,12 +220,9 @@ export class PassthroughHost {
       if (this.tracker) this.tracker.config = this.config;
       this.update({ analyzing: false, audioNotice: opened.model.audioNotice });
       this.applySource();
-    } catch (error) {
+    } catch {
       if (token !== this.fileToken) return;
-      const reason =
-        error instanceof Error
-          ? `source-error: ${error.message}`.slice(0, 64)
-          : "source-error";
+      const reason = "source-error";
       ptLog("host source error", reason);
       this.source = null;
       this.transcode.setSource(null, null);
