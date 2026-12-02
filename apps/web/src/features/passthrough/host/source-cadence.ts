@@ -1,9 +1,16 @@
-import type { MkvTrackScan } from "../timeline/mkv-reader";
+import type { MkvSampleRef, MkvTrackScan } from "../timeline/mkv-reader";
 import type { TimedSample } from "../timeline/types";
+
+type MkvTiming = Pick<
+  MkvTrackScan,
+  "timestampScaleNs" | "defaultDurationNs"
+> & {
+  samples: readonly Pick<MkvSampleRef, "pts" | "timestampAnchor">[];
+};
 
 export function sourceFrameRate(
   video: { timescale: number; samples: readonly TimedSample[] },
-  mkv?: Pick<MkvTrackScan, "timestampScaleNs" | "defaultDurationNs">,
+  mkv?: MkvTiming,
 ): number {
   const { timescale, samples } = video;
   if (samples.length === 0) return 0;
@@ -11,28 +18,41 @@ export function sourceFrameRate(
     const ticks = samples.reduce((sum, sample) => sum + sample.duration, 0);
     return (samples.length * timescale) / ticks;
   }
-  let start = Infinity;
-  let end = -Infinity;
-  for (const { pts } of samples) {
-    start = Math.min(start, pts);
-    end = Math.max(end, pts);
-  }
-  const intervals = samples.length - 1;
-  const spanNs = ((end - start) * 1e9) / timescale;
-  // 容器時間戳的量化，加上轉成樣本 tick 時兩端合計最多一個 tick。
-  const precisionNs =
-    Math.max(mkv.timestampScaleNs, 1e9 / timescale) +
-    (timescale > 1000 ? 1e9 / timescale : 0);
+  // B 幀在檔案中依解碼順序排列。中間的 laced 影格只計序號，不驗證宣告值。
+  const ordered = [...mkv.samples].sort((a, b) => a.pts - b.pts);
+  const nsPerTick = 1e9 / timescale;
+  const origin = ordered[0]!.pts;
   const duration = mkv.defaultDurationNs;
+  const precisionNs =
+    Math.max(mkv.timestampScaleNs, nsPerTick) +
+    (timescale > 1000 ? nsPerTick : 0);
+  let first = -1;
+  let last = -1;
+  let anchors = 0;
+  let minError = Infinity;
+  let maxError = -Infinity;
+  for (const [index, { pts, timestampAnchor }] of ordered.entries()) {
+    if (!timestampAnchor) continue;
+    if (first < 0) first = index;
+    last = index;
+    anchors++;
+    const error = (pts - origin) * nsPerTick - index * (duration ?? 0);
+    minError = Math.min(minError, error);
+    maxError = Math.max(maxError, error);
+  }
+  const intervals = last - first;
   if (
     duration !== null &&
     duration > 0 &&
-    Math.abs(spanNs - duration * intervals) <= precisionNs + intervals
+    anchors >= 3 &&
+    maxError - minError <= precisionNs + intervals
   ) {
     const rate = 1e9 / duration;
     const integral = Math.round(rate);
     return Math.abs(1e9 / integral - duration) <= 1 ? integral : rate;
   }
-  const shortestSpanNs = spanNs - precisionNs;
+  if (intervals <= 0) return Infinity;
+  const shortestSpanNs =
+    (ordered[last]!.pts - ordered[first]!.pts) * nsPerTick - precisionNs;
   return shortestSpanNs > 0 ? (intervals * 1e9) / shortestSpanNs : Infinity;
 }

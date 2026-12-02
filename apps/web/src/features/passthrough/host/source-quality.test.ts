@@ -56,28 +56,35 @@ describe("belowSource", () => {
     },
   );
 
-  it("31 格的 60.1 FPS MKV 缺少 DefaultDuration 時，60 FPS 檔位先試轉碼", async () => {
-    const bytes = new Uint8Array(
-      await fixture("passthrough/h264-fps-60p1-short.mkv").arrayBuffer(),
-    );
-    const field = bytes.findIndex(
-      (b, i) => b === 0x23 && bytes[i + 1] === 0xe3 && bytes[i + 2] === 0x83,
-    );
-    expect(field).toBeGreaterThanOrEqual(0);
-    expect(bytes[field + 3]).toBe(0x83);
-    // 用等長的 Void 換掉 DefaultDuration，保留索引和時間戳。
-    bytes.set([0xec, 0x85, 0, 0, 0, 0, 0], field);
-    const opened = await openSource(new Blob([bytes]));
-    if (!opened.ok) throw new Error(opened.reason);
-    expect(opened.model.video.samples).toHaveLength(31);
-    expect(
-      belowSource(opened.model, {
-        targetHeight: null,
-        maxBitrate: 8_000_000,
-        maxFramerate: 60,
-      }),
-    ).toBe(true);
-  });
+  it.each(["缺少", "宣告為 60 FPS"])(
+    "31 格的 60.1 FPS MKV 的 DefaultDuration %s，60 FPS 檔位先試轉碼",
+    async (declaration) => {
+      const bytes = new Uint8Array(
+        await fixture("passthrough/h264-fps-60p1-short.mkv").arrayBuffer(),
+      );
+      const field = bytes.findIndex(
+        (b, i) => b === 0x23 && bytes[i + 1] === 0xe3 && bytes[i + 2] === 0x83,
+      );
+      expect(field).toBeGreaterThanOrEqual(0);
+      expect(bytes[field + 3]).toBe(0x83);
+      // 只換等長的欄位，保留索引、影格與時間戳。
+      if (declaration === "缺少") bytes.set([0xec, 0x85, 0, 0, 0, 0, 0], field);
+      else {
+        const period = Math.floor(1e9 / 60);
+        bytes.set([period >>> 16, period >>> 8, period], field + 4);
+      }
+      const opened = await openSource(new Blob([bytes]));
+      if (!opened.ok) throw new Error(opened.reason);
+      expect(opened.model.video.samples).toHaveLength(31);
+      expect(
+        belowSource(opened.model, {
+          targetHeight: null,
+          maxBitrate: 8_000_000,
+          maxFramerate: 60,
+        }),
+      ).toBe(true);
+    },
+  );
 
   it("MKV 沒有 DefaultDuration 時，整段毫秒時間戳仍辨識出 60.1 FPS", () => {
     const timescale = 1000;
@@ -91,7 +98,11 @@ describe("belowSource", () => {
     expect(
       sourceFrameRate(
         { timescale, samples },
-        { timestampScaleNs: 1e6, defaultDurationNs: null },
+        {
+          timestampScaleNs: 1e6,
+          defaultDurationNs: null,
+          samples: samples.map(({ pts }) => ({ pts, timestampAnchor: true })),
+        },
       ),
     ).toBeGreaterThan(60);
   });
