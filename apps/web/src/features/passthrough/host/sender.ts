@@ -59,6 +59,11 @@ export class DataSender {
   private queue: SendRequest[] = [];
   private nextPiece = new Map<number, number>();
   private running = false;
+  private sendingConfig: number | null = null;
+
+  get activeConfig(): number | null {
+    return this.sendingConfig;
+  }
   private stopped = false;
   private vt = 0;
   private gateOpen = true;
@@ -67,7 +72,6 @@ export class DataSender {
   capBps = Infinity;
   private mode: PaceMode = "fill";
   private pauseFilter?: (request: SendRequest) => boolean;
-  private sending = false;
   private drainMarkers: number[] = [];
 
   constructor(
@@ -122,7 +126,7 @@ export class DataSender {
   cancelAndDrain(reqId: number) {
     this.cancel(reqId);
     this.drainMarkers.push(reqId);
-    if (!this.sending) this.flushDrainMarkers();
+    if (this.sendingConfig === null) this.flushDrainMarkers();
   }
 
   private flushDrainMarkers() {
@@ -165,7 +169,7 @@ export class DataSender {
     this.running = true;
     void this.run().finally(() => {
       this.running = false;
-      this.sending = false;
+      this.sendingConfig = null;
       this.flushDrainMarkers();
       if (!this.stopped && this.gateOpen && this.pick()) this.pump();
     });
@@ -276,7 +280,6 @@ export class DataSender {
         this.chunk,
         Math.max(1024, Math.floor((effectiveRate / 8) * 0.1)),
       );
-      let started = false;
       let aborted = false;
       for (const frame of framePiece(header, bytes, frameChunk)) {
         const payloadBytes = Math.max(0, frame.byteLength - FRAME_HEADER_BYTES);
@@ -291,7 +294,7 @@ export class DataSender {
           return;
         // 附錄 F §2／§3：取消、過期、關閘只在小塊邊界（第 0 幀送出前）生效；
         // 已開始送出的小塊必須送完，否則收看端 PieceAssembler 會判 frame-not-contiguous 違規。
-        if (!started) {
+        if (this.sendingConfig === null) {
           if (!this.gateOpen) return;
           if (
             !this.permits(request) ||
@@ -301,12 +304,11 @@ export class DataSender {
             aborted = true;
             break;
           }
-          started = true;
-          this.sending = true;
+          this.sendingConfig = request.config;
         }
         channel.send(frame);
       }
-      this.sending = false;
+      this.sendingConfig = null;
       this.flushDrainMarkers();
       if (aborted) continue;
       this.sentBytes += bytes.byteLength;

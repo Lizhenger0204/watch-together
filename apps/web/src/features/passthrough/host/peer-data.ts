@@ -1,10 +1,40 @@
 import type { HostPeerLink, RtcDataChannel } from "../../transport";
-import type { PeerEnv } from "./peer-session-types";
+import type { PeerEnv, PeerSource } from "./peer-session-types";
 import { DataSender, type SendRequest } from "./sender";
+import {
+  exceedsTarget,
+  sourceQuality,
+  type RoomTarget,
+} from "./source-quality";
+
+type ConfigQuality = ReturnType<typeof sourceQuality> & { config: number };
 
 export class HostPeerData {
   private channel: RtcDataChannel | null = null;
   sender: DataSender | null = null;
+  private quality: ConfigQuality | null = null;
+  private previous: ConfigQuality | null = null;
+  draining = false;
+
+  private get activeQuality() {
+    const config = this.sender?.activeConfig;
+    if (this.quality?.config === config) return this.quality;
+    if (this.previous?.config === config) return this.previous;
+    return null;
+  }
+
+  exceeds(target: RoomTarget): boolean {
+    const active = this.activeQuality;
+    return (
+      (active !== null && exceedsTarget(active, target)) ||
+      (this.quality !== null && exceedsTarget(this.quality, target))
+    );
+  }
+
+  drain() {
+    this.draining = true;
+    this.sender?.cancelWhere(() => true);
+  }
 
   constructor(
     private readonly link: HostPeerLink,
@@ -13,6 +43,7 @@ export class HostPeerData {
   ) {}
 
   start(
+    source: PeerSource,
     chunk: number,
     capBps: number,
     gateOpen: boolean,
@@ -38,6 +69,13 @@ export class HostPeerData {
       this.channel = channel;
       this.sender = sender;
     }
+    // 同一頻道換 config 時，舊小塊可能跨過新握手。保留它的畫質至收尾。
+    this.previous = this.activeQuality;
+    this.quality = {
+      config: source.config,
+      ...sourceQuality(source.model, source),
+    };
+    this.draining = false;
     const sender = this.sender!;
     sender.cancelWhere(() => true);
     sender.capBps = capBps;
@@ -48,6 +86,7 @@ export class HostPeerData {
   close() {
     this.sender?.stop();
     this.sender = null;
+    this.quality = this.previous = null;
     const channel = this.channel;
     this.channel = null;
     if (!channel) return;

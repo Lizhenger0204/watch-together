@@ -149,3 +149,15 @@ export async function until(
     await flush();
   expect(received.some((m) => m.type === type)).toBe(true);
 }
+
+/** 第一個分框抵達後把房主的資料頻道擋在背壓，直到測試排空。 */
+export function holdAfterFirstFrame(channel: FakeRtcDataChannel) {
+  const viewer = channel.peer!;
+  const deliver = viewer.onmessage!;
+  viewer.onmessage = (event) => {
+    viewer.onmessage = deliver;
+    channel.bufferedAmount = 512 * 1024;
+    deliver(event);
+  };
+  return () => channel.drain();
+}

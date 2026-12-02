@@ -32,7 +32,7 @@ import { HostStateTracker } from "./host-state";
 import { HostPeerSession, type PeerSource } from "./peer-session";
 import { SegmentStore } from "./segment-store";
 import { openSource } from "./source-model";
-import { belowSource, sameRoomTarget, type RoomTarget } from "./source-quality";
+import { sameRoomTarget, type RoomTarget } from "./source-quality";
 
 export type { MemberTier, PassthroughHostView } from "./engine-view";
 
@@ -124,18 +124,8 @@ export class PassthroughHost {
     if (changed) {
       this.rejectedOriginal = new WeakMap();
       this.pendingRetryLive = true;
-      // 新片還在分析，房間層沒有來源時，連線可能仍能要求舊片段。
-      if (this.view.analyzing) {
-        for (const session of this.sessions.values()) {
-          const current = session.currentSource;
-          if (
-            session.tier !== "live" &&
-            current &&
-            belowSource(current.model, target, current)
-          )
-            session.retry(null, "transcode-pending");
-        }
-      }
+      for (const session of this.sessions.values())
+        session.applyRoomTarget(target);
     }
     this.transcode.setTarget(target);
     if (!this.transcode.pending) {
@@ -256,7 +246,8 @@ export class PassthroughHost {
       }
     const preferred = this.preferred();
     if (!preferred && (this.view.analyzing || this.transcode.pending)) {
-      this.stopDataWhileTrial();
+      if (this.transcode.pending)
+        for (const session of this.sessions.values()) session.drainData();
       return;
     }
     const reason = this.liveReason();
@@ -283,20 +274,6 @@ export class PassthroughHost {
         continue;
       }
       if (current !== preferred) session.setSource(preferred, reason);
-    }
-  }
-
-  /**
-   * BUG-012：房間畫質低於片源而第二層還在試轉時，正在收原片或舊畫質轉碼的人先改第三層（`transcode-pending`），
-   * 試轉結束後照 `pendingRetryLive` 重選；還在握手的人由 `budget()` 擋在送出之前。
-   */
-  private stopDataWhileTrial() {
-    if (!this.transcode.pending || !this.transcode.required()) return;
-    for (const session of this.sessions.values()) {
-      if (session.tier !== "passthrough" && session.tier !== "transcode")
-        continue;
-      this.pendingRetryLive = true;
-      session.fallback("transcode-pending");
     }
   }
 
