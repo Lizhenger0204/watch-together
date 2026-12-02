@@ -12,7 +12,7 @@ import type { SourceModel } from "../host/source-model";
 import { SegFlag } from "../segment/segtable";
 import {
   accelName,
-  errorText,
+  errorCode,
   pickDecoder,
   pickEncoders,
   TranscodeError,
@@ -52,8 +52,8 @@ export interface Codecs {
 
 function browserCodecs(): Codecs {
   const g = globalThis as Partial<Codecs>;
-  if (!g.VideoDecoder) throw new TranscodeError("decoder", "沒有 VideoDecoder");
-  if (!g.VideoEncoder) throw new TranscodeError("encoder", "沒有 VideoEncoder");
+  if (!g.VideoDecoder) throw new TranscodeError("decoder", "missing-api");
+  if (!g.VideoEncoder) throw new TranscodeError("encoder", "missing-api");
   return {
     VideoDecoder: g.VideoDecoder,
     VideoEncoder: g.VideoEncoder,
@@ -160,12 +160,12 @@ export class SlotEncoder {
     this.decoder = new this.codecs.VideoDecoder({
       output: (frame) => this.decoded.push(frame),
       error: (e) =>
-        (this.failure = new TranscodeError("decoder", errorText(e))),
+        (this.failure = new TranscodeError("decoder", errorCode(e))),
     });
     try {
       this.decoder.configure(this.decoderConfig!);
     } catch (e) {
-      throw new TranscodeError("decoder", errorText(e));
+      throw new TranscodeError("decoder", errorCode(e));
     }
     this.encoder = new this.codecs.VideoEncoder({
       output: (chunk, meta) => {
@@ -196,12 +196,12 @@ export class SlotEncoder {
         });
       },
       error: (e) =>
-        (this.failure = new TranscodeError("encoder", errorText(e))),
+        (this.failure = new TranscodeError("encoder", errorCode(e))),
     });
     try {
       this.encoder.configure(this.encoderConfigs[0]!);
     } catch (e) {
-      throw new TranscodeError("encoder", errorText(e));
+      throw new TranscodeError("encoder", errorCode(e));
     }
   }
 
@@ -209,7 +209,7 @@ export class SlotEncoder {
   private prepare(): Promise<void> {
     this.prepared ??= (async () => {
       const entry = this.model.video.entry;
-      if (entry.kind !== "video") throw new TranscodeError("error", "沒有影像");
+      if (entry.kind !== "video") throw new TranscodeError("error", "no-video");
       this.decoderConfig = await pickDecoder(this.codecs.VideoDecoder, {
         codec: this.sourceCodec(),
         description: entry.config,
@@ -284,7 +284,7 @@ export class SlotEncoder {
       }
       throw cause instanceof TranscodeError
         ? cause
-        : new TranscodeError("error", errorText(cause));
+        : new TranscodeError("error", errorCode(cause));
     }
   }
 
