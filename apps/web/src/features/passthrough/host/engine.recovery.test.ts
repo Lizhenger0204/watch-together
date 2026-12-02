@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { deferred } from "../../transport/p2p/test-fixtures";
 import type { HostMessage } from "../protocol/messages";
 import { PassthroughHost } from "./engine";
 import { fixture, harness, hello } from "./peer-session.fixtures";
@@ -374,6 +375,110 @@ describe("PassthroughHost live recovery on host config changes", () => {
       expect(cfgLive).toMatchObject({ tier: "live", reason: "no-source" });
       expect(host.getView().reasons.viewer).toBe("no-source");
     } finally {
+      host.destroy();
+    }
+  });
+
+  it("換片分析被暫停時調低畫質，舊 4K config 的片段立刻停送", async () => {
+    const host = new PassthroughHost();
+    const readBlocked = deferred<void>();
+    const target = {
+      targetHeight: null,
+      maxBitrate: 40_000_000,
+      sourceBitrate: true,
+    };
+    try {
+      host.setUploadBps(500e6);
+      host.setRoomTarget(target);
+      await host.setFile(fixture("passthrough/h264-2160p-40s-aac.mp4"));
+      const h = harness("direct");
+      const open = vi.spyOn(h.link, "openData");
+      host.hook.onPeerLink(h.link);
+      h.send(hello);
+      const probe = await waitFor(h.received, "probe");
+      h.send({
+        type: "probeResult",
+        config: probe.config,
+        video: true,
+        audio: true,
+      });
+      const config = await waitFor(h.received, "config");
+      expect(config.tier).toBe("passthrough");
+      h.send({ type: "ready", config: config.config, epoch: 1 });
+      const position = await waitFor(h.received, "position");
+      await waitFor(
+        h.received,
+        "seg",
+        0,
+        (message) => message.index === position.entry,
+      );
+      const channel = open.mock.results[0]!.value;
+      expect(channel.readyState).toBe("open");
+
+      const file = fixture("h264-gop2-30s-aac.mp4");
+      const slice = file.slice.bind(file);
+      vi.spyOn(file, "slice").mockImplementation((...args) => {
+        const chunk = slice(...args);
+        const read = chunk.arrayBuffer.bind(chunk);
+        vi.spyOn(chunk, "arrayBuffer").mockImplementation(async () => {
+          await readBlocked.promise;
+          return read();
+        });
+        return chunk;
+      });
+      const switching = host.setFile(file);
+      expect(host.getView().analyzing).toBe(true);
+      const before = h.data.reduce((sum, frame) => sum + frame.byteLength, 0);
+      const from = h.received.length;
+      host.setRoomTarget({ ...target, targetHeight: 1080 });
+      h.send({
+        type: "req",
+        reqId: 1,
+        config: config.config,
+        epoch: 1,
+        index: position.entry,
+        track: 0,
+        pieces: [0, 1],
+      });
+      await vi.waitFor(() =>
+        expect(channel.readyState === "closed" || h.data.length > 0).toBe(true),
+      );
+      expect(h.data.reduce((sum, frame) => sum + frame.byteLength, 0)).toBe(
+        before,
+      );
+      expect(channel.readyState).toBe("closed");
+      expect(h.received.slice(from)).toContainEqual(
+        expect.objectContaining({
+          type: "config",
+          tier: "live",
+          reason: "transcode-pending",
+        }),
+      );
+      expect(
+        h.received.slice(from).some((message) => message.type === "probe"),
+      ).toBe(false);
+
+      readBlocked.resolve();
+      await switching;
+      const newProbe = await waitFor(h.received, "probe", from);
+      expect(newProbe.config).not.toBe(config.config);
+      h.send({
+        type: "probeResult",
+        config: newProbe.config,
+        video: true,
+        audio: true,
+      });
+      const next = await waitFor(
+        h.received,
+        "config",
+        from,
+        (message) => message.tier === "passthrough",
+      );
+      h.send({ type: "ready", config: next.config, epoch: 1 });
+      await waitFor(h.received, "position", from);
+      expect(open).toHaveBeenCalledTimes(2);
+    } finally {
+      readBlocked.resolve();
       host.destroy();
     }
   });

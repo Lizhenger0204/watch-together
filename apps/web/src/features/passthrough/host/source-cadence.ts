@@ -6,7 +6,7 @@ export function sourceFrameRate(
   mkv?: Pick<MkvTrackScan, "timestampScaleNs" | "defaultDurationNs">,
 ): number {
   const { timescale, samples } = video;
-  if (samples.length < 2) return 0;
+  if (samples.length === 0) return 0;
   if (!mkv) {
     const ticks = samples.reduce((sum, sample) => sum + sample.duration, 0);
     return (samples.length * timescale) / ticks;
@@ -28,7 +28,11 @@ export function sourceFrameRate(
     duration !== null &&
     duration > 0 &&
     Math.abs(spanNs - duration * intervals) <= precisionNs + intervals
-  )
-    return 1e9 / (duration + 1);
-  return (intervals * 1e9) / (spanNs + precisionNs);
+  ) {
+    const rate = 1e9 / duration;
+    const integral = Math.round(rate);
+    return Math.abs(1e9 / integral - duration) <= 1 ? integral : rate;
+  }
+  const shortestSpanNs = spanNs - precisionNs;
+  return shortestSpanNs > 0 ? (intervals * 1e9) / shortestSpanNs : Infinity;
 }

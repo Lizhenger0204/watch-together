@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import type { SourceModel } from "./source-model";
+import { openSource, type SourceModel } from "./source-model";
 import { sourceFrameRate } from "./source-cadence";
-import { source } from "./peer-session.fixtures";
+import { fixture, source } from "./peer-session.fixtures";
 import { belowSource } from "./source-quality";
 
 function fakeModel(height: number, bitrate: number, fps = 30): SourceModel {
@@ -55,6 +55,29 @@ describe("belowSource", () => {
       ).toBe(false);
     },
   );
+
+  it("31 格的 60.1 FPS MKV 缺少 DefaultDuration 時，60 FPS 檔位先試轉碼", async () => {
+    const bytes = new Uint8Array(
+      await fixture("passthrough/h264-fps-60p1-short.mkv").arrayBuffer(),
+    );
+    const field = bytes.findIndex(
+      (b, i) => b === 0x23 && bytes[i + 1] === 0xe3 && bytes[i + 2] === 0x83,
+    );
+    expect(field).toBeGreaterThanOrEqual(0);
+    expect(bytes[field + 3]).toBe(0x83);
+    // 用等長的 Void 換掉 DefaultDuration，保留索引和時間戳。
+    bytes.set([0xec, 0x85, 0, 0, 0, 0, 0], field);
+    const opened = await openSource(new Blob([bytes]));
+    if (!opened.ok) throw new Error(opened.reason);
+    expect(opened.model.video.samples).toHaveLength(31);
+    expect(
+      belowSource(opened.model, {
+        targetHeight: null,
+        maxBitrate: 8_000_000,
+        maxFramerate: 60,
+      }),
+    ).toBe(true);
+  });
 
   it("MKV 沒有 DefaultDuration 時，整段毫秒時間戳仍辨識出 60.1 FPS", () => {
     const timescale = 1000;

@@ -18,6 +18,7 @@ const TRANSCODE_REASONS = new Set([
   "transcode-encoder",
   "transcode-decoder",
   "transcode-decoder-no-output",
+  "transcode-decoder-incomplete",
   "transcode-error",
   "transcode-timeout",
   "transcode-trial-slow",
@@ -67,7 +68,7 @@ for (const scenario of [
         )?.[1];
         if (reason) reasons.push(reason);
         const hostEvent =
-          /^\[pt\] (decoder-no-output \d+ \d+ \d+|transcode issue [\w-]+)(?: |$)/.exec(
+          /^\[pt\] (decoder-(?:no-output|incomplete) \d+ \d+ \d+|transcode issue [\w-]+)(?: |$)/.exec(
             message.text(),
           )?.[1];
         if (hostEvent) console.log(hostEvent);

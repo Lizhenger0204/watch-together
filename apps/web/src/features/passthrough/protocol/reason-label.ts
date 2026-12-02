@@ -15,6 +15,7 @@ const EXACT_FALLBACK_LABELS: Readonly<Record<string, string>> = {
   "transcode-timeout": "轉碼試轉逾時",
   "transcode-decoder": "房主電腦無法解碼片源來轉碼",
   "transcode-decoder-no-output": "房主的解碼器沒有輸出畫面",
+  "transcode-decoder-incomplete": "房主的解碼器只輸出部分畫面",
   "transcode-framerate": "此片源的片段無法套用房間 FPS",
   "transcode-encoder": "房主電腦的 H.264 編碼器無法使用",
   "transcode-error": "轉碼過程出錯",

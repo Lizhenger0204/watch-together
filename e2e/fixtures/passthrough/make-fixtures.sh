@@ -93,3 +93,5 @@ for fps_fixture in '60p1:601/10' '23p976:24000/1001' '60:60'; do
   $FF -f lavfi -i "color=size=160x90:rate=${fps_fixture#*:}:duration=3" \
     -c:v libx264 -pix_fmt yuv420p -bf 0 -g 48 -sc_threshold 0 "h264-fps-${fps_fixture%:*}.mkv"
 done
+$FF -f lavfi -i 'color=size=160x90:rate=601/10' -frames:v 31 \
+  -c:v libx264 -pix_fmt yuv420p -bf 0 -g 48 -sc_threshold 0 h264-fps-60p1-short.mkv

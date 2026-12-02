@@ -24,6 +24,7 @@ type Accel = HardwareAcceleration | undefined;
 function fakeCodecs(opts: {
   decoderAccels?: Accel[];
   decoderStalls?: Accel[];
+  decoderFramesBeforeStall?: number;
   probing?: { phase: "decode" | "encode"; gate: Promise<void> };
   encoderAccels?: Accel[];
   /** 這種加速方式的編碼器在第一次 encode 時出錯（模擬 NVENC 工作階段用完）。 */
@@ -36,6 +37,7 @@ function fakeCodecs(opts: {
     state = "unconfigured";
     decodeQueueSize = 0;
     private accel: Accel;
+    private submitted = 0;
     constructor(private readonly init: { output: (frame: unknown) => void }) {}
     static async isConfigSupported(config: VideoDecoderConfig) {
       if (opts.probing?.phase === "decode") await opts.probing.gate;
@@ -51,7 +53,11 @@ function fakeCodecs(opts: {
       this.state = "configured";
     }
     decode(chunk: { timestamp: number; duration: number }) {
-      if (opts.decoderStalls?.includes(this.accel)) {
+      const i = this.submitted++;
+      if (
+        opts.decoderStalls?.includes(this.accel) &&
+        i >= (opts.decoderFramesBeforeStall ?? 0)
+      ) {
         this.decodeQueueSize++;
         return;
       }
@@ -239,6 +245,31 @@ it("硬體解碼沒有輸出時在同一段改用軟體，保留段首關鍵影�
   expect(decoderStarted).toEqual(["prefer-hardware", "prefer-software"]);
   expect(frames.length).toBeGreaterThan(1);
   expect(frames[0]?.key).toBe(true);
+});
+
+it("解碼只到段中時重試，送出完整段且計入第一次等待的耗時", async () => {
+  const src = await model();
+  const { codecs, decoderStarted } = fakeCodecs({
+    decoderAccels: ["prefer-hardware", "prefer-software"],
+    decoderStalls: ["prefer-hardware"],
+    decoderFramesBeforeStall: 1,
+  });
+  const encoder = new SlotEncoder(src, target, codecs);
+  const { frames, elapsedMs } = await encoder.encode(0);
+  expect(decoderStarted).toEqual(["prefer-hardware", "prefer-software"]);
+  expect(frames).toHaveLength(src.plan.video[0]!.count);
+  expect(elapsedMs).toBeGreaterThanOrEqual(2000);
+});
+
+it("重試也沒有解到段尾時，不回傳部分影格", async () => {
+  const { codecs } = fakeCodecs({
+    decoderStalls: ["prefer-hardware"],
+    decoderFramesBeforeStall: 1,
+  });
+  const encoder = new SlotEncoder(await model(), target, codecs);
+  await expect(encoder.encode(0).catch(failureReason)).resolves.toBe(
+    "transcode-decoder-incomplete",
+  );
 });
 
 it("重開解碼器後仍沒有輸出時回報專用原因", async () => {

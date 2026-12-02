@@ -289,15 +289,21 @@ export class SlotEncoder {
     this.ensureOpen();
     await this.prepare();
     this.ensureOpen();
+    const started = this.codecs.now();
     let retriedDecoder = false;
     for (;;) {
       try {
-        return await this.encodeSlot(index);
+        const frames = await this.encodeSlot(index);
+        return { frames, elapsedMs: this.codecs.now() - started };
       } catch (error) {
         this.ensureOpen();
         const cause = this.failure ?? error;
         if (cause instanceof TranscodeError) {
-          if (cause.kind === "decoder-no-output" && !retriedDecoder) {
+          if (
+            !retriedDecoder &&
+            (cause.kind === "decoder-no-output" ||
+              cause.kind === "decoder-incomplete")
+          ) {
             retriedDecoder = true;
             if (this.decoderConfigs.length > 1) this.decoderConfigs.shift();
             this.nextSlot = -1;
@@ -315,8 +321,7 @@ export class SlotEncoder {
     }
   }
 
-  private async encodeSlot(index: number): Promise<EncodedSlot> {
-    const started = this.codecs.now();
+  private async encodeSlot(index: number): Promise<EncodedSlot["frames"]> {
     if (index !== this.nextSlot) this.restartAt(index);
     const rows = this.model.plan.rows;
     const slices = this.model.plan.video;
@@ -328,7 +333,7 @@ export class SlotEncoder {
       const sampleCount = this.model.video.samples.length;
       const alreadyFlushed = this.fed === sampleCount;
       await this.feedUntil(next ? next.first + next.count : sampleCount);
-      if (this.fed < sampleCount) await this.waitDecodedPast(to);
+      if (this.fed < sampleCount) await this.waitDecodedPast(slot, to);
       else if (!alreadyFlushed) await this.flushDecoder(slot);
       const { encoder } = this.live();
       if (this.failure) throw this.failure;
@@ -338,7 +343,7 @@ export class SlotEncoder {
         if (frame.timestamp < from) frame.close();
         else framesInSlot.push(frame);
       }
-      if (framesInSlot.length === 0) throw this.noDecoderOutput(slot);
+      if (framesInSlot.length === 0) throw this.decodeWaitError(slot, false);
       this.encodeFrames(encoder, framesInSlot, this.budgets?.[slot]);
       await encoder.flush();
       this.live();
@@ -348,8 +353,7 @@ export class SlotEncoder {
       );
       this.encoded = [];
       this.nextSlot = slot + 1;
-      if (slot === index)
-        return { frames, elapsedMs: this.codecs.now() - started };
+      if (slot === index) return frames;
     }
     throw new Error("轉碼時段超出範圍");
   }
@@ -379,14 +383,15 @@ export class SlotEncoder {
     }
   }
 
-  private noDecoderOutput(slot: number) {
+  private decodeWaitError(slot: number, partial: boolean) {
+    const reason = partial ? "decoder-incomplete" : "decoder-no-output";
     ptLog(
-      "decoder-no-output",
+      reason,
       slot,
       this.decoder?.decodeQueueSize ?? 0,
       this.decoded.length,
     );
-    return new TranscodeError("decoder-no-output", "decoder-no-output");
+    return new TranscodeError(reason, reason);
   }
 
   private async flushDecoder(slot: number) {
@@ -396,7 +401,7 @@ export class SlotEncoder {
         this.live().decoder.flush(),
         new Promise<never>((_, reject) => {
           timer = setTimeout(
-            () => reject(this.noDecoderOutput(slot)),
+            () => reject(this.decodeWaitError(slot, this.decoded.length > 0)),
             DECODE_TIMEOUT_MS,
           );
         }),
@@ -407,14 +412,13 @@ export class SlotEncoder {
   }
 
   /** 等解碼器吐出下一段的首格，避免把上一段的尾端 B 幀漏掉。 */
-  private async waitDecodedPast(to: number) {
+  private async waitDecodedPast(slot: number, to: number) {
     const deadline = this.codecs.now() + DECODE_TIMEOUT_MS;
-    while (
-      !this.decoded.some((f) => f.timestamp >= to) &&
-      this.codecs.now() < deadline
-    ) {
+    while (!this.decoded.some((frame) => frame.timestamp >= to)) {
       if (this.failure) throw this.failure;
       this.ensureOpen();
+      if (this.codecs.now() >= deadline)
+        throw this.decodeWaitError(slot, this.decoded.length > 0);
       await new Promise((r) => setTimeout(r, 5));
     }
   }
