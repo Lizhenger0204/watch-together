@@ -37,6 +37,7 @@ export async function applyVideoEncoding(
   sender: RtcRtpSender,
   target: EncodingTarget,
   sourceHeight: number,
+  preserveResolution = false,
 ): Promise<void> {
   const parameters = sender.getParameters();
   const { scaleResolutionDownBy, degradationPreference } = videoEncodingPolicy(
@@ -44,7 +45,9 @@ export async function applyVideoEncoding(
     target.targetHeight,
   );
   // degradationPreference 是 RTCRtpSendParameters 的欄位，不是 per-encoding。
-  parameters.degradationPreference = degradationPreference;
+  parameters.degradationPreference = preserveResolution
+    ? "maintain-resolution"
+    : degradationPreference;
   for (const encoding of parameters.encodings) {
     encoding.maxBitrate = target.maxBitrate;
     // 「原片」FPS 不設上限；要拿掉先前設過的值，否則會沿用舊的上限。

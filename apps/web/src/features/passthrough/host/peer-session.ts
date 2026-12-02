@@ -6,7 +6,7 @@
  * `status`／`ping`、經 TURN，都改第三層：清掉媒體暫停旗標（RTP 恢復）並送 `config { tier: 'live' }`。
  */
 import { ptLog } from "../protocol/debug";
-import type { HostPeerLink, RtcDataChannel } from "../../transport";
+import type { HostPeerLink } from "../../transport";
 import {
   localChunkLimit,
   negotiatedChunk,
@@ -18,7 +18,7 @@ import {
   type ViewerMessage,
 } from "../protocol/messages";
 import { MAX_CHANNEL_RATE_BPS, type PaceMode } from "../budget/pace";
-import { DataSender } from "./sender";
+import { HostPeerData } from "./peer-data";
 import { AnnounceQueue, announceAround, announceRange } from "./announce";
 import { configMessages } from "./config-message";
 import { HostControlChannel } from "./peer-control";
@@ -43,8 +43,7 @@ export class HostPeerSession {
   private chunk = 0;
   private timer: unknown = null;
   private silenceTimer: unknown = null;
-  private sender: DataSender | null = null;
-  private data: RtcDataChannel | null = null;
+  private readonly data: HostPeerData;
   private epoch = -1;
   private position: Extract<HostMessage, { type: "position" }> | null = null;
   private readonly announcer: AnnounceQueue;
@@ -61,6 +60,9 @@ export class HostPeerSession {
     readonly link: HostPeerLink,
     private readonly env: PeerEnv,
   ) {
+    this.data = new HostPeerData(link, env, (data, chunk) =>
+      env.onAudit?.(this, data, chunk),
+    );
     this.announcer = new AnnounceQueue({
       source: () => this.source,
       active: () => this.phase === "serving" || this.phase === "ready",
@@ -103,6 +105,10 @@ export class HostPeerSession {
 
   get currentSource(): PeerSource | null | undefined {
     return this.source;
+  }
+
+  private get sender() {
+    return this.data.sender;
   }
 
   get currentEpoch() {
@@ -186,7 +192,7 @@ export class HostPeerSession {
     this.env.clearTimeout(this.timer);
     this.env.clearTimeout(this.silenceTimer);
     this.unsubscribePath();
-    this.sender?.stop();
+    this.data.close();
   }
 
   // ── 控制頻道
@@ -469,26 +475,7 @@ export class HostPeerSession {
     const { entry, until, waitMs } = planned;
     this.epoch = epoch;
     this.aligned = false;
-    if (!this.data || this.data.readyState === "closed") {
-      this.data = this.link.openData();
-      this.data.onmessage = ({ data }) =>
-        this.env.onAudit?.(this, data, this.chunk);
-      this.sender?.stop();
-      this.sender = null;
-    }
-    if (!this.sender) {
-      this.sender = new DataSender(
-        this.data,
-        this.chunk,
-        this.env.clock,
-        this.env.paceSwarm,
-        this.link.control,
-      );
-    }
-    this.sender!.cancelWhere(() => true);
-    this.sender!.capBps = cap;
-    this.sender!.setMode("fill");
-    this.sender!.setGate(this.gateOpen());
+    this.data.start(this.chunk, cap, this.gateOpen());
     this.position = {
       type: "position",
       config,
@@ -577,8 +564,7 @@ export class HostPeerSession {
       this.permanentLive = true;
     this.disarm();
     this.env.clearTimeout(this.silenceTimer);
-    this.sender?.stop();
-    this.sender = null;
+    this.data.close();
     void this.link.setMediaPaused(false).catch(() => {});
     this.send({
       type: "config",

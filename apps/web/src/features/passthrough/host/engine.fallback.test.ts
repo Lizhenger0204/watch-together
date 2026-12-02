@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { HostMessage } from "../protocol/messages";
 import { TranscodeError } from "../transcode/codec-setup";
 import type { TranscodeStore } from "../transcode/transcode-store";
@@ -267,15 +267,21 @@ describe("BUG-012：房間畫質低於片源時絕不送原片", () => {
       host.setRoomTarget(ORIGINAL);
       await host.setFile(fixture("hevc-aac.mkv"));
       const { h, config } = await joinViewer(host);
+      const openData = vi.spyOn(h.link, "openData");
       expect(config).toMatchObject({ tier: "passthrough" });
       h.send({ type: "ready", config: config.config, epoch: 1 });
       await waitFor(h.received, "position");
+      const originalData = openData.mock.results[0]!.value;
       const from = h.received.length;
       host.setRoomTarget(BELOW);
       await waitFor(h.received, "config", from, (m) => m.tier === "live");
+      expect(originalData.readyState).toBe("closed");
       release();
       const next = await answerUntilConfig(h, h.received.length);
       expect(next).toMatchObject({ tier: "transcode" });
+      h.send({ type: "ready", config: next.config, epoch: 1 });
+      await waitFor(h.received, "position", from);
+      expect(openData).toHaveBeenCalledTimes(2);
       expect(probedOriginal(h.received, from)).toBe(false);
     } finally {
       host.destroy();

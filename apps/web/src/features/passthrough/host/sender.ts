@@ -124,6 +124,7 @@ export class DataSender {
   stop() {
     this.stopped = true;
     this.queue = [];
+    this.nextPiece.clear();
   }
 
   private pick(): SendRequest | undefined {
@@ -144,13 +145,15 @@ export class DataSender {
   }
 
   private pump() {
-    if (this.running || this.stopped) return;
+    if (this.running || this.stopped || this.channel.readyState !== "open")
+      return;
     this.running = true;
     void this.run().finally(() => {
       this.running = false;
       if (
         !this.stopped &&
         this.gateOpen &&
+        this.channel.readyState === "open" &&
         this.mode !== "pause" &&
         this.pick()
       )

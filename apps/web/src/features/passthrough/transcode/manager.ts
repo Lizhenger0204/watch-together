@@ -8,7 +8,12 @@
 import type { PeerSource } from "../host/peer-session";
 import type { SegmentStore } from "../host/segment-store";
 import type { SourceModel } from "../host/source-model";
-import { belowSource, type RoomTarget } from "../host/source-quality";
+import {
+  belowSource,
+  frameRateLimit,
+  sameRoomTarget,
+  type RoomTarget,
+} from "../host/source-quality";
 import { ptLog } from "../protocol/debug";
 import { SegFlag } from "../segment/segtable";
 import { errorCode, failureReason } from "./codec-setup";
@@ -77,13 +82,7 @@ export class TranscodeManager {
   }
 
   setTarget(target: RoomTarget) {
-    if (
-      this.target &&
-      this.target.targetHeight === target.targetHeight &&
-      this.target.maxBitrate === target.maxBitrate &&
-      Boolean(this.target.sourceBitrate) === Boolean(target.sourceBitrate)
-    )
-      return;
+    if (this.target && sameRoomTarget(this.target, target)) return;
     this.target = target;
     this.restart();
   }
@@ -119,6 +118,7 @@ export class TranscodeManager {
     return {
       height: Math.min(target.targetHeight ?? height, height),
       bitrate: target.maxBitrate,
+      maxFramerate: frameRateLimit(model, target),
     };
   }
 
@@ -236,6 +236,12 @@ export class TranscodeManager {
           // 第二層每個時段開頭都會強制編關鍵影格（passthrough.md §8），因此每一列都是可切入的入口段。
           const transcodeModel: SourceModel = {
             ...model,
+            video: {
+              ...model.video,
+              frameSeconds: encodeTarget.maxFramerate
+                ? 1 / encodeTarget.maxFramerate
+                : model.video.frameSeconds,
+            },
             plan: {
               ...model.plan,
               rows: model.plan.rows.map(([start, end, flags]) => [

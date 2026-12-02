@@ -7,67 +7,102 @@ import { expectPlaying } from "./p2p-media";
 declare global {
   interface Window {
     __ptTraffic: {
-      /** `連線序號:config` → 收到的 `pt-data` 位元組（含 20 bytes 標頭）。 */
+      /** `連線序號:config` → 資料位元組（含標頭）與宣告的層級。 */
       bytes: Record<string, number>;
-      /** `連線序號:config` → `pt-ctl` 宣告的層級。 */
       tiers: Record<string, string>;
+      originalAfterSwitch: number;
     };
   }
 }
 
 /** 在頁面載入前掛上計量（要在 `goto` 之前呼叫）。 */
-export async function trackPtTraffic(page: Page) {
-  await page.addInitScript(() => {
-    const traffic: Window["__ptTraffic"] = { bytes: {}, tiers: {} };
+export async function trackPtTraffic(
+  page: Page,
+  direction: "incoming" | "outgoing" = "incoming",
+) {
+  await page.addInitScript((direction) => {
+    const traffic: Window["__ptTraffic"] = {
+      bytes: {},
+      tiers: {},
+      originalAfterSwitch: 0,
+    };
     window.__ptTraffic = traffic;
+    const originalPeers = new Set<number>();
+    const switchedPeers = new Set<number>();
     let peers = 0;
-    const watch = (peer: number, channel: RTCDataChannel) => {
-      channel.addEventListener("message", (event: MessageEvent<unknown>) => {
-        const data = event.data;
-        if (channel.label === "pt-ctl" && typeof data === "string") {
-          try {
-            const m = JSON.parse(data) as {
-              type?: string;
-              config?: number;
-              tier?: string;
-            };
-            if (
-              m.type === "config" &&
-              typeof m.config === "number" &&
-              (m.tier === "passthrough" || m.tier === "transcode")
-            )
-              // 降到第三層（tier: "live"）時房主會沿用當下 config 通知退出；
-              // 不覆寫該 config 原本的資料層級，避免先前已收到的 pt-data 被算成 unknown。
-              traffic.tiers[`${peer}:${m.config}`] = m.tier;
-          } catch {
-            // 不是 JSON 的控制訊息不計。
-          }
+
+    const record = (peer: number, label: string, data: unknown) => {
+      if (label === "pt-ctl" && typeof data === "string") {
+        let m: { type?: string; config?: number; tier?: string };
+        try {
+          m = JSON.parse(data) as typeof m;
+        } catch {
           return;
         }
-        if (channel.label !== "pt-data") return;
-        const add = (header: ArrayBuffer, size: number) => {
-          const config =
-            header.byteLength >= 8 ? new DataView(header).getUint32(4) : -1;
-          const key = `${peer}:${config}`;
-          traffic.bytes[key] = (traffic.bytes[key] ?? 0) + size;
-        };
-        if (data instanceof ArrayBuffer) add(data, data.byteLength);
-        else if (data instanceof Blob)
-          void data
-            .slice(0, 20)
-            .arrayBuffer()
-            .then((h) => add(h, data.size));
-      });
+        if (!m) return;
+        if (m.type !== "config" || typeof m.config !== "number") return;
+        if (m.tier === "passthrough") originalPeers.add(peer);
+        else if (originalPeers.has(peer)) switchedPeers.add(peer);
+        // 第三層通知可能沿用原片 config。保留該 config 原本的資料層級。
+        if (m.tier === "passthrough" || m.tier === "transcode")
+          traffic.tiers[`${peer}:${m.config}`] = m.tier;
+        return;
+      }
+      if (label !== "pt-data") return;
+      const add = (header: DataView, size: number) => {
+        const config = header.byteLength >= 8 ? header.getUint32(4) : -1;
+        const key = `${peer}:${config}`;
+        traffic.bytes[key] = (traffic.bytes[key] ?? 0) + size;
+        if (switchedPeers.has(peer) && traffic.tiers[key] === "passthrough")
+          traffic.originalAfterSwitch += size;
+      };
+      if (ArrayBuffer.isView(data))
+        add(
+          new DataView(data.buffer, data.byteOffset, data.byteLength),
+          data.byteLength,
+        );
+      else if (data instanceof ArrayBuffer)
+        add(new DataView(data), data.byteLength);
+      else if (data instanceof Blob)
+        void data
+          .slice(0, 20)
+          .arrayBuffer()
+          .then((h) => add(new DataView(h), data.size));
     };
+
     const Native = window.RTCPeerConnection;
     window.RTCPeerConnection = class extends Native {
+      private readonly peer = ++peers;
+
       constructor(config?: RTCConfiguration) {
         super(config);
-        const peer = ++peers;
-        this.addEventListener("datachannel", (e) => watch(peer, e.channel));
+        if (direction === "incoming")
+          this.addEventListener("datachannel", ({ channel }) => {
+            channel.addEventListener(
+              "message",
+              (event: MessageEvent<unknown>) =>
+                record(this.peer, channel.label, event.data),
+            );
+          });
+      }
+
+      override createDataChannel(label: string, options?: RTCDataChannelInit) {
+        const channel = super.createDataChannel(label, options);
+        if (direction === "outgoing") {
+          const send = channel.send.bind(channel) as (data: unknown) => void;
+          channel.send = (data: unknown) => {
+            send(data);
+            record(this.peer, label, data);
+          };
+        }
+        return channel;
       }
     };
-  });
+  }, direction);
+}
+
+export function originalBytesSentAfterSwitch(host: Page) {
+  return host.evaluate(() => window.__ptTraffic.originalAfterSwitch);
 }
 
 /** 收看端到目前為止各層收到的 `pt-data` 位元組（`unknown` = 對不到 config 的資料）。 */
@@ -122,6 +157,7 @@ export function hostVideoParameters(host: Page) {
         const encoding = sender?.getParameters().encodings[0];
         return {
           maxBitrate: encoding?.maxBitrate ?? null,
+          maxFramerate: encoding?.maxFramerate ?? null,
           scaleResolutionDownBy: encoding?.scaleResolutionDownBy ?? null,
         };
       }),
@@ -129,22 +165,33 @@ export function hostVideoParameters(host: Page) {
 }
 
 const RESOLUTION_STEPS = ["720P", "900P", "1080P", "1440P", "2160P", "原片"];
-const BITRATE_STEPS = ["8 Mbps", "10 Mbps", "15 Mbps", "25 Mbps", "40 Mbps"];
+const BITRATE_STEPS = [
+  "8 Mbps",
+  "10 Mbps",
+  "15 Mbps",
+  "25 Mbps",
+  "40 Mbps",
+  "原片",
+];
+const FPS_STEPS = ["24 FPS", "30 FPS", "60 FPS", "原片"];
 
 /**
- * 在畫質面板一次設定房間解析度與位元率（每條滑桿只送出一次，不經過中間檔位）。
- * `height`／`bitrate` 用面板上的文字開頭，例如 "1080P"、"8 Mbps"、"原片"。
+ * 在畫質面板一次設定指定的房間畫質（每條滑桿只送出一次，不經過中間檔位）。
+ * 檔位用面板上的文字開頭，例如 "1080P"、"8 Mbps"、"原片"。
  */
 export async function setRoomQuality(
   host: Page,
-  quality: { height: string; bitrate: string },
+  quality: { height?: string; bitrate?: string; fps?: string },
+  inspect?: (panel: ReturnType<Page["getByRole"]>) => Promise<void>,
 ) {
   await host.getByRole("button", { name: /^畫質/ }).click();
   const panel = host.getByRole("dialog", { name: "畫質" });
   for (const [label, steps, value] of [
     ["解析度", RESOLUTION_STEPS, quality.height],
-    ["位元率", [...BITRATE_STEPS, "原片"], quality.bitrate],
+    ["位元率", BITRATE_STEPS, quality.bitrate],
+    ["FPS", FPS_STEPS, quality.fps],
   ] as const) {
+    if (!value) continue;
     const slider = panel.getByLabel(label);
     const index = steps.indexOf(value);
     expect(index, `${label} 檔位 ${value}`).toBeGreaterThanOrEqual(0);
@@ -155,5 +202,6 @@ export async function setRoomQuality(
       new RegExp(`^${value}`),
     );
   }
+  await inspect?.(panel);
   await host.keyboard.press("Escape");
 }
