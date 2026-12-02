@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { expect, type Page } from "@playwright/test";
-import { observePeers } from "./p2p-media";
+import { expectPlaying, observePeers } from "./p2p-media";
 import {
   enablePtDebug,
   expectSynced,
@@ -123,14 +123,21 @@ test("P2P：4K 片源、房間畫質 1080P → 收看端走第二層轉碼（vid
     "passthrough/h264-2160p-8s-aac",
     async () => {
       // 選片即開始試轉。先等試轉完成，避免同時播放 4K 預覽影響驗收機的編解碼速度。
-      const speed = Number((await trial).text().split(" ").at(-1));
-      expect(speed).toBeGreaterThanOrEqual(1.2);
+      // 倍速只印到小數點後兩位，不拿來比門檻（精確門檻見 manager.test.ts）；結果用下面的層級與畫面驗收。
+      await trial;
+      await expect(host.getByTestId("passthrough-transcode-issue")).toHaveCount(
+        0,
+      );
     },
   );
   await joinAndWatch(viewer, invite, "朋友甲");
+  await expect(viewer.getByTestId("viewer-tier")).toHaveText("轉碼", {
+    timeout: 20_000,
+  });
   await expect
     .poll(() => viewerHeight(viewer), { timeout: 20_000 })
     .toMatchObject({ mse: true, height: 1080 });
+  await expectPlaying(viewer);
   await expect(host.getByText(/轉碼・/)).toBeVisible({ timeout: 15_000 });
   await expectSynced(host, viewer, 15_000);
 });
