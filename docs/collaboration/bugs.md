@@ -14,12 +14,12 @@
 | BUG-004 | HEVC Main 10 片源開播後，房主分頁崩潰（macOS Chrome，錯誤代碼 5） | 人工實測（使用者回報，Claude 重現） | T-136 | CLOSED（2026-11-27 合併 `aa250bf`，GPT 複驗通過；Windows 實機待 T-113） |
 | BUG-005 | 開啟原片直送、4K 約 37 Mbps 片源、房間畫質 25 Mbps，收看端只有約 3.4 Mbps 且明顯馬賽克 | 人工實測（使用者回報，2026-12-01） | Gemini 修正、Claude 審查 | FIXED（2026-12-01 合併 `aae3ff9`，待使用者用原片實測） |
 | BUG-006 | 原片約 38 Mbps，收看端卻持續接收約 95 Mbps | 人工實測（使用者回報，2026-12-01） | Claude 接手實作（`claude/BUG-006-segment-pacing`）、Claude 審查 | OPEN |
-| BUG-007 | Windows 房主 P2P 開播，同機無痕視窗看得到，同一個 Wi-Fi 的 Mac 一直「連線中」 | 人工實測（使用者回報，2026-12-01） | Claude 接手實作（`claude/BUG-007-connect-timeout`）、Claude 審查 | OPEN |
+| BUG-007 | Windows 房主 P2P 開播，同機無痕視窗看得到，同一個 Wi-Fi 的 Mac 一直「連線中」 | 人工實測（使用者回報，2026-12-01） | Claude 接手實作（`claude/BUG-007-connect-timeout`）、Claude 審查 | FIXED（2026-12-02 合併 `ef18a60` 已上線，待使用者實測；合併後散布 E2E 偶發不同步，查證中） |
 | BUG-008 | Windows 房主幾乎所有片源，收看端都顯示「片源不支援原片直送」（`no-source`） | 人工實測（使用者回報，2026-12-01） | Gemini 修正（新對話，分支 `gemini/BUG-008-no-source`）、Claude 審查 | FIXED（2026-12-01 合併 `203060e`，待使用者實測） |
 | BUG-009 | Windows 房主即時轉播嚴重掉幀，工作管理員的 NVIDIA「Video Encode」沒有使用量 | 人工實測（使用者回報，2026-12-01） | Claude 診斷；使用者把 Chrome 設成高效能後恢復 | 環境問題，待補說明 |
 | BUG-010 | 收看人數一多，原片直送就出現各種錯誤而中斷 | 人工實測（使用者回報，2026-12-01） | 協調會話「播放器問題修復進度」（BUG-006、BUG-012 合併後請使用者重測，再決定是否另外派工） | OPEN |
 | BUG-011 | 調整畫質時位元率失控：不是約為片源的三倍，就是只剩個位數 Mbps（原片直送開或關都會） | 人工實測（使用者回報，2026-12-01） | 同 BUG-010 | OPEN |
-| BUG-012 | 原片直送開啟、房間畫質選 1080P 8 Mbps，收看端卻收到約 69 Mbps | 人工實測（使用者回報，2026-12-02） | Claude 實作（`claude/BUG-010-honor-room-quality`）、Claude 審查 | OPEN（和 BUG-011 相關） |
+| BUG-012 | 原片直送開啟、房間畫質選 1080P 8 Mbps，收看端卻收到約 69 Mbps | 人工實測（使用者回報，2026-12-02） | Claude 實作（`claude/BUG-010-honor-room-quality`）、Claude 審查 | FIXED（2026-12-02 合併 `7c522a1`，待使用者實測；和 BUG-011 相關） |
 
 ---
 
@@ -48,7 +48,7 @@ BUG-001～BUG-004 的詳細記錄（含當時的「修正前待確認」）已�
 
 ## BUG-007：Windows 房主 P2P 開播，同一個 Wi-Fi 的 Mac 一直「連線中」
 
-- **狀態**：OPEN
+- **狀態**：FIXED（2026-12-02 合併 `ef18a60`，Claude 審查通過，main 上真 Chrome E2E 通過；已部署，待使用者實測）。追蹤：合併後 `p2p-swarm-distribution.spec.ts` 6 次失敗 2 次（drift 約 3.2 秒），合併前 8 次全過，已交回 BUG-007 實作對話查（分支 `claude/BUG-007-swarm-flake`）
 - **發現來源**：使用者實測回報（2026-12-01）
 - **現象**：Windows 電腦當房主、P2P 模式開播。同一台電腦開無痕視窗可以收看；同一個 Wi-Fi 下的 Mac 收看端進得了房，但一直顯示「連線中」，沒有畫面。
 - **協調者線索（未驗證）**：同機能看、跨機不行，像是 ICE 失敗：Chrome 的 mDNS（`.local`）主機候選在 Windows 上可能解析不到（防火牆或「公用網路」設定檔擋 UDP／mDNS）、路由器不支援 hairpin，或正式環境 TURN 沒有生效。另外，ICE 失敗時收看端無限顯示「連線中」、沒有原因，本身也是缺陷。
@@ -98,7 +98,7 @@ BUG-001～BUG-004 的詳細記錄（含當時的「修正前待確認」）已�
 
 - **編號說明**：原本誤登記為 BUG-010（和另一個會話登記的 BUG-010／011 撞號），已改為 BUG-012。實作分支名稱維持 `claude/BUG-010-honor-room-quality`。這是 BUG-011 在「原片直送開啟」時的根因之一；BUG-011 在原片直送關閉時（第三層）的部分不在這裡處理。
 
-- **狀態**：OPEN
+- **狀態**：FIXED（2026-12-02 合併 `7c522a1`，Claude 審查通過，main 上真 Chrome E2E 27/27 通過；待使用者實測）。注意：`host/peer-session.ts` 已 19,969 B，下次修改前要先拆檔；BUG-006 要 rebase 並解 `transcode/manager*.ts`、`p2p-passthrough-transcode.spec.ts` 三處衝突
 - **現象**：Windows 房主開原片直送，房間畫質選 1080P 8 Mbps，收看端收到約 69 Mbps。
 - **根因（協調者讀程式確認）**：兩個問題疊在一起。
   1. `host/engine.ts` 的 `preferred()`：房間畫質低於原片時應該走第二層轉碼；但第二層不可用或試轉太慢時，會改送**原片**。這是照 BUG-005 使用者決定 1 實作的。
