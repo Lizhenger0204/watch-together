@@ -188,8 +188,8 @@ describe("HostPeerSession (appendix B §4, F §2, H)", () => {
     h.send({ type: "ready", config: 2, epoch: 1 });
     expect(h.received.find((m) => m.type === "position")).toMatchObject({
       config: 2,
-      // 入口估計以 min(預算上限 12, 1.05 × 轉碼 8.128) 計，不是原片的 40 Mbps。
-      rateHint: 8_534_400,
+      // 入口估計以快速補的速度 min(預算上限 12, 100) 計。
+      rateHint: 12_000_000,
     });
     expect(h.tiers).toEqual(["transcode"]);
   });

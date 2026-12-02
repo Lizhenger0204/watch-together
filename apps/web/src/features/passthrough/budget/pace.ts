@@ -1,37 +1,58 @@
 /**
- * 送出配速：跟著片子走＋小幅追趕（附錄 C §4 條件 1；使用者決定 2026-12-02）。
+ * 送出配速：雙水位（附錄 C §4 條件 1；使用者決定 2026-12-02，類似 Twitch）。
  *
- * - `b_k`：這塊所屬時段 k 的局部位元率 = 該時段實際選用軌的片段位元組合計 × 8 ÷ 時段長。
- *   INIT、時段長 ≤ 0、或影像段大小未知（第二層還沒轉出）時用該層平均位元率 `b`。
- * - `f`：收看端最新 `aheadSeconds` 低於目標超前量 `min(10 秒, LEAD_S)`（含還沒有 status）時 1.05，否則 1.0。
- * - `rate = min(f × b_k, 上限, 100 Mbps)`；上限與 100 Mbps 由 `DataSender` 套用。
+ * - 超前量低於下限 `min(10 秒, LEAD_S)`：快速補，用預算上限送（單條 `pt-data` ≤ 100 Mbps）；
+ *   回到下限 + 1 秒以上才離開。還沒有 status 時當 0。
+ * - 介於下限與上限之間：依時段局部位元率 `b_k` 的 1.0 倍送。
+ * - 達到上限 `LEAD_S`：暫停送，等收看端播掉一些。
+ * - 起播（開播、跳轉、中途加入、缺資料暫停後）要先有 4 秒超前量（附錄 C §2、§3）。
  */
 import { LEAD_BYTES_DEFAULT, leadSeconds } from "../protocol/constants";
 import type { SegRow } from "../segment/segtable";
 
+/**
+ * 單條 SCTP DataChannel 的實務送出上限（bit/s）：Chrome 的 dcsctp 一次灌入 > 200 Mbps 會觸發
+ * 掉包與 RTO 指數退避（實測停頓 9 秒以上），連帶把共用的 `pt-ctl` 鎖死（BUG-005）。快速補也不超過它。
+ */
+export const MAX_CHANNEL_RATE_BPS = 100_000_000;
+
 export const PACE = {
-  steady: 1,
-  catchup: 1.05,
-  /** 目標超前量的上限（秒），實際為 `min(10, LEAD_S)`。 */
-  aheadTargetMaxS: 10,
+  /** 下限的上界（秒），實際為 `min(10, LEAD_S)`。 */
+  lowMaxS: 10,
+  /** 回到下限 + 這麼多秒才離開快速補，避免來回切換。 */
+  exitMarginS: 1,
+  /** 起播門檻（秒）。 */
+  startS: 4,
 } as const;
 
-/** 目標超前量 `A* = min(10 秒, LEAD_S)`。 */
-export function aheadTarget(
+export type PaceMode = "fill" | "steady" | "pause";
+
+/** 上限 `LEAD_S = min(20, LEAD_BYTES × 8 / b)`。 */
+export function aheadHigh(
   bitrateBps: number,
   leadBytes = LEAD_BYTES_DEFAULT,
 ): number {
-  return Math.min(PACE.aheadTargetMaxS, leadSeconds(leadBytes, bitrateBps));
+  return leadSeconds(leadBytes, bitrateBps);
 }
 
-/** 追趕倍數 `f`：超前量（秒）低於目標或未知時 1.05，回到目標以上就 1.0。 */
-export function paceFactor(
+/** 下限 `min(10 秒, LEAD_S)`。 */
+export function aheadLow(bitrateBps: number): number {
+  return Math.min(PACE.lowMaxS, aheadHigh(bitrateBps));
+}
+
+/** 依收看端回報的超前量（秒，未知當 0）與目前模式決定下一個模式。 */
+export function paceMode(
   aheadSeconds: number | null | undefined,
-  target: number,
-): number {
-  return aheadSeconds != null && aheadSeconds >= target
-    ? PACE.steady
-    : PACE.catchup;
+  previous: PaceMode,
+  low: number,
+  high: number,
+): PaceMode {
+  const ahead = aheadSeconds ?? 0;
+  if (ahead >= high) return "pause";
+  if (ahead < low) return "fill";
+  if (previous === "fill" && ahead < Math.min(low + PACE.exitMarginS, high))
+    return "fill";
+  return "steady";
 }
 
 /**

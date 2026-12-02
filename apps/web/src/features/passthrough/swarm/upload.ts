@@ -1,5 +1,4 @@
 import { ptLog } from "../protocol/debug";
-import { PACE } from "../budget/pace";
 import { DataSender } from "../host/sender";
 import {
   FRAME_HEADER_BYTES,
@@ -45,8 +44,6 @@ export class SwarmUpload {
       clock(): number;
       send(message: ViewerMessage): void;
       start(index: number): number | undefined;
-      /** 時段 `index` 的局部位元率 `b_k`（附錄 C §4 條件 1）；每塊 ≤ 1.05 × b_k（附錄 D §4）。 */
-      localBps?(index: number): number | undefined;
     },
   ) {}
 
@@ -78,8 +75,7 @@ export class SwarmUpload {
         if (start > now + 15) await sleep(start - now - 15);
       },
     );
-    // 轉送端不知道接收者的超前量，以允許的最高倍數為上限；合計由房主排程與接收端把關。
-    sender.paceFactor = PACE.catchup;
+    // 轉送端不知道接收者的超前量：只照邊配額送，合計由房主排程與接收端把關（附錄 D §4）。
     this.edges.set(peer, { link, sender, chunk, limit: 0, lastRequest: 0 });
     this.sendPeer(link, { type: "hello", chunk });
   }
@@ -205,7 +201,6 @@ export class SwarmUpload {
     edge.sender.enqueue({
       ...request,
       start,
-      localBps: this.options.localBps?.(request.index),
       ready: (piece) => loadPiece(piece) !== undefined,
       loadPiece,
       expires: () => this.expired(grant) || !this.active.has(grant.grantId),

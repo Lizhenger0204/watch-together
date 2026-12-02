@@ -3,8 +3,8 @@
  *
  * - 每次只送一塊；送完一塊重新挑下一塊（依片段開始時間，INIT 最優先），不在小塊中間插入。
  * - 配速：`vt` 不超前現在 15 ms 以上；每塊送出後 `vt += bytes × 8 / rate`；`vt` 最多落後現在 50 ms。
- *   `rate = min(paceFactor × 請求的局部位元率 b_k, capBps, 100 Mbps)`（附錄 C §4 條件 1）；
- *   請求沒帶 `localBps` 時只受 `capBps` 與 100 Mbps 限制。
+ *   雙水位（附錄 C §4 條件 1）：`fill` 用 `min(capBps, 100 Mbps)`；`steady` 用
+ *   `min(請求的局部位元率 b_k, capBps, 100 Mbps)`；`pause` 不開始新的小塊（已開始的送完）。
  * - 背壓：`bufferedAmount > 256 KiB` 時等 `bufferedamountlow`（門檻 64 KiB），且 `pt-ctl` 有待送資料時禮讓。
  * - `cancel` 在下一個小塊邊界生效；閘門關著時不送任何原片資料（附錄 H）。
  */
@@ -17,7 +17,7 @@ import {
   pieceCount,
 } from "../protocol/constants";
 import { FrameKind, framePiece, type Track } from "../protocol/frame";
-import { PACE } from "../budget/pace";
+import { MAX_CHANNEL_RATE_BPS, type PaceMode } from "../budget/pace";
 import type { PackagedSegment } from "./segment-store";
 
 type RequestRange = {
@@ -54,14 +54,6 @@ const HIGH_WATER = 256 * KiB;
 const LOW_WATER = 64 * KiB;
 /** `pt-ctl` 有待送資料時，每次禮讓等候的間隔（ms）。 */
 const CONTROL_YIELD_MS = 10;
-/**
- * 單條 SCTP DataChannel 的實務送出上限（bit/s）：
- * Chrome 的 dcsctp 在 500 Mbps 上傳設定下若一次灌入 > 200 Mbps（如 6×40M = 240 Mbps），
- * 會觸發 UDP 掉包與 SCTP RTO 指數退避（實測停頓 9 秒以上），連帶把共用的 `pt-ctl` 鎖死
- * 導致收看端 `silent` 降層。限速在 100 Mbps 內可維持穩定 98+ Mbps（見 dc-bench.txt），
- * 局部位元率很高的段落（`1.05 × b_k` > 100 Mbps）也以此為上限，不拖垮 `pt-ctl`。
- */
-const MAX_CHANNEL_RATE_BPS = 100_000_000;
 
 export class DataSender {
   private queue: SendRequest[] = [];
@@ -73,8 +65,7 @@ export class DataSender {
   sentBytes = 0;
   /** 預算或邊配額給的配速上限（bit/s）。 */
   capBps = Infinity;
-  /** 追趕倍數 `f`（1.0 或 1.05，`budget/pace.ts`）。 */
-  paceFactor: number = PACE.catchup;
+  private mode: PaceMode = "fill";
 
   constructor(
     private channel: RtcDataChannel,
@@ -157,7 +148,13 @@ export class DataSender {
     this.running = true;
     void this.run().finally(() => {
       this.running = false;
-      if (!this.stopped && this.gateOpen && this.pick()) this.pump();
+      if (
+        !this.stopped &&
+        this.gateOpen &&
+        this.mode !== "pause" &&
+        this.pick()
+      )
+        this.pump();
     });
   }
 
@@ -185,11 +182,24 @@ export class DataSender {
     }
   }
 
+  get paceMode(): PaceMode {
+    return this.mode;
+  }
+
+  /** 雙水位模式（`budget/pace.ts`）；離開 `pause` 時繼續送。 */
+  setMode(mode: PaceMode) {
+    if (mode === this.mode) return;
+    this.mode = mode;
+    if (mode !== "pause") this.pump();
+  }
+
   /** 這個請求此刻的配速（bit/s）。 */
   rateFor(request: Pick<SendRequest, "localBps">): number {
     const local =
-      request.localBps !== undefined && request.localBps > 0
-        ? this.paceFactor * request.localBps
+      this.mode === "steady" &&
+      request.localBps !== undefined &&
+      request.localBps > 0
+        ? request.localBps
         : Infinity;
     return Math.min(local, this.capBps, MAX_CHANNEL_RATE_BPS);
   }
@@ -203,7 +213,7 @@ export class DataSender {
 
   private async run() {
     for (;;) {
-      if (this.stopped || !this.gateOpen) return;
+      if (this.stopped || !this.gateOpen || this.mode === "pause") return;
       const request = this.pick();
       if (!request) return;
       const piece = this.nextPiece.get(request.reqId)!;

@@ -16,7 +16,6 @@ import {
   swarmControlSchema,
   type SourceAssignment,
 } from "../protocol/swarm-messages";
-import { slotBitrate } from "../budget/pace";
 import type { TrackId } from "../request/plan";
 import type { SegRow } from "../segment/segtable";
 import type {
@@ -101,12 +100,6 @@ export class ViewerSwarm {
     clock: () => this.binding?.hostClock() ?? Infinity,
     send: (message) => this.binding?.send(message),
     start: (index) => this.binding?.rows()[index]?.[0],
-    localBps: (index) => {
-      const sizes: number[] = [];
-      for (const [track, info] of this.binding?.segments().get(index) ?? [])
-        sizes[track] = info.size;
-      return slotBitrate(this.binding?.rows()[index], sizes, this.bitrate);
-    },
   });
   private listeners = new Set<() => void>();
   private view: ViewerSwarmView;

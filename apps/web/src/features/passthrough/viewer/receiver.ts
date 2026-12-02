@@ -17,7 +17,7 @@ import {
   type SegmentHolding,
   type TrackId,
 } from "../request/plan";
-import { PACE, slotBitrate } from "../budget/pace";
+import { aheadLow, MAX_CHANNEL_RATE_BPS, slotBitrate } from "../budget/pace";
 import type { SegRow } from "../segment/segtable";
 
 export interface SegInfo {
@@ -50,9 +50,12 @@ export interface ReceiverEnv {
   now(): number;
   /**
    * 送出串流的平均位元率（時段局部位元率 `b_k` 的後備）。設定時啟用跨來源閘門（附錄 D §4）：
-   * 房主在送時不向鄰居要、鄰居在送時不向房主要，鄰居各邊配額合計 ≤ 1.05 × b_k。
+   * 房主在送時不向鄰居要、鄰居在送時不向房主要，鄰居各邊配額合計 ≤ 雙水位的上限
+   * （超前量低於下限時 100 Mbps，否則 `b_k`）。
    */
   mediaBps?: number;
+  /** 自己此刻的超前量（秒）；省略當 0（快速補）。 */
+  ahead?(): number;
   sendReq(req: {
     reqId: number;
     index: number | null;
@@ -264,7 +267,8 @@ export class EpochReceiver {
       sizes,
       media,
     );
-    return total <= PACE.catchup * local * 1.001;
+    const filling = (this.env.ahead?.() ?? 0) < aheadLow(media);
+    return total <= (filling ? MAX_CHANNEL_RATE_BPS : local) * 1.001;
   }
 
   private request(

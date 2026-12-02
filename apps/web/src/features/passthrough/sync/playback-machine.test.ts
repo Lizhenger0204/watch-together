@@ -165,15 +165,28 @@ describe("PlaybackMachine (appendix C §2)", () => {
     ).toEqual([]);
   });
 
-  it("5. waitData when the 0.5 s needed from E is missing", () => {
+  it("5. waitData until the 4 s start buffer is there; while playing only 0.5 s; after a stall 4 s again", () => {
     const m = new PlaybackMachine();
-    const d = m.evaluate(input({ hasBuffer: (_at, s) => s < 0.5 }));
-    expect(d).toEqual({
+    const upTo = (seconds: number) =>
+      input({ hasBuffer: (_at, s) => s <= seconds });
+    // 起播門檻 4 秒（使用者決定 2026-12-02）。
+    expect(m.evaluate(upTo(3.9))).toEqual({
       state: "waitData",
       commands: [{ type: "pause" }],
       report: "buffering",
-      waitRange: { from: 50, to: 50.5 },
+      waitRange: { from: 50, to: 54 },
     });
+    expect(m.evaluate(upTo(4)).state).not.toBe("waitData");
+    // 播放中只要 0.5 秒。
+    expect(m.evaluate(upTo(0.5)).state).not.toBe("waitData");
+    expect(m.evaluate(upTo(0.4)).waitRange).toEqual({ from: 50, to: 50.5 });
+    // 缺資料暫停後要重新攢到 4 秒。
+    expect(m.evaluate(upTo(1)).state).toBe("waitData");
+    expect(m.evaluate(upTo(4)).state).not.toBe("waitData");
+    // 換定位世代也要重新攢。
+    expect(
+      m.evaluate({ ...upTo(1), epochKey: "1:2", seekKey: "1:2:0" }).state,
+    ).toBe("waitData");
   });
 
   it("6. seeks when behind ≥ 300 ms or ahead ≥ 3 s, at most once per second", () => {

@@ -275,7 +275,7 @@ it("splits low-bitrate pieces into ~100 ms frames so pacing stays smooth without
   expect(completed).toBe(1);
 });
 
-describe("follows the slot's local bitrate b_k × f (appendix C §4 condition 1, user decision 2026-12-02)", () => {
+describe("double watermark modes (appendix C §4 condition 1, user decision 2026-12-02)", () => {
   async function elapsedFor(
     setup: (sender: DataSender) => void,
     requests: { localBps?: number; bytes: number }[],
@@ -311,9 +311,9 @@ describe("follows the slot's local bitrate b_k × f (appendix C §4 condition 1,
   const MiB = 1024 * 1024;
   const ms = (bytes: number, bps: number) => ((bytes * 8) / bps) * 1000;
 
-  it("paces each request at its own slot rate: busy slots faster, quiet slots slower", async () => {
+  it("steady: paces each request at its own slot rate b_k (busy slots faster, quiet slots slower)", async () => {
     const elapsed = await elapsedFor(
-      (s) => (s.paceFactor = 1),
+      (s) => s.setMode("steady"),
       [
         { localBps: 80_000_000, bytes: 2 * MiB },
         { localBps: 10_000_000, bytes: 1 * MiB },
@@ -325,55 +325,60 @@ describe("follows the slot's local bitrate b_k × f (appendix C §4 condition 1,
     expect(elapsed).toBeLessThanOrEqual(ideal);
   });
 
-  it("sends 1.05× b_k while catching up and exactly b_k in steady state", async () => {
-    const steady = await elapsedFor(
-      (s) => (s.paceFactor = 1),
+  it("fill: ignores b_k and uses the budget ceiling, never above 100 Mbps per channel", async () => {
+    const fill = await elapsedFor(
+      (s) => {
+        s.capBps = 60_000_000;
+        s.setMode("fill");
+      },
       [{ localBps: 20_000_000, bytes: 4 * MiB }],
     );
-    const catchup = await elapsedFor(
-      (s) => (s.paceFactor = 1.05),
-      [{ localBps: 20_000_000, bytes: 4 * MiB }],
+    expect(fill).toBeGreaterThan(ms(4 * MiB, 60e6) - 40);
+    expect(fill).toBeLessThan(ms(4 * MiB, 60e6) + 1);
+    const channel = await elapsedFor(
+      (s) => s.setMode("fill"),
+      [{ localBps: 20_000_000, bytes: 2 * MiB }],
     );
-    expect(steady).toBeGreaterThan(ms(4 * MiB, 20e6) - 40);
-    expect(catchup).toBeGreaterThan(ms(4 * MiB, 21e6) - 40);
-    expect(catchup).toBeLessThan(ms(4 * MiB, 21e6) + 1);
-    // 追趕時不會超過 1.05 倍。
-    expect(steady / catchup).toBeLessThanOrEqual(1.05 + 0.01);
-  });
-
-  it("never exceeds the budget ceiling or the 100 Mbps channel cap, whatever b_k is", async () => {
+    // 沒有預算上限：照單通道 100 Mbps（BUG-005 的 dcsctp 停頓教訓）。
+    expect(channel).toBeGreaterThan(ms(2 * MiB, 100e6) - 40);
+    // steady 也不超過預算上限。
     const capped = await elapsedFor(
       (s) => {
-        s.paceFactor = 1.05;
         s.capBps = 10_000_000;
+        s.setMode("steady");
       },
       [{ localBps: 40_000_000, bytes: 1 * MiB }],
     );
     expect(capped).toBeGreaterThan(ms(1 * MiB, 10e6) - 40);
-    const channel = await elapsedFor(
-      (s) => (s.paceFactor = 1.05),
-      [{ localBps: 500_000_000, bytes: 2 * MiB }],
-    );
-    expect(channel).toBeGreaterThan(ms(2 * MiB, 100e6) - 40);
-    // 沒帶 b_k 的請求（例如 INIT 以外的舊呼叫端）只受上限約束。
-    const unhinted = await elapsedFor(
-      (s) => (s.capBps = 20_000_000),
-      [{ bytes: 1 * MiB }],
-    );
-    expect(unhinted).toBeGreaterThan(ms(1 * MiB, 20e6) - 40);
   });
 
-  it("applies a factor change to the next frame (exit catch-up mid-request)", () => {
-    const sender = new DataSender(new FakeRtcDataChannel("pt-data"), 65_536, {
+  it("pause: finishes the started piece, starts nothing new, and resumes when the mode changes", async () => {
+    const channel = new FakeRtcDataChannel("pt-data");
+    channel.open();
+    const sender = new DataSender(channel, 65_536, {
       now: () => 0,
       sleep: async () => {},
     });
-    sender.paceFactor = 1.05;
-    expect(sender.rateFor({ localBps: 40_000_000 })).toBeCloseTo(42_000_000);
-    sender.paceFactor = 1;
+    sender.setMode("pause");
+    sender.enqueue({
+      reqId: 1,
+      config: 1,
+      index: 0,
+      track: 0,
+      start: 0,
+      pieces: [0, 2],
+      localBps: 1_000_000,
+      load: async () => ({ bytes: new Uint8Array(300 * 1024), pieces: [] }),
+    });
+    for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
+    expect(sender.sentBytes).toBe(0);
+    sender.setMode("steady");
+    for (let i = 0; i < 50 && sender.sentBytes < 300 * 1024; i++)
+      await new Promise((r) => setImmediate(r));
+    expect(sender.sentBytes).toBe(300 * 1024);
+    expect(sender.paceMode).toBe("steady");
     expect(sender.rateFor({ localBps: 40_000_000 })).toBe(40_000_000);
-    sender.capBps = 30_000_000;
-    expect(sender.rateFor({ localBps: 40_000_000 })).toBe(30_000_000);
-    expect(sender.rateFor({})).toBe(30_000_000);
+    sender.setMode("fill");
+    expect(sender.rateFor({ localBps: 40_000_000 })).toBe(100_000_000);
   });
 });

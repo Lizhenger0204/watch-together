@@ -1,7 +1,7 @@
 /**
  * 房主端對收看者 `req` 訊息的檢查與組裝（附錄 F §2）。
  */
-import { indexBitrate } from "../budget/pace";
+import { indexBitrate, PACE } from "../budget/pace";
 import { PIECE_BYTES, pieceCount } from "../protocol/constants";
 import type { StateMessage, ViewerMessage } from "../protocol/messages";
 import { entriesAfter, entryAtOrBefore } from "../segment/segtable";
@@ -58,7 +58,7 @@ export function planPosition(input: {
         knIndex!);
   const until = waitExempt
     ? Math.min(t + ROOM_WAIT.bufferSeconds, end)
-    : t + rho * estimate.seconds + Math.min(1, Math.max(0, end - t));
+    : t + rho * estimate.seconds + Math.min(PACE.startS, Math.max(0, end - t));
   const waitMs = Number.isFinite(estimate.seconds)
     ? Math.round(
         Math.min(ENTRY_ESTIMATE_MAX_S, Math.max(0, estimate.seconds)) * 1000,

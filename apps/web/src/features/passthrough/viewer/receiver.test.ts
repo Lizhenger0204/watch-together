@@ -219,48 +219,60 @@ it("tracks partial frame progress so queued requests on an active source do not 
 
 it.each([
   [
-    "admits both neighbours when their edge quotas fit 1.05 × b_k",
+    "between the watermarks: admits both neighbours when the quotas fit b_k",
     1_000_000,
+    12,
     2,
   ],
   [
-    "defers the second neighbour when the quotas exceed 1.05 × b_k of this quiet slot",
+    "between the watermarks: defers the second neighbour above b_k of this quiet slot",
     1_500_000,
+    12,
     1,
   ],
-])("%s (cross-source total, appendix D §4)", (_name, edgeRateBps, expected) => {
-  const sent: string[] = [];
-  let nextReq = 0;
-  // 時段 2 秒、512 KiB → b_k ≈ 2.1 Mbps；全片平均 40 Mbps 不能拿來放寬。
-  const size = PIECE_BYTES * 2;
-  const receiver = new EpochReceiver(
-    1,
-    0,
+  [
+    "below the low watermark: fast fill admits both (cap 100 Mbps)",
+    1_500_000,
+    3,
     2,
-    [0],
-    [[0, 2, 3]],
-    new Map([[0, new Map([[0, { size, pieces: ["h0", "h1"] }]])]]),
-    new Map(),
-    true,
-    {
-      now: () => 0,
-      mediaBps: 40_000_000,
-      sourceCount: () => 2,
-      routes: () => [
-        { from: "peer-b", pieces: [0, 1], grantId: 1, edgeRateBps },
-        { from: "peer-c", pieces: [1, 2], grantId: 2, edgeRateBps },
-      ],
-      sendReq: ({ source }) => sent.push(source?.from ?? "host"),
-      sendCancel: () => {},
-      verify: async () => true,
-      append: async () => {},
-    },
-    () => ++nextReq,
-  );
-  receiver.plan({
-    aheadBytes: 0,
-    lead: { from: 0, seconds: 5, bytes: 4 * PIECE_BYTES },
-    urgent: { from: 0, to: 2 },
-  });
-  expect(sent).toEqual(["peer-b", "peer-c"].slice(0, expected));
-});
+  ],
+])(
+  "%s (cross-source total, appendix D §4)",
+  (_name, edgeRateBps, ahead, expected) => {
+    const sent: string[] = [];
+    let nextReq = 0;
+    // 時段 2 秒、512 KiB → b_k ≈ 2.1 Mbps；全片平均 40 Mbps 不能拿來放寬。
+    const size = PIECE_BYTES * 2;
+    const receiver = new EpochReceiver(
+      1,
+      0,
+      2,
+      [0],
+      [[0, 2, 3]],
+      new Map([[0, new Map([[0, { size, pieces: ["h0", "h1"] }]])]]),
+      new Map(),
+      true,
+      {
+        now: () => 0,
+        mediaBps: 40_000_000,
+        ahead: () => ahead,
+        sourceCount: () => 2,
+        routes: () => [
+          { from: "peer-b", pieces: [0, 1], grantId: 1, edgeRateBps },
+          { from: "peer-c", pieces: [1, 2], grantId: 2, edgeRateBps },
+        ],
+        sendReq: ({ source }) => sent.push(source?.from ?? "host"),
+        sendCancel: () => {},
+        verify: async () => true,
+        append: async () => {},
+      },
+      () => ++nextReq,
+    );
+    receiver.plan({
+      aheadBytes: 0,
+      lead: { from: 0, seconds: 5, bytes: 4 * PIECE_BYTES },
+      urgent: { from: 0, to: 2 },
+    });
+    expect(sent).toEqual(["peer-b", "peer-c"].slice(0, expected));
+  },
+);

@@ -17,8 +17,13 @@ import {
   type StateMessage,
   type ViewerMessage,
 } from "../protocol/messages";
-import { RELAY_VIDEO_BPS } from "../budget/allocate";
-import { aheadTarget, PACE, paceFactor } from "../budget/pace";
+import {
+  aheadHigh,
+  aheadLow,
+  MAX_CHANNEL_RATE_BPS,
+  paceMode,
+  type PaceMode,
+} from "../budget/pace";
 import { DataSender } from "./sender";
 import { AnnounceQueue, announceAround, announceRange } from "./announce";
 import { configMessages } from "./config-message";
@@ -28,9 +33,11 @@ import type { PeerEnv, PeerSource } from "./peer-session-types";
 export type { PeerEnv, PeerSource } from "./peer-session-types";
 import {
   DEMOTABLE,
+  gateOpenFor,
   HOST_TIMEOUTS,
   PERMANENT_LIVE,
   type Phase,
+  relayTranscodeOk,
 } from "./peer-session-rules";
 export { HOST_TIMEOUTS } from "./peer-session-rules";
 
@@ -281,11 +288,7 @@ export class HostPeerSession {
           this.env.onChange?.();
           this.applyBudget();
         }
-        if (this.sender)
-          this.sender.paceFactor = paceFactor(
-            m.aheadSeconds,
-            aheadTarget(this.source.bitrate),
-          );
+        this.pace(m.aheadSeconds);
         if (m.state === "stuck")
           this.send({ type: "reposition", config: m.config });
         this.awaitingClick = m.state === "awaitingClick";
@@ -358,25 +361,17 @@ export class HostPeerSession {
   }
 
   private transcodeOverRelay() {
-    return (
-      this.source?.tier === "transcode" &&
-      (this.source.videoBitrate ?? Infinity) <= RELAY_VIDEO_BPS
-    );
+    return relayTranscodeOk(this.source);
   }
 
   private gateOpen() {
-    const path = this.link.path();
-    return path === "direct" || (path === "relay" && this.transcodeOverRelay());
+    return gateOpenFor(this.link.path(), this.source);
   }
 
   private useRelay() {
     const next = this.source && this.env.nextSource?.(this, this.source);
     if (next === "wait") return this.arm(HOST_TIMEOUTS.transcode, "transcode");
-    if (
-      next?.tier === "transcode" &&
-      (next.videoBitrate ?? Infinity) <= RELAY_VIDEO_BPS
-    )
-      this.setSource(next);
+    if (next && relayTranscodeOk(next)) this.setSource(next);
     else this.fallback("relay");
   }
 
@@ -404,8 +399,20 @@ export class HostPeerSession {
   get waitParticipant(): boolean {
     return this.phase === "serving" && this.everAligned && !this.awaitingClick;
   }
+  /** 雙水位的模式（附錄 C §4 條件 1）；快速補的人平分剩下的預算（§5）。 */
+  private mode: PaceMode = "fill";
   get catchingUp() {
-    return !this.aligned;
+    return this.mode === "fill";
+  }
+
+  private pace(ahead: number | null) {
+    const b = this.source?.bitrate ?? 0;
+    const mode = paceMode(ahead, this.mode, aheadLow(b), aheadHigh(b));
+    if (mode === this.mode) return;
+    const refill = mode === "fill" || this.mode === "fill";
+    this.mode = mode;
+    this.sender?.setMode(mode);
+    if (refill) this.env.onChange?.();
   }
 
   /** 預算給的配速上限（附錄 C §5）；沒有預算分配時不設上限（只有 100 Mbps）。 */
@@ -438,10 +445,12 @@ export class HostPeerSession {
     if (this.position?.config === config && this.position.epoch === epoch)
       return this.send(this.position);
     this.env.onNewEpoch?.(this, epoch);
+    const refill = this.mode !== "fill";
+    this.mode = "fill";
     const cap = this.rate(true);
     if (cap === null) return;
-    // 新 epoch 的超前量從 0 起算，以 1.05 倍追趕（附錄 C §3、§4 條件 1）。
-    const r = Math.min(cap, PACE.catchup * source.bitrate);
+    // 新 epoch 的超前量從 0 起算：快速補（附錄 C §3、§4 條件 1）。
+    const r = Math.min(cap, MAX_CHANNEL_RATE_BPS);
     const planned = planPosition({
       source,
       state: this.env.state(),
@@ -472,7 +481,7 @@ export class HostPeerSession {
     }
     this.sender!.cancelWhere(() => true);
     this.sender!.capBps = cap;
-    this.sender!.paceFactor = PACE.catchup;
+    this.sender!.setMode("fill");
     this.sender!.setGate(this.gateOpen());
     this.position = {
       type: "position",
@@ -488,6 +497,7 @@ export class HostPeerSession {
     this.send(this.position);
     this.announceFrom(entry, until);
     this.arm(HOST_TIMEOUTS.position + waitMs, "position");
+    if (refill) this.env.onChange?.();
     if (this.phase === "ready") {
       this.phase = "serving";
       void this.link.setMediaPaused(true).catch(() => this.fallback("pause"));

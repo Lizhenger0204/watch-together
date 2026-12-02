@@ -77,6 +77,8 @@ export class ViewerLinkSession {
   private lastEpochAt = 0;
   private epochSeekId: number | null = null;
   private lastDriftMs: number | null = null;
+  /** 最近一次 status 的超前量（秒），給跨來源閘門判斷快速補（附錄 D §4）。 */
+  private ahead = 0;
   private lastDiag = "";
   private wait = new WaitDriver(
     () => this.state,
@@ -332,6 +334,7 @@ export class ViewerLinkSession {
     this.receiver = createLinkReceiver({
       position: m,
       mediaBps: config.bitrate,
+      ahead: () => this.ahead,
       sink,
       rows: this.rows,
       segments: this.segs,
@@ -496,6 +499,7 @@ export class ViewerLinkSession {
     this.lastDriftMs = result.driftMs;
     if (!this.config || !this.receiver || !this.sink) return;
     const E = result.expected;
+    this.ahead = E === null ? 0 : this.sink.aheadSeconds(E);
     if (E !== null)
       this.env.swarm?.sample(
         E,

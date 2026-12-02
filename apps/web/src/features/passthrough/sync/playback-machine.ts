@@ -19,6 +19,8 @@ export const SYNC = {
   seekTimeout: 5_000,
   hostPausedTolerance: 0.05,
   needBuffer: 0.5,
+  /** 起播門檻（秒）：本 epoch 還沒開始播、或剛因缺資料暫停時（使用者決定 2026-12-02）。 */
+  startBuffer: 4,
   seekFailuresForStuck: 2,
 } as const;
 
@@ -97,6 +99,8 @@ export class PlaybackMachine {
   private intent = "";
   private endedSeekDone = false;
   private stuckEpoch: string | null = null;
+  /** 已達起播門檻的定位世代；缺資料暫停時清掉，下次要重新攢到 4 秒。 */
+  private primed: string | null = null;
   private failureEpoch = "";
 
   /** 意圖改變（附錄 C §2）：作廢 hold 喚醒。 */
@@ -227,19 +231,20 @@ export class PlaybackMachine {
           : null;
       return { state: "hostPaused", commands, report, waitRange };
     }
-    // 5. waitData
-    if (!input.hasBuffer(input.expected, SYNC.needBuffer)) {
+    // 5. waitData（起播門檻 4 秒，播放中 0.5 秒）
+    const need =
+      this.primed === input.epochKey ? SYNC.needBuffer : SYNC.startBuffer;
+    if (!input.hasBuffer(input.expected, need)) {
       pause();
+      this.primed = null;
       return {
         state: "waitData",
         commands,
         report: report ?? "buffering",
-        waitRange: {
-          from: input.expected,
-          to: input.expected + SYNC.needBuffer,
-        },
+        waitRange: { from: input.expected, to: input.expected + need },
       };
     }
+    this.primed = input.epochKey;
     // 6. seek
     if (
       (drift <= -SYNC.lagSeek || drift >= SYNC.leadSeek) &&

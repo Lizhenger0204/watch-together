@@ -1,6 +1,12 @@
 import type { Member, Mode, ServerMessage } from "@project/shared";
 import type { SignalAck } from "../../../lib/signal";
-import { aheadTarget, paceFactor, slotBitrate } from "../budget/pace";
+import {
+  aheadHigh,
+  aheadLow,
+  MAX_CHANNEL_RATE_BPS,
+  paceMode,
+  slotBitrate,
+} from "../budget/pace";
 import type { HostPeerSession } from "../host/peer-session";
 import { pieceCount, pieceSize } from "../protocol/constants";
 import type { StateMessage, ViewerMessage } from "../protocol/messages";
@@ -421,14 +427,20 @@ export class SwarmHost {
               : Math.max(now + 1500, until),
         };
       });
-    // 每人跨來源合計 ≤ f × b_k（附錄 D §4、C §4 條件 1）。
+    // 每人跨來源合計照雙水位：快速補 ≤ 100 Mbps，其餘 ≤ b_k（附錄 D §4、C §4 條件 1）。
     const mediaBps = session.currentSource?.bitrate ?? 0;
     const trackBytes: number[] = [];
     for (const t of segment.tracks) trackBytes[t.track] = t.size;
     const localBps = slotBitrate(row, trackBytes, mediaBps);
     const maxReceiveBps = (id: string) =>
-      localBps *
-      paceFactor(this.lastStatus.get(id)?.aheadSeconds, aheadTarget(mediaBps));
+      paceMode(
+        this.lastStatus.get(id)?.aheadSeconds,
+        "steady",
+        aheadLow(mediaBps),
+        aheadHigh(mediaBps),
+      ) === "fill"
+        ? MAX_CHANNEL_RATE_BPS
+        : localBps;
     const sourceLists = new Map<string, SourceAssignment[]>();
     for (const id of ordered) sourceLists.set(id, []);
     for (const t of segment.tracks) {
