@@ -1,4 +1,5 @@
 import type { EncodingTarget } from "@project/shared";
+import type { PeerSource } from "./peer-session-types";
 import type { SourceModel } from "./source-model";
 
 export type RoomTarget = Pick<EncodingTarget, "targetHeight" | "maxBitrate"> & {
@@ -21,13 +22,18 @@ export function frameRateLimit(model: SourceModel, target: RoomTarget) {
   return fps != null && model.video.frameRate > fps ? fps : null;
 }
 
-export function belowSource(model: SourceModel, target: RoomTarget): boolean {
+export function belowSource(
+  model: SourceModel,
+  target: RoomTarget,
+  delivery?: Pick<PeerSource, "videoHeight" | "videoBitrate">,
+): boolean {
   const entry = model.video.entry;
+  const height =
+    delivery?.videoHeight ?? (entry.kind === "video" ? entry.height : 0);
+  const bitrate = delivery?.videoBitrate ?? model.bitrate;
   return (
-    (entry.kind === "video" &&
-      target.targetHeight !== null &&
-      target.targetHeight < entry.height) ||
+    (target.targetHeight !== null && target.targetHeight < height) ||
     frameRateLimit(model, target) !== null ||
-    (!target.sourceBitrate && target.maxBitrate < model.bitrate)
+    (!target.sourceBitrate && target.maxBitrate < bitrate)
   );
 }

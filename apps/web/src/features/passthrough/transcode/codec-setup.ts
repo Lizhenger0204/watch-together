@@ -10,7 +10,12 @@
  */
 
 export type TranscodeFailureKind =
-  "decoder" | "decoder-no-output" | "encoder" | "error" | "framerate";
+  | "decoder"
+  | "decoder-no-output"
+  | "decoder-incomplete"
+  | "encoder"
+  | "error"
+  | "framerate";
 
 export class TranscodeError extends Error {
   constructor(

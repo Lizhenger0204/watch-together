@@ -51,6 +51,7 @@ export interface SourceModel {
   video: SourceTrack & {
     entries: number[];
     frameSeconds: number;
+    /** 可信幀率、量化誤差下的上界，或未知時的 Infinity。 */
     frameRate: number;
     lastFrameSeconds: number;
   };

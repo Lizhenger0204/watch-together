@@ -32,7 +32,7 @@ import { HostStateTracker } from "./host-state";
 import { HostPeerSession, type PeerSource } from "./peer-session";
 import { SegmentStore } from "./segment-store";
 import { openSource } from "./source-model";
-import { sameRoomTarget, type RoomTarget } from "./source-quality";
+import { belowSource, sameRoomTarget, type RoomTarget } from "./source-quality";
 
 export type { MemberTier, PassthroughHostView } from "./engine-view";
 
@@ -124,6 +124,18 @@ export class PassthroughHost {
     if (changed) {
       this.rejectedOriginal = new WeakMap();
       this.pendingRetryLive = true;
+      // 新片還在分析，房間層沒有來源時，連線可能仍能要求舊片段。
+      if (this.view.analyzing) {
+        for (const session of this.sessions.values()) {
+          const current = session.currentSource;
+          if (
+            session.tier !== "live" &&
+            current &&
+            belowSource(current.model, target, current)
+          )
+            session.retry(null, "transcode-pending");
+        }
+      }
     }
     this.transcode.setTarget(target);
     if (!this.transcode.pending) {
