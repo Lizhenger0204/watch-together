@@ -2,7 +2,7 @@
  * 加入與跳轉的入口選擇（ADR 0007 附錄 C §3）。
  *
  * 模型：從入口 K 起送，經過 T 秒已送 `r·T / b` 秒的媒體；開播條件是已送量涵蓋
- * 「房主位置之後 X 秒」，`X = min(4, 片尾 − t)`（起播門檻，使用者決定 2026-12-02）。
+ * 「房主位置之後 X 秒」，`X = min(T_start, 片尾 − t)`（起播門檻，使用者決定 2026-12-02）。
  */
 import { PACE } from "../budget/pace";
 
@@ -12,6 +12,7 @@ export const ENTRY_ESTIMATE_MAX_S = 10;
 export interface EntryCandidate {
   time: number;
   duration?: number;
+  startS?: number;
 }
 
 export interface EntryEstimateInput {
@@ -48,8 +49,9 @@ const FULL_SEGMENT_MARGIN_S = 0.35;
 
 export function estimateEntry(input: EntryEstimateInput): EntryEstimate {
   const { t, rho, b, r, end, kp, kn } = input;
+  const startS = input.startS ?? PACE.startS;
   const remaining = Math.max(0, end - t);
-  const X = Math.min(input.startS ?? PACE.startS, remaining);
+  const X = Math.min(startS, remaining);
   let tp = Infinity;
   if (kp !== null && r > rho * b) tp = ((t - kp + X) * b) / (r - rho * b);
 
@@ -60,11 +62,15 @@ export function estimateEntry(input: EntryEstimateInput): EntryEstimate {
         ? [{ time: kn }]
         : [];
 
-  const evalNext = (k: number, minBuffer: number) => {
+  const evalNext = (k: number, minBuffer: number, remAtK: number) => {
     if (!(rho > 0) || !(k > t)) return Infinity;
     const d = (k - t) / rho;
     if ((r * d) / b >= minBuffer) return d;
-    if (r > rho * b) return ((minBuffer - rho * d) * b) / (r - rho * b);
+    if (r > rho * b) {
+      const tFull = ((minBuffer - rho * d) * b) / (r - rho * b);
+      const tEnd = (remAtK * b) / r;
+      return Math.max(d, Math.min(tFull, tEnd));
+    }
     return Infinity;
   };
 
@@ -75,14 +81,14 @@ export function estimateEntry(input: EntryEstimateInput): EntryEstimate {
       let bestTime = Infinity;
       let bestEntry: number | null = null;
       for (const c of candidates) {
+        // 未來入口的起播門檻依「該候選入口的預計開播位置」截到片尾，避免片尾可播入口被誤判降層。
+        const remAtK = Math.max(0, end - c.time);
+        const xk = Math.min(c.startS ?? startS, remAtK);
         const minBuf =
           preferFull && c.duration !== undefined
-            ? Math.min(
-                Math.max(X, c.duration + FULL_SEGMENT_MARGIN_S),
-                remaining,
-              )
-            : X;
-        const sec = evalNext(c.time, minBuf);
+            ? Math.min(Math.max(xk, c.duration + FULL_SEGMENT_MARGIN_S), remAtK)
+            : xk;
+        const sec = evalNext(c.time, minBuf, remAtK);
         if (sec < bestTime) {
           bestTime = sec;
           bestEntry = c.time;

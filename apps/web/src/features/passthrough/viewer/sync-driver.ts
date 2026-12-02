@@ -23,6 +23,8 @@ export interface SyncContext {
   frame: number;
   lastFrame: number;
   epochKey: string;
+  /** 動態起播門檻（秒）；省略用預設 4 秒。 */
+  startBuffer?(at: number): number;
 }
 
 export interface SyncResult {
@@ -32,6 +34,8 @@ export interface SyncResult {
   driftMs: number | null;
   lagMs: number | null;
   aligned: boolean;
+  /** 本次房主跳轉（`seekId`）是否已呈現對齊影格。 */
+  seekAligned: boolean;
   playing: boolean;
   /** 狀態機此刻的狀態（診斷用）。 */
   state: string;
@@ -51,6 +55,8 @@ export class SyncDriver {
   private readonly cleanup: (() => void)[] = [];
   private seekKey = "";
   private lagKey = "";
+  private canReveal = false;
+  private readonly opacity: string;
   armed = false;
   onBlocked: (() => void) | null = null;
   onWake: (() => void) | null = null;
@@ -61,6 +67,9 @@ export class SyncDriver {
   onSeeked: (() => void) | null = null;
 
   constructor(private readonly video: HTMLVideoElement) {
+    this.opacity = video.style.opacity;
+    // Chrome 會在 MSE 補滿前先解出暫停影格；等起播門檻和對齊同時成立才顯示。
+    video.style.opacity = "0";
     const invalidate = () => this.display.invalidate();
     for (const type of [
       "pause",
@@ -98,7 +107,13 @@ export class SyncDriver {
     if (isAligned(mediaTime, this.lastEntry, this.lastExpected)) {
       this.alignedKey = this.currentEpochKey;
       this.seekAlignedKey = this.lagKey;
+      this.revealAligned();
     }
+  }
+
+  private revealAligned() {
+    if (this.canReveal && this.seekAlignedKey === this.lagKey)
+      this.video.style.opacity = this.opacity;
   }
 
   private currentEpochKey = "";
@@ -108,7 +123,12 @@ export class SyncDriver {
     this.currentEpochKey = ctx.epochKey;
     const state = ctx.state;
     // 跳轉識別含 waitId（附錄 C §2）；落後量的「本次跳轉已對齊」只看 seekId（附錄 I §1）。
-    this.lagKey = `${ctx.epochKey}:${state?.seekId ?? 0}`;
+    const lagKey = `${ctx.epochKey}:${state?.seekId ?? 0}`;
+    if (lagKey !== this.lagKey) {
+      v.style.opacity = "0";
+      this.canReveal = false;
+      this.lagKey = lagKey;
+    }
     this.seekKey = `${this.lagKey}:${state?.waitId ?? ""}`;
     const display = this.display.displayTime({
       now: performance.now(),
@@ -146,13 +166,19 @@ export class SyncDriver {
       endReached: ctx.endReached,
       seekKey: this.seekKey,
       epochKey: ctx.epochKey,
+      seekId: state?.seekId ?? 0,
+      startBuffer: ctx.startBuffer,
     });
+    this.canReveal =
+      this.machine.isPrimed(this.lagKey) ||
+      (decision.state === "ended" && ctx.endReached);
+    this.revealAligned();
     for (const command of decision.commands) this.apply(command);
     const aligned = this.alignedKey === ctx.epochKey;
+    const seekAligned = this.seekAlignedKey === this.lagKey;
     let lagMs: number | null = null;
     if (expected !== null && state) {
-      const p =
-        this.seekAlignedKey === this.lagKey ? display : state.seekTarget;
+      const p = seekAligned ? display : state.seekTarget;
       lagMs = Math.max(0, expected - p) * 1000;
     }
     return {
@@ -162,6 +188,7 @@ export class SyncDriver {
       driftMs: expected === null ? null : (display - expected) * 1000,
       lagMs,
       aligned,
+      seekAligned,
       playing: !v.paused,
       waitRange: decision.waitRange,
       state: decision.state,
@@ -205,6 +232,7 @@ export class SyncDriver {
   }
 
   destroy() {
+    this.video.style.opacity = this.opacity;
     if (this.wakeTimer) clearTimeout(this.wakeTimer);
     for (const fn of this.cleanup) fn();
   }

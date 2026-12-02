@@ -4,11 +4,13 @@ import { estimateEntry } from "../sync/entry-select";
 import {
   aheadHigh,
   aheadLow,
+  fitsMinimumStartBuffer,
   indexBitrate,
   PACE,
   paceMode,
   type PaceMode,
   slotBitrate,
+  startBufferSeconds,
 } from "./pace";
 
 const M = 1_000_000;
@@ -96,6 +98,17 @@ describe("double watermark (user decision 2026-12-02)", () => {
     expect(paceMode(6.7, "fill", 6.7, 6.7)).toBe("pause");
     expect(paceMode(6.6, "pause", 6.7, 6.7)).toBe("fill");
   });
+});
+
+it("starts with 4 s by default and scales to the local rate after a quota reduction", () => {
+  const bytes = 20 * 1024 * 1024;
+  expect(startBufferSeconds(78 * M)).toBe(4);
+  expect(startBufferSeconds(40 * M, bytes)).toBeCloseTo(3.77);
+  expect(startBufferSeconds(78 * M, bytes)).toBeCloseTo(1.94);
+  expect(startBufferSeconds(180 * M, bytes)).toBe(1);
+  expect(fitsMinimumStartBuffer(180 * M, bytes, 1)).toBe(true);
+  expect(fitsMinimumStartBuffer(210 * M, bytes, 1)).toBe(false);
+  expect(fitsMinimumStartBuffer(210 * M, bytes, 0.9)).toBe(true);
 });
 
 describe("entry choice with the 4 s start threshold (appendix C §3)", () => {

@@ -22,7 +22,7 @@ export interface BudgetViewer {
   id: string;
   /** `max(能力允許的最高層, 降層紀錄)`。 */
   candidate: Tier;
-  /** 尚未開播，或超前 < 5 秒。 */
+  /** 目前正在快速補。 */
   catchingUp: boolean;
   /** 經 TURN（原片閘門關著，附錄 H）：不收原片，先扣第二層預留 `R_T`，放不下就第三層。 */
   relayed?: boolean;
@@ -48,7 +48,7 @@ export interface BudgetSeat {
   reserveBps: number;
   /**
    * 第一、二層的配速上限（穩態預留 + A 份額；經 TURN 為穩態預留）；實際配速是
-   * `min(f × b_k, 上限, 100 Mbps)`（附錄 C §4 條件 1）。第三層為 null（WebRTC 頻寬估計自行調整）。
+   * 依雙水位決定（附錄 C §4 條件 1）。第三層為 null（WebRTC 頻寬估計自行調整）。
    */
   rateBps: number | null;
 }

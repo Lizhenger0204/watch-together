@@ -75,8 +75,17 @@ export class SwarmUpload {
         if (start > now + 15) await sleep(start - now - 15);
       },
     );
-    // 轉送端不知道接收者的超前量：只照邊配額送，合計由房主排程與接收端把關（附錄 D §4）。
-    this.edges.set(peer, { link, sender, chunk, limit: 0, lastRequest: 0 });
+    // 每筆指派以自己的 localBps（grant.edgeRateBps）配速；整條邊只在房主送 `edge` 時統一收斂上限，
+    // 避免新 grant 覆蓋同邊已排隊段落的配額，同時在接收者進入穩態後立刻約束舊 grant。
+    sender.setMode("steady");
+    sender.capBps = this.rateBps > 0 ? this.rateBps : Infinity;
+    this.edges.set(peer, {
+      link,
+      sender,
+      chunk,
+      limit: Infinity,
+      lastRequest: 0,
+    });
     this.sendPeer(link, { type: "hello", chunk });
   }
 
@@ -96,7 +105,6 @@ export class SwarmUpload {
     )
       return;
     this.grants.set(grant.grantId, grant);
-    this.edgeRate(grant.to, grant.edgeRateBps);
     this.options.send({ type: "granted", grantId: grant.grantId });
   }
 
@@ -201,6 +209,7 @@ export class SwarmUpload {
     edge.sender.enqueue({
       ...request,
       start,
+      localBps: grant.edgeRateBps,
       ready: (piece) => loadPiece(piece) !== undefined,
       loadPiece,
       expires: () => this.expired(grant) || !this.active.has(grant.grantId),

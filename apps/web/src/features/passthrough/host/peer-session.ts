@@ -8,7 +8,6 @@
 import { ptLog } from "../protocol/debug";
 import type { HostPeerLink, RtcDataChannel } from "../../transport";
 import {
-  LEAD_BYTES_DEFAULT,
   localChunkLimit,
   negotiatedChunk,
   PASSTHROUGH_VERSION,
@@ -18,24 +17,18 @@ import {
   type StateMessage,
   type ViewerMessage,
 } from "../protocol/messages";
-import {
-  aheadHigh,
-  aheadLow,
-  MAX_CHANNEL_RATE_BPS,
-  paceMode,
-  type PaceMode,
-} from "../budget/pace";
+import { MAX_CHANNEL_RATE_BPS, type PaceMode } from "../budget/pace";
 import { DataSender } from "./sender";
 import { AnnounceQueue, announceAround, announceRange } from "./announce";
 import { configMessages } from "./config-message";
 import { HostControlChannel } from "./peer-control";
+import { PeerPace } from "./peer-pace";
 import { buildSendRequest, planPosition } from "./peer-request";
 import type { PeerEnv, PeerSource } from "./peer-session-types";
 export type { PeerEnv, PeerSource } from "./peer-session-types";
 import {
   DEMOTABLE,
   gateOpenFor,
-  halveLeadBytes,
   HOST_TIMEOUTS,
   PERMANENT_LIVE,
   type Phase,
@@ -57,8 +50,7 @@ export class HostPeerSession {
   private readonly announcer: AnnounceQueue;
   private maxReqId = -1;
   private aligned = false;
-  private quotas = 0;
-  private leadBytes = LEAD_BYTES_DEFAULT;
+  private readonly paceTracker = new PeerPace();
   private permanentLive = false;
   /** 沒有來源（`source === null`）或目前第三層的原因。 */
   private liveReason = "no-source";
@@ -174,9 +166,8 @@ export class HostPeerSession {
     this.position = null;
     this.announcer.clear();
     this.aligned = false;
-    // 換 config：quota 次數（附錄 F §2「同一 config 第 3 次」）與能力判斷重新來過。
-    this.quotas = 0;
-    this.leadBytes = LEAD_BYTES_DEFAULT;
+    // 換 config：quota 次數（附錄 F §2「同一 config 第 3 次」）、LEAD_BYTES 與能力判斷重新來過。
+    this.paceTracker.resetConfig();
     this.capable = false;
   }
 
@@ -293,7 +284,7 @@ export class HostPeerSession {
           this.env.onChange?.();
           this.applyBudget();
         }
-        this.pace(m.aheadSeconds);
+        this.pace(m.aheadSeconds, m.state === "buffering");
         if (m.state === "stuck")
           this.send({ type: "reposition", config: m.config });
         this.awaitingClick = m.state === "awaitingClick";
@@ -317,8 +308,11 @@ export class HostPeerSession {
         return;
       }
       case "quota":
-        this.leadBytes = halveLeadBytes(this.leadBytes);
-        if (++this.quotas >= 3) return this.demote("quota");
+        if (
+          this.paceTracker.onQuota(m, this.source?.config, this.epoch) ===
+          "demote"
+        )
+          return this.demote("quota");
         return;
       case "fail":
         return DEMOTABLE.has(m.reason)
@@ -408,22 +402,21 @@ export class HostPeerSession {
     return this.phase === "serving" && this.everAligned && !this.awaitingClick;
   }
   /** 雙水位的模式（附錄 C §4 條件 1）；快速補的人平分剩下的預算（§5）。 */
-  private mode: PaceMode = "fill";
-  get catchingUp() {
-    return this.mode === "fill";
+  get paceMode(): PaceMode {
+    return this.paceTracker.mode;
   }
 
-  private pace(ahead: number | null) {
-    const b = this.source?.bitrate ?? 0;
-    const mode = paceMode(
+  get catchingUp() {
+    return this.paceTracker.catchingUp;
+  }
+
+  private pace(ahead: number | null, buffering: boolean) {
+    const { changed, refill, mode } = this.paceTracker.update(
       ahead,
-      this.mode,
-      aheadLow(b, this.leadBytes),
-      aheadHigh(b, this.leadBytes),
+      this.source?.bitrate ?? 0,
+      buffering,
     );
-    if (mode === this.mode) return;
-    const refill = mode === "fill" || this.mode === "fill";
-    this.mode = mode;
+    if (!changed) return;
     this.sender?.setMode(mode);
     if (refill) this.env.onChange?.();
   }
@@ -458,8 +451,7 @@ export class HostPeerSession {
     if (this.position?.config === config && this.position.epoch === epoch)
       return this.send(this.position);
     this.env.onNewEpoch?.(this, epoch);
-    const refill = this.mode !== "fill";
-    this.mode = "fill";
+    const refill = this.paceTracker.enterNewEpoch();
     const cap = this.rate(true);
     if (cap === null) return;
     // 新 epoch 的超前量從 0 起算：快速補（附錄 C §3、§4 條件 1）。
@@ -471,6 +463,7 @@ export class HostPeerSession {
       memberId: this.link.memberId,
       rateBps: r,
       hostRate: this.env.hostRate?.(),
+      leadBytes: this.paceTracker.leadBytes,
     });
     if (!planned) return this.demote("entry");
     const { entry, until, waitMs } = planned;

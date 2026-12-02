@@ -133,7 +133,7 @@ describe("PlaybackMachine (appendix C §2)", () => {
     ]);
   });
 
-  it("4. hostPaused: pause; jump to E when off by > 50 ms and E is buffered; never holds", () => {
+  it("4. hostPaused: pause and jump only when the new target has enough buffer", () => {
     const m = new PlaybackMachine();
     expect(
       m.evaluate(input({ hostPlaying: false, display: 50.03 })).commands,
@@ -152,7 +152,7 @@ describe("PlaybackMachine (appendix C §2)", () => {
           hasBuffer: () => false,
         }),
       ).waitRange,
-    ).toEqual({ from: 50, to: 50.5 });
+    ).toEqual({ from: 50, to: 54 });
     expect(
       m2.evaluate(
         input({
@@ -187,6 +187,25 @@ describe("PlaybackMachine (appendix C §2)", () => {
     expect(
       m.evaluate({ ...upTo(1), epochKey: "1:2", seekKey: "1:2:0" }).state,
     ).toBe("waitData");
+  });
+
+  it("gates a same-epoch host seek on the local start threshold", () => {
+    const m = new PlaybackMachine();
+    expect(m.evaluate(input()).state).toBe("play");
+    const jumped = input({
+      display: 45,
+      seekId: 1,
+      seekKey: "1:1:1",
+      startBuffer: () => 1.9,
+      hostPlaying: false,
+      paused: true,
+      hasBuffer: (_at, seconds) => seconds <= 1.8,
+    });
+    expect(m.evaluate(jumped).waitRange).toEqual({ from: 50, to: 51.9 });
+    expect(
+      m.evaluate({ ...jumped, hasBuffer: (_at, seconds) => seconds <= 1.9 })
+        .commands,
+    ).toEqual([{ type: "seek", to: 50 }]);
   });
 
   it("6. requires the 4 s start buffer at the seek target before an unprimed epoch seeks", () => {

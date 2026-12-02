@@ -17,7 +17,7 @@ import type { SegRow } from "../segment/segtable";
 import type { ViewerSwarm } from "../swarm/viewer";
 import { ViewerControlChannel } from "./control-channel";
 import { bindSwarm, createLinkReceiver } from "./link-receiver";
-import { stepReceiver } from "./receiver-step";
+import { stepReceiver, viewerStartBuffer } from "./receiver-step";
 import { isTypeSupported, MseSink } from "./mse-sink";
 import type { EpochReceiver, SegInfo } from "./receiver";
 import { buildStatus, helloMessage } from "./status";
@@ -424,6 +424,13 @@ export class ViewerLinkSession {
     const entryTime = receiver
       ? effectiveEntryTime(this.rows, receiver.entry, config.start)
       : 0;
+    const start = viewerStartBuffer(
+      this.rows,
+      receiver,
+      config.bitrate ?? 0,
+      this.leadBytes,
+      end,
+    );
     const result = sync.tick({
       state: this.state,
       offset: estimate?.offset ?? null,
@@ -442,7 +449,9 @@ export class ViewerLinkSession {
       frame: config.frame ?? 1 / 30,
       lastFrame: config.lastFrame ?? end - (config.frame ?? 1 / 30),
       epochKey: `${config.config}:${this.epoch}`,
+      startBuffer: start.seconds,
     });
+    if (start.blocked(result.waitRange)) return this.fail("quota");
     this.lastDiag = logSync(this.lastDiag, result, this.epoch, now(), {
       t: this.env.video()?.currentTime ?? 0,
       receiver,

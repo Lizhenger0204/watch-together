@@ -5,9 +5,13 @@
  *   回到下限 + 1 秒以上才離開。還沒有 status 時當 0。
  * - 介於下限與上限之間：依時段局部位元率 `b_k` 的 1.0 倍送。
  * - 達到上限 `LEAD_S`：暫停送，等收看端播掉一些。
- * - 起播（開播、跳轉、中途加入、缺資料暫停後）要先有 4 秒超前量（附錄 C §2、§3）。
+ * - 起播通常要先有 4 秒超前量（附錄 C §2、§3）。
  */
-import { LEAD_BYTES_DEFAULT, leadSeconds } from "../protocol/constants";
+import {
+  LEAD_BYTES_DEFAULT,
+  leadSeconds,
+  MAX_SEGMENT_BYTES,
+} from "../protocol/constants";
 import type { SegRow } from "../segment/segtable";
 
 /**
@@ -21,8 +25,9 @@ export const PACE = {
   lowMaxS: 10,
   /** 回到下限 + 這麼多秒才離開快速補，避免來回切換。 */
   exitMarginS: 1,
-  /** 起播門檻（秒）。 */
+  /** 起播門檻範圍（秒）。 */
   startS: 4,
+  minStartS: 1,
 } as const;
 
 export type PaceMode = "fill" | "steady" | "pause";
@@ -41,6 +46,29 @@ export function aheadLow(
   leadBytes = LEAD_BYTES_DEFAULT,
 ): number {
   return Math.min(PACE.lowMaxS, aheadHigh(bitrateBps, leadBytes));
+}
+
+/**
+ * 起播門檻（秒）：保留 10% 超前空間給整段附加及 VBR 波動（附錄 C §2）。
+ */
+export function startBufferSeconds(
+  bitrateBps: number,
+  leadBytes = LEAD_BYTES_DEFAULT,
+): number {
+  if (!(bitrateBps > 0)) return PACE.startS;
+  return Math.min(
+    PACE.startS,
+    Math.max(PACE.minStartS, (leadBytes * 8 * 0.9) / bitrateBps),
+  );
+}
+
+export function fitsMinimumStartBuffer(
+  bitrateBps: number,
+  leadBytes: number,
+  remainingSeconds: number,
+): boolean {
+  const seconds = Math.min(PACE.minStartS, remainingSeconds);
+  return (bitrateBps * seconds) / 8 <= leadBytes + MAX_SEGMENT_BYTES;
 }
 
 /** 依收看端回報的超前量（秒，未知當 0）與目前模式決定下一個模式。 */

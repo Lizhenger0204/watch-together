@@ -71,6 +71,10 @@ export interface PlaybackInput {
   seekKey: string;
   /** 目前的定位世代（`config:epoch`）：回報 stuck 之後，換了世代才再嘗試跳轉。 */
   epochKey: string;
+  /** 房主跳轉序號（`state.seekId`）；變更時即使沿用同一個 epoch 也要重新套用起播門檻。省略時取 `seekKey` 第 3 段。 */
+  seekId?: number;
+  /** 依落點求局部起播門檻，預設 4 秒。 */
+  startBuffer?(at: number): number;
 }
 
 export interface Decision {
@@ -139,6 +143,10 @@ export class PlaybackMachine {
     commands.push({ type: "seek", to });
   }
 
+  isPrimed(key: string): boolean {
+    return this.primed === key;
+  }
+
   evaluate(input: PlaybackInput): Decision {
     const commands: Command[] = [];
     const pause = () => {
@@ -147,6 +155,19 @@ export class PlaybackMachine {
     const R = input.rate;
     const drift = input.display - input.expected;
     const report: Decision["report"] = null;
+    const seekPart =
+      input.seekId !== undefined
+        ? String(input.seekId)
+        : (input.seekKey.split(":")[2] ?? "");
+    const primeKey = `${input.epochKey}:${seekPart}`;
+    const startNeed = (at: number) =>
+      input.startBuffer?.(at) ?? SYNC.startBuffer;
+    const needAt = (at: number) =>
+      this.primed === primeKey ? SYNC.needBuffer : startNeed(at);
+    const rangeFrom = (from: number, seconds: number) => ({
+      from,
+      to: Math.max(from, Math.min(from + seconds, input.end)),
+    });
 
     // 1. notReady
     if (!input.hasEntryData || !input.clockValid) {
@@ -218,22 +239,26 @@ export class PlaybackMachine {
       }
       return { state: "ended", commands, report, waitRange: null };
     }
-    // 4. hostPaused
+    // 4. hostPaused（尚未起播或房主暫停中跳轉時，同樣套用起播門檻再跳往落點）
     if (!input.hostPlaying) {
       pause();
       const off = Math.abs(drift) > SYNC.hostPausedTolerance;
-      if (off && input.hasBuffer(input.expected, 0))
-        this.startSeek(input, input.expected, commands);
-      // E 沒有資料（例如房主暫停中往回跳）：回報等待範圍，讓請求規劃補資料或開新 epoch。
-      const waitRange =
-        off && !input.hasBuffer(input.expected, 0)
-          ? { from: input.expected, to: input.expected + SYNC.needBuffer }
-          : null;
-      return { state: "hostPaused", commands, report, waitRange };
+      const priming = this.primed !== primeKey;
+      const pauseNeed = priming ? startNeed(input.expected) : 0;
+      if ((priming || off) && !input.hasBuffer(input.expected, pauseNeed)) {
+        return {
+          state: "hostPaused",
+          commands,
+          report: priming ? "buffering" : null,
+          waitRange: rangeFrom(input.expected, pauseNeed || SYNC.needBuffer),
+        };
+      }
+      this.primed = primeKey;
+      if (off) this.startSeek(input, input.expected, commands);
+      return { state: "hostPaused", commands, report, waitRange: null };
     }
-    // 5. waitData（起播門檻 4 秒，播放中 0.5 秒）
-    const need =
-      this.primed === input.epochKey ? SYNC.needBuffer : SYNC.startBuffer;
+    // 5. waitData（起播／同 epoch 跳轉門檻 startNeed，播放中 playNeed）
+    const need = needAt(input.expected);
     if (!input.hasBuffer(input.expected, need)) {
       pause();
       this.primed = null;
@@ -241,10 +266,10 @@ export class PlaybackMachine {
         state: "waitData",
         commands,
         report: report ?? "buffering",
-        waitRange: { from: input.expected, to: input.expected + need },
+        waitRange: rangeFrom(input.expected, need),
       };
     }
-    // 6. seek（門檻同第 5 列：起播 4 秒，播放中 0.5 秒）
+    // 6. seek（門檻同第 5 列：起播／同 epoch 跳轉 startNeed，播放中 playNeed）
     if (
       (drift <= -SYNC.lagSeek || drift >= SYNC.leadSeek) &&
       input.now - this.lastSeekAt >= SYNC.seekInterval
@@ -253,21 +278,22 @@ export class PlaybackMachine {
         input.expected + this.seekLead * R,
         input.lastFrame,
       );
-      if (!input.hasBuffer(target, need)) {
+      const targetNeed = needAt(target);
+      if (!input.hasBuffer(target, targetNeed)) {
         pause();
         this.primed = null;
         return {
           state: "waitData",
           commands,
           report: report ?? "buffering",
-          waitRange: { from: target, to: target + need },
+          waitRange: rangeFrom(target, targetNeed),
         };
       }
-      this.primed = input.epochKey;
+      this.primed = primeKey;
       this.startSeek(input, target, commands);
       return { state: "seek", commands, report, waitRange: null };
     }
-    this.primed = input.epochKey;
+    this.primed = primeKey;
     // 7. hold
     if (drift >= SYNC.holdMin && drift < SYNC.leadSeek) {
       pause();

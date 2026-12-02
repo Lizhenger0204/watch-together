@@ -1,10 +1,10 @@
 /**
  * 房主端對收看者 `req` 訊息的檢查與組裝（附錄 F §2）。
  */
-import { indexBitrate, PACE } from "../budget/pace";
+import { indexBitrate, startBufferSeconds } from "../budget/pace";
 import { PIECE_BYTES, pieceCount } from "../protocol/constants";
 import type { StateMessage, ViewerMessage } from "../protocol/messages";
-import { entriesAfter, entryAtOrBefore } from "../segment/segtable";
+import { entriesAfter, entryAtOrBefore, segmentAt } from "../segment/segtable";
 import { ENTRY_ESTIMATE_MAX_S, estimateEntry } from "../sync/entry-select";
 import { ROOM_WAIT } from "../sync/room-wait";
 import type { PeerSource } from "./peer-session-types";
@@ -19,10 +19,22 @@ export function planPosition(input: {
   rateBps: number;
   /** 房主意圖的播放速率（附錄 C §3 的 ρ）；省略時 `state.playing ? rate : 0`。 */
   hostRate?: number;
+  leadBytes?: number;
 }): { entry: number; until: number; waitMs: number } | null {
   const { source, state, hostClock, memberId, rateBps } = input;
   const waitExempt = state?.waitingFor.includes(memberId) ?? false;
   const rows = source.model.plan.rows;
+  const startAt = (index: number) =>
+    startBufferSeconds(
+      indexBitrate(
+        rows,
+        index,
+        source.store.tracks(),
+        (track, i) => source.store.size(track, i),
+        source.bitrate,
+      ),
+      input.leadBytes,
+    );
   const t = state
     ? state.mediaTime +
       (state.playing ? ((hostClock - state.hostClock) / 1000) * state.rate : 0)
@@ -47,7 +59,9 @@ export function planPosition(input: {
     nextEntries: futureIndices.map((index) => ({
       time: rows[index]![0],
       duration: rows[index]![1] - rows[index]![0],
+      startS: startAt(index),
     })),
+    startS: startAt(segmentAt(rows, t)),
     waitExempt,
   });
   if (estimate.entry === null) return null;
@@ -56,9 +70,10 @@ export function planPosition(input: {
       ? kpIndex
       : (futureIndices.find((index) => rows[index]![0] === estimate.entry) ??
         knIndex!);
+  const openAt = t + rho * estimate.seconds;
   const until = waitExempt
     ? Math.min(t + ROOM_WAIT.bufferSeconds, end)
-    : t + rho * estimate.seconds + Math.min(PACE.startS, Math.max(0, end - t));
+    : Math.min(openAt + startAt(segmentAt(rows, openAt)), end);
   const waitMs = Number.isFinite(estimate.seconds)
     ? Math.round(
         Math.min(ENTRY_ESTIMATE_MAX_S, Math.max(0, estimate.seconds)) * 1000,

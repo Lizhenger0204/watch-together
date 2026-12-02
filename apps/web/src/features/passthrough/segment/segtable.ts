@@ -159,6 +159,20 @@ export function planSegments(
   return { ok: true, plan: { rows, video: slices, audio: audioSlices } };
 }
 
+/** 包含 t 的時段序號。 */
+export function segmentAt(rows: readonly SegRow[], t: number): number {
+  let left = 0;
+  let right = rows.length;
+  while (left < right) {
+    const middle = Math.floor((left + right) / 2);
+    const row = rows[middle];
+    if (!row) return -1;
+    if (row[0] <= t) left = middle + 1;
+    else right = middle;
+  }
+  return left > 0 && t < rows[left - 1]![1] ? left - 1 : -1;
+}
+
 /** 給定時間 t，找所在或之前最近的入口段（附錄 C §3 的 Kp）。 */
 export function entryAtOrBefore(
   rows: readonly SegRow[],

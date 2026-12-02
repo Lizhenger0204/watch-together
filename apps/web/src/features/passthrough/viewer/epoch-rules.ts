@@ -1,6 +1,6 @@
 /** 收看端何時開新 epoch（ADR 0007 附錄 F §2）。 */
 import { ptLog } from "../protocol/debug";
-import type { SegRow } from "../segment/segtable";
+import { segmentAt, type SegRow } from "../segment/segtable";
 import type { MseSink } from "./mse-sink";
 import type { EpochReceiver } from "./receiver";
 import type { SyncResult } from "./sync-driver";
@@ -21,14 +21,23 @@ export function outsideEpoch(
 ): boolean {
   // 定位中房主可能選了未來的入口。原播放意圖下要等房主走到入口。
   if (!waitRange || (!aligned && !seekChanged)) return false;
-  if (sink.covers(waitRange.from, waitRange.from + 0.05)) return false;
-  let index = rows.findIndex(
-    ([start, end]) => start <= waitRange.from && end > waitRange.from,
-  );
-  if (index < 0)
-    index = waitRange.from < (rows[0]?.[0] ?? 0) ? 0 : rows.length - 1;
+  const rowIndexAt = (time: number) => {
+    const found = segmentAt(rows, time);
+    if (found >= 0) return found;
+    return time < (rows[0]?.[0] ?? 0) ? 0 : rows.length - 1;
+  };
   let next = Infinity;
   for (const t of sink.tracks) next = Math.min(next, receiver.nextToAppend[t]);
+  if (sink.covers(waitRange.from, waitRange.from + 0.05)) {
+    // 落點雖在緩衝內，但若整個 waitRange 未齊且缺口皆在 nextToAppend 之前（不會再請求），仍開新 epoch。
+    if (
+      waitRange.to > waitRange.from + 0.05 &&
+      !sink.covers(waitRange.from, waitRange.to)
+    )
+      return rowIndexAt(Math.max(waitRange.from, waitRange.to - 0.001)) < next;
+    return false;
+  }
+  const index = rowIndexAt(waitRange.from);
   const behind = index < next || index < receiver.entry;
   const ahead =
     index > next && (rows[index]?.[0] ?? 0) - (rows[next]?.[0] ?? 0) > 3;

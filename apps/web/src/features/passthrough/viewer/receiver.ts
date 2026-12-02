@@ -244,31 +244,41 @@ export class EpochReceiver {
     }
   }
 
-  /** 新來源能不能和已在送的其他來源同時在途（附錄 D §4；同一來源本來就逐塊送）。 */
-  private admits(from: string, index: number | null, source?: RequestSource) {
-    const media = this.env.mediaBps;
-    if (!(media && media > 0)) return true;
-    const others = new Map<string, number>();
-    for (const p of this.pending.values()) {
-      const src = p.source?.from ?? "host";
-      if (src === from) continue;
-      // 房主以 f × b_k 送，一個來源就用滿。
-      if (src === "host" || from === "host") return false;
-      others.set(src, p.source?.edgeRateBps ?? Infinity);
-    }
-    if (others.size === 0) return true;
-    let total = source?.edgeRateBps ?? Infinity;
-    for (const rate of others.values()) total += rate;
+  localBitrate(index: number | null, fallback: number) {
     const sizes: number[] = [];
     for (const [track, info] of index === null
       ? []
       : (this.segs.get(index) ?? []))
       sizes[track] = info.size;
-    const local = slotBitrate(
+    return slotBitrate(
       index === null ? undefined : this.rows[index],
       sizes,
-      media,
+      fallback,
     );
+  }
+
+  /** 新來源能不能和已在送的其他來源同時在途（附錄 D §4；同一來源本來就逐塊送）。 */
+  private admits(from: string, index: number | null, source?: RequestSource) {
+    const media = this.env.mediaBps;
+    if (!(media && media > 0)) return true;
+    const rates = new Map<string, number>();
+    if (from !== "host") rates.set(from, source?.edgeRateBps ?? Infinity);
+    let local = this.localBitrate(index, media);
+    for (const p of this.pending.values()) {
+      const src = p.source?.from ?? "host";
+      if (src === "host" || from === "host") {
+        if (src !== from) return false;
+        continue;
+      }
+      rates.set(
+        src,
+        Math.max(rates.get(src) ?? 0, p.source?.edgeRateBps ?? Infinity),
+      );
+      local = Math.min(local, this.localBitrate(p.index, media));
+    }
+    if (rates.size <= 1) return true;
+    let total = 0;
+    for (const rate of rates.values()) total += rate;
     const filling =
       (this.env.ahead?.() ?? 0) < aheadLow(media, this.env.leadBytes?.());
     return total <= (filling ? MAX_CHANNEL_RATE_BPS : local) * 1.001;
@@ -285,7 +295,7 @@ export class EpochReceiver {
       (p) => (p.source?.from ?? "host") === from,
     ).length;
     if (count >= MAX_REQUESTS_PER_SOURCE) return false;
-    if (count === 0 && !this.admits(from, request.index, source)) return false;
+    if (!this.admits(from, request.index, source)) return false;
     let bytes = 0;
     for (let i = pieces[0]; i < pieces[1]; i++)
       bytes += pieceSize(info.size, i);
