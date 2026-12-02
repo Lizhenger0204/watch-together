@@ -29,7 +29,8 @@ export default defineConfig({
     },
   ],
   webServer: {
-    command: "pnpm dev",
+    // 長時間實測要用正式建置時可改（例：先 build，再 vite preview＋signal dev，見 p2p-passthrough-soak.spec.ts）。
+    command: process.env.E2E_WEB_COMMAND ?? "pnpm dev",
     cwd: root,
     url: `${baseURL}/api/health`,
     timeout: 60_000,
