@@ -51,6 +51,7 @@ export function createLinkReceiver(input: {
   position: Extract<HostMessage, { type: "position" }>;
   mediaBps?: number;
   ahead?(): number;
+  leadBytes?(): number;
   sink: MseSink;
   rows: readonly SegRow[];
   segments: ReadonlyMap<number, Map<TrackId, SegInfo>>;
@@ -79,6 +80,7 @@ export function createLinkReceiver(input: {
       now: () => performance.now(),
       mediaBps: input.mediaBps,
       ahead: input.ahead,
+      leadBytes: input.leadBytes,
       sendReq: (r) => {
         if (!swarm?.request(config, epoch, r)) {
           const { reqId, index, track, pieces } = r;

@@ -3,6 +3,7 @@
  * （檔案大小上限）。
  */
 import { RELAY_VIDEO_BPS } from "../budget/allocate";
+import { LEAD_BYTES_MIN } from "../protocol/constants";
 import type { PeerSource } from "./peer-session-types";
 export const HOST_TIMEOUTS = {
   hello: 5_000,
@@ -44,4 +45,26 @@ export function gateOpenFor(
   source: Pick<PeerSource, "tier" | "videoBitrate"> | null | undefined,
 ): boolean {
   return path === "direct" || (path === "relay" && relayTranscodeOk(source));
+}
+
+/** 收到 `quota` 時把 `LEAD_BYTES` 減半，不低於 16 MiB（附錄 C §4）。 */
+export function halveLeadBytes(leadBytes: number): number {
+  return Math.max(LEAD_BYTES_MIN, leadBytes / 2);
+}
+
+/** 定位期限不計房主暫停、房主尚未到達未來入口、與「點擊開始觀看」的時間（附錄 C §3）。 */
+export function shouldExtendPositionTimeout(input: {
+  aligned: boolean;
+  viewerState: string;
+  hostPlaying: boolean | undefined;
+  hostMediaTime: number | undefined;
+  entryStart: number | undefined;
+}): boolean {
+  if (input.aligned) return false;
+  return (
+    input.viewerState === "awaitingClick" ||
+    !input.hostPlaying ||
+    (input.entryStart !== undefined &&
+      (input.hostMediaTime ?? Infinity) < input.entryStart)
+  );
 }

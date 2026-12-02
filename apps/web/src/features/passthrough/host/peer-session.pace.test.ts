@@ -100,6 +100,29 @@ describe("HostPeerSession pacing", () => {
     expect(sender.paceMode).toBe("steady");
   });
 
+  it("halves LEAD_BYTES on quota so high-bitrate watermarks shrink in step with the viewer", async () => {
+    const h = harness("direct");
+    const src = await source();
+    // 模擬 40 Mbps 片源：預設 LEAD_S ≈ 16.8 秒；一次 quota 後 40 MiB → LEAD_S ≈ 8.4 秒。
+    h.session.setSource({ ...src, bitrate: 40_000_000 });
+    h.send(hello);
+    h.send({ type: "probeResult", config: 1, video: true, audio: true });
+    await until(h.received, "segtable");
+    h.send({ type: "ready", config: 1, epoch: 1 });
+    await until(h.received, "position");
+    const sender = senderOf(h.session);
+
+    h.send({ ...status(9), aligned: true });
+    await flush();
+    expect(sender.paceMode).toBe("fill");
+
+    h.send({ type: "quota", config: 1, epoch: 1 });
+    h.send({ ...status(8.5), aligned: true });
+    await flush();
+    expect(sender.paceMode).toBe("pause");
+    expect(h.session.catchingUp).toBe(false);
+  });
+
   it("uses the budget ceiling for fast fill and for the entry estimate (rateHint)", async () => {
     const h = await serving(30_000_000);
     expect(senderOf(h.session).capBps).toBe(30_000_000);

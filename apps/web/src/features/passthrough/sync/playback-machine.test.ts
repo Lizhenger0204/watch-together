@@ -189,6 +189,39 @@ describe("PlaybackMachine (appendix C §2)", () => {
     ).toBe("waitData");
   });
 
+  it("6. requires the 4 s start buffer at the seek target before an unprimed epoch seeks", () => {
+    const m = new PlaybackMachine();
+    // 先在舊 epoch 記錄 seekLead = 0.55 s。
+    m.evaluate(input({ display: 40 }));
+    m.seeked(10_500, "1:1:0");
+    // 新 epoch 還沒開播：E = 50 有 4 秒（到 54.0），但 S = 50.55 往後只有 3.45 秒（不足 4 秒）。
+    const d = m.evaluate(
+      input({
+        now: 12_000,
+        expected: 50,
+        display: 40,
+        epochKey: "1:2",
+        seekKey: "1:2:0",
+        hasBuffer: (at, s) => at + s <= 54.0,
+      }),
+    );
+    expect(d.state).toBe("waitData");
+    expect(d.waitRange?.from).toBeCloseTo(50.55, 9);
+    expect(d.waitRange?.to).toBeCloseTo(54.55, 9);
+    // 緩衝補到 54.6 後才跳轉。
+    const ready = m.evaluate(
+      input({
+        now: 12_100,
+        expected: 50,
+        display: 40,
+        epochKey: "1:2",
+        seekKey: "1:2:0",
+        hasBuffer: (at, s) => at + s <= 54.6,
+      }),
+    );
+    expect(ready.state).toBe("seek");
+  });
+
   it("6. seeks when behind ≥ 300 ms or ahead ≥ 3 s, at most once per second", () => {
     const m = new PlaybackMachine();
     expect(m.evaluate(input({ display: 49.6 })).state).toBe("seek");

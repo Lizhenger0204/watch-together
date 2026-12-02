@@ -381,4 +381,87 @@ describe("double watermark modes (appendix C §4 condition 1, user decision 2026
     sender.setMode("fill");
     expect(sender.rateFor({ localBps: 40_000_000 })).toBe(100_000_000);
   });
+
+  it("pause mid-load does not start the piece, and pause mid-piece finishes only that piece at localBps", async () => {
+    const channel = new FakeRtcDataChannel("pt-data");
+    channel.open();
+    let now = 1_000;
+    const wakeups: (() => void)[] = [];
+    const sender = new DataSender(channel, 65_536, {
+      now: () => now,
+      sleep: (ms) =>
+        new Promise<void>((resolve) => {
+          wakeups.push(() => {
+            now += ms;
+            resolve();
+          });
+        }),
+    });
+    sender.capBps = 100_000_000;
+    sender.setMode("steady");
+    // 1. load() 尚未完成就切到 pause：載入回來不能開始送任何幀。
+    let resolveLoad!: (seg: {
+      bytes: Uint8Array<ArrayBuffer>;
+      pieces: string[];
+    }) => void;
+    const loaded = new Promise<{
+      bytes: Uint8Array<ArrayBuffer>;
+      pieces: string[];
+    }>((resolve) => (resolveLoad = resolve));
+    sender.enqueue({
+      reqId: 1,
+      config: 1,
+      index: 0,
+      track: 0,
+      start: 0,
+      pieces: [0, 1],
+      localBps: 20_000_000,
+      load: () => loaded,
+    });
+    await new Promise((r) => setImmediate(r));
+    sender.setMode("pause");
+    resolveLoad({ bytes: new Uint8Array(64 * 1024), pieces: [] });
+    for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
+    expect(channel.sent).toHaveLength(0);
+
+    // 恢復 steady：送完 reqId 1；再排入兩塊的 reqId 2，第 0 塊送到一半時切 pause。
+    sender.setMode("steady");
+    for (let i = 0; i < 20 && sender.sentBytes < 64 * 1024; i++) {
+      wakeups.shift()?.();
+      await new Promise((r) => setImmediate(r));
+    }
+    expect(sender.sentBytes).toBe(64 * 1024);
+
+    const beforeBytes = sender.sentBytes;
+    const beforeFrames = channel.sent.length;
+    sender.enqueue({
+      reqId: 2,
+      config: 1,
+      index: 1,
+      track: 0,
+      start: 1,
+      pieces: [0, 2],
+      localBps: 20_000_000,
+      load: async () => ({ bytes: new Uint8Array(512 * 1024), pieces: [] }),
+    });
+    // 跑到第 0 塊已送出至少 1 幀、接著進入 pace sleep。
+    for (
+      let i = 0;
+      i < 20 && (channel.sent.length === beforeFrames || wakeups.length === 0);
+      i++
+    ) {
+      if (channel.sent.length === beforeFrames) wakeups.shift()?.();
+      await new Promise((r) => setImmediate(r));
+    }
+    expect(channel.sent.length).toBeGreaterThan(beforeFrames);
+    sender.setMode("pause");
+    // 收尾期間仍遵守 localBps，不跳到 capBps。
+    expect(sender.rateFor({ localBps: 20_000_000 })).toBe(20_000_000);
+    for (let i = 0; i < 30; i++) {
+      wakeups.shift()?.();
+      await new Promise((r) => setImmediate(r));
+    }
+    // 只送完已開始的第 0 塊（256 KiB），第 1 塊不開始。
+    expect(sender.sentBytes - beforeBytes).toBe(256 * 1024);
+  });
 });

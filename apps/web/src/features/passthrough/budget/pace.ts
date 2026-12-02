@@ -36,8 +36,11 @@ export function aheadHigh(
 }
 
 /** 下限 `min(10 秒, LEAD_S)`。 */
-export function aheadLow(bitrateBps: number): number {
-  return Math.min(PACE.lowMaxS, aheadHigh(bitrateBps));
+export function aheadLow(
+  bitrateBps: number,
+  leadBytes = LEAD_BYTES_DEFAULT,
+): number {
+  return Math.min(PACE.lowMaxS, aheadHigh(bitrateBps, leadBytes));
 }
 
 /** 依收看端回報的超前量（秒，未知當 0）與目前模式決定下一個模式。 */

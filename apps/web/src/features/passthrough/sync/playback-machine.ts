@@ -244,8 +244,7 @@ export class PlaybackMachine {
         waitRange: { from: input.expected, to: input.expected + need },
       };
     }
-    this.primed = input.epochKey;
-    // 6. seek
+    // 6. seek（門檻同第 5 列：起播 4 秒，播放中 0.5 秒）
     if (
       (drift <= -SYNC.lagSeek || drift >= SYNC.leadSeek) &&
       input.now - this.lastSeekAt >= SYNC.seekInterval
@@ -254,18 +253,21 @@ export class PlaybackMachine {
         input.expected + this.seekLead * R,
         input.lastFrame,
       );
-      if (!input.hasBuffer(target, SYNC.needBuffer)) {
+      if (!input.hasBuffer(target, need)) {
         pause();
+        this.primed = null;
         return {
           state: "waitData",
           commands,
           report: report ?? "buffering",
-          waitRange: { from: target, to: target + SYNC.needBuffer },
+          waitRange: { from: target, to: target + need },
         };
       }
+      this.primed = input.epochKey;
       this.startSeek(input, target, commands);
       return { state: "seek", commands, report, waitRange: null };
     }
+    this.primed = input.epochKey;
     // 7. hold
     if (drift >= SYNC.holdMin && drift < SYNC.leadSeek) {
       pause();

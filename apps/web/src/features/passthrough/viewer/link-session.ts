@@ -290,6 +290,7 @@ export class ViewerLinkSession {
     this.receiver?.cancelAll();
     this.totalReceived += this.receiver?.receivedBytes ?? 0;
     this.receiver = null;
+    this.ahead = 0;
     this.epoch++;
     this.lastEpochAt = now();
     this.epochSeekId = this.state?.seekId ?? null;
@@ -335,6 +336,7 @@ export class ViewerLinkSession {
       position: m,
       mediaBps: config.bitrate,
       ahead: () => this.ahead,
+      leadBytes: () => this.leadBytes,
       sink,
       rows: this.rows,
       segments: this.segs,
@@ -573,6 +575,7 @@ export class ViewerLinkSession {
     }
     this.sink = null;
     this.sinkReady = false;
+    this.ahead = 0;
     this.epoch = 0;
     // 新 config 的 epoch 從頭算：舊 epoch 的入口判斷、清除中的 reset 與定位起點都作廢。
     this.entryLatch = { epoch: -1 };

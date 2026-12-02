@@ -186,6 +186,10 @@ export class DataSender {
     return this.mode;
   }
 
+  private paused(): boolean {
+    return this.mode === "pause";
+  }
+
   /** 雙水位模式（`budget/pace.ts`）；離開 `pause` 時繼續送。 */
   setMode(mode: PaceMode) {
     if (mode === this.mode) return;
@@ -196,7 +200,7 @@ export class DataSender {
   /** 這個請求此刻的配速（bit/s）。 */
   rateFor(request: Pick<SendRequest, "localBps">): number {
     const local =
-      this.mode === "steady" &&
+      this.mode !== "fill" &&
       request.localBps !== undefined &&
       request.localBps > 0
         ? request.localBps
@@ -234,6 +238,7 @@ export class DataSender {
         continue;
       }
       if (!this.queue.includes(request) || !this.gateOpen) continue;
+      if (this.paused()) return;
       if (!bytes) {
         this.cancel(request.reqId);
         continue;
@@ -270,7 +275,7 @@ export class DataSender {
         // 附錄 F §2／§3：取消、過期、關閘只在小塊邊界（第 0 幀送出前）生效；
         // 已開始送出的小塊必須送完，否則收看端 PieceAssembler 會判 frame-not-contiguous 違規。
         if (!started) {
-          if (!this.gateOpen) return;
+          if (!this.gateOpen || this.paused()) return;
           if (!this.queue.includes(request) || request.expires?.()) {
             aborted = true;
             break;

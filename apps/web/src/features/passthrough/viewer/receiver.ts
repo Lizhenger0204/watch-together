@@ -56,6 +56,8 @@ export interface ReceiverEnv {
   mediaBps?: number;
   /** 自己此刻的超前量（秒）；省略當 0（快速補）。 */
   ahead?(): number;
+  /** 本連線當前的 LEAD_BYTES（quota 後會減半）；省略用預設 80 MiB。 */
+  leadBytes?(): number;
   sendReq(req: {
     reqId: number;
     index: number | null;
@@ -267,7 +269,8 @@ export class EpochReceiver {
       sizes,
       media,
     );
-    const filling = (this.env.ahead?.() ?? 0) < aheadLow(media);
+    const filling =
+      (this.env.ahead?.() ?? 0) < aheadLow(media, this.env.leadBytes?.());
     return total <= (filling ? MAX_CHANNEL_RATE_BPS : local) * 1.001;
   }
 

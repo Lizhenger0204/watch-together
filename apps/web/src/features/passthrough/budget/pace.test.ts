@@ -61,6 +61,10 @@ describe("double watermark (user decision 2026-12-02)", () => {
     const lead40 = (80 * 1024 * 1024 * 8) / (40 * M);
     expect(aheadHigh(40 * M)).toBeCloseTo(lead40);
     expect(aheadLow(40 * M)).toBe(10);
+    // quota 把 LEAD_BYTES 減半（40 MiB → ~8.4 秒）：下限跟著縮到 ~8.4 秒，不會永遠卡在快速補。
+    const leadHalf = (40 * 1024 * 1024 * 8) / (40 * M);
+    expect(aheadHigh(40 * M, 40 * 1024 * 1024)).toBeCloseTo(leadHalf);
+    expect(aheadLow(40 * M, 40 * 1024 * 1024)).toBeCloseTo(leadHalf);
     expect(aheadLow(100 * M)).toBeCloseTo(aheadHigh(100 * M));
     expect(aheadHigh(0)).toBe(20);
   });

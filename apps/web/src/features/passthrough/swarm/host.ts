@@ -432,15 +432,18 @@ export class SwarmHost {
     const trackBytes: number[] = [];
     for (const t of segment.tracks) trackBytes[t.track] = t.size;
     const localBps = slotBitrate(row, trackBytes, mediaBps);
-    const maxReceiveBps = (id: string) =>
-      paceMode(
-        this.lastStatus.get(id)?.aheadSeconds,
-        "steady",
-        aheadLow(mediaBps),
-        aheadHigh(mediaBps),
-      ) === "fill"
-        ? MAX_CHANNEL_RATE_BPS
-        : localBps;
+    const maxReceiveBps = (id: string) => {
+      const peer = this.roster.get(id);
+      const filling = peer
+        ? peer.catchingUp
+        : paceMode(
+            this.lastStatus.get(id)?.aheadSeconds,
+            "steady",
+            aheadLow(mediaBps),
+            aheadHigh(mediaBps),
+          ) === "fill";
+      return filling ? MAX_CHANNEL_RATE_BPS : localBps;
+    };
     const sourceLists = new Map<string, SourceAssignment[]>();
     for (const id of ordered) sourceLists.set(id, []);
     for (const t of segment.tracks) {

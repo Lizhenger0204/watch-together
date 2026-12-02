@@ -8,6 +8,7 @@
 import { ptLog } from "../protocol/debug";
 import type { HostPeerLink, RtcDataChannel } from "../../transport";
 import {
+  LEAD_BYTES_DEFAULT,
   localChunkLimit,
   negotiatedChunk,
   PASSTHROUGH_VERSION,
@@ -34,10 +35,12 @@ export type { PeerEnv, PeerSource } from "./peer-session-types";
 import {
   DEMOTABLE,
   gateOpenFor,
+  halveLeadBytes,
   HOST_TIMEOUTS,
   PERMANENT_LIVE,
   type Phase,
   relayTranscodeOk,
+  shouldExtendPositionTimeout,
 } from "./peer-session-rules";
 export { HOST_TIMEOUTS } from "./peer-session-rules";
 
@@ -55,6 +58,7 @@ export class HostPeerSession {
   private maxReqId = -1;
   private aligned = false;
   private quotas = 0;
+  private leadBytes = LEAD_BYTES_DEFAULT;
   private permanentLive = false;
   /** 沒有來源（`source === null`）或目前第三層的原因。 */
   private liveReason = "no-source";
@@ -172,6 +176,7 @@ export class HostPeerSession {
     this.aligned = false;
     // 換 config：quota 次數（附錄 F §2「同一 config 第 3 次」）與能力判斷重新來過。
     this.quotas = 0;
+    this.leadBytes = LEAD_BYTES_DEFAULT;
     this.capable = false;
   }
 
@@ -293,23 +298,26 @@ export class HostPeerSession {
           this.send({ type: "reposition", config: m.config });
         this.awaitingClick = m.state === "awaitingClick";
         this.env.onStatus?.(this, m);
-        // 定位期限不計房主暫停、房主尚未到達未來入口、與「點擊開始觀看」的時間（附錄 C §3）：這段期間每則 status 重新起算。
         const hostState = this.env.state();
         const entryStart =
           this.position !== null
             ? this.source.model.plan.rows[this.position.entry]?.[0]
             : undefined;
         if (
-          !this.aligned &&
-          (m.state === "awaitingClick" ||
-            !hostState?.playing ||
-            (entryStart !== undefined && hostState.mediaTime < entryStart))
+          shouldExtendPositionTimeout({
+            aligned: this.aligned,
+            viewerState: m.state,
+            hostPlaying: hostState?.playing,
+            hostMediaTime: hostState?.mediaTime,
+            entryStart,
+          })
         )
           this.arm(HOST_TIMEOUTS.position, "position");
         this.announce(m.presentedTime);
         return;
       }
       case "quota":
+        this.leadBytes = halveLeadBytes(this.leadBytes);
         if (++this.quotas >= 3) return this.demote("quota");
         return;
       case "fail":
@@ -407,7 +415,12 @@ export class HostPeerSession {
 
   private pace(ahead: number | null) {
     const b = this.source?.bitrate ?? 0;
-    const mode = paceMode(ahead, this.mode, aheadLow(b), aheadHigh(b));
+    const mode = paceMode(
+      ahead,
+      this.mode,
+      aheadLow(b, this.leadBytes),
+      aheadHigh(b, this.leadBytes),
+    );
     if (mode === this.mode) return;
     const refill = mode === "fill" || this.mode === "fill";
     this.mode = mode;
