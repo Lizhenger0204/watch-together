@@ -10,6 +10,7 @@ import type { SegmentStore } from "../host/segment-store";
 import type { SourceModel } from "../host/source-model";
 import { belowSource, type RoomTarget } from "../host/source-quality";
 import { ptLog } from "../protocol/debug";
+import { SegFlag } from "../segment/segtable";
 import { errorText, failureReason } from "./codec-setup";
 import type { TranscodeTarget } from "./slot-encoder";
 import { TRANSCODE, TranscodeStore } from "./transcode-store";
@@ -228,10 +229,22 @@ export class TranscodeManager {
         if (token !== this.token || !this.pending) return;
         ptLog("transcode trial", speed.toFixed(2));
         this.speed = speed;
-        if (speed >= TRANSCODE.trialSpeed && store.mime)
+        if (speed >= TRANSCODE.trialSpeed && store.mime) {
+          // 第二層每個時段開頭都會強制編關鍵影格（passthrough.md §8），因此每一列都是可切入的入口段。
+          const transcodeModel: SourceModel = {
+            ...model,
+            plan: {
+              ...model.plan,
+              rows: model.plan.rows.map(([start, end, flags]) => [
+                start,
+                end,
+                flags | SegFlag.entry,
+              ]),
+            },
+          };
           this.source = {
             config: this.nextConfig(),
-            model,
+            model: transcodeModel,
             bitrate,
             store,
             tier: "transcode",
@@ -239,7 +252,7 @@ export class TranscodeManager {
             videoBitrate: encodeTarget.bitrate,
             videoHeight: encodeTarget.height,
           };
-        else
+        } else
           this.fail(
             store.mime ? "transcode-trial-slow" : "transcode-error",
             store,

@@ -6,6 +6,12 @@
  */
 export const ENTRY_ESTIMATE_MAX_S = 10;
 
+/** 未來入口候選（時間與該入口段長度，供 r ≤ ρ·b 時確保至少涵蓋一整個片段）。 */
+export interface EntryCandidate {
+  time: number;
+  duration?: number;
+}
+
 export interface EntryEstimateInput {
   /** 房主目前媒體時間（秒）。 */
   t: number;
@@ -18,6 +24,8 @@ export interface EntryEstimateInput {
   /** 前一個入口（≤ t）與下一個入口（> t），沒有時 null。 */
   kp: number | null;
   kn: number | null;
+  /** t 之後的候選未來入口（依時間遞增）；省略時只看 kn。 */
+  nextEntries?: readonly EntryCandidate[];
   /** 全房等待名單上的人：不因估計 > 10 秒或 ∞ 降層，入口一律 Kp（附錄 C §3、I §5）。 */
   waitExempt?: boolean;
 }
@@ -31,20 +39,69 @@ export interface EntryEstimate {
   seconds: number;
 }
 
+/**
+ * 收看端以完整片段附加：開播時超前量至少要涵蓋入口段＋這個餘量（秒）。配速最多只比片源快
+ * 1.05 倍（附錄 C §4 條件 1），開播後補不回來，所以不論 r 是否 > ρ·b 都優先這樣挑。
+ */
+const FULL_SEGMENT_MARGIN_S = 0.35;
+
 export function estimateEntry(input: EntryEstimateInput): EntryEstimate {
   const { t, rho, b, r, end, kp, kn } = input;
-  const X = Math.min(1, Math.max(0, end - t));
+  const remaining = Math.max(0, end - t);
+  const X = Math.min(1, remaining);
   let tp = Infinity;
   if (kp !== null && r > rho * b) tp = ((t - kp + X) * b) / (r - rho * b);
+
+  const candidates: readonly EntryCandidate[] =
+    input.nextEntries && input.nextEntries.length > 0
+      ? input.nextEntries
+      : kn !== null
+        ? [{ time: kn }]
+        : [];
+
+  const evalNext = (k: number, minBuffer: number) => {
+    if (!(rho > 0) || !(k > t)) return Infinity;
+    const d = (k - t) / rho;
+    if ((r * d) / b >= minBuffer) return d;
+    if (r > rho * b) return ((minBuffer - rho * d) * b) / (r - rho * b);
+    return Infinity;
+  };
+
   let tn = Infinity;
-  if (kn !== null && rho > 0) {
-    const d = (kn - t) / rho;
-    if ((r * d) / b >= X) tn = d;
-    else if (r > rho * b) tn = ((X - rho * d) * b) / (r - rho * b);
+  let bestKn: number | null = null;
+  if (rho > 0 && candidates.length > 0) {
+    const pickBest = (preferFull: boolean) => {
+      let bestTime = Infinity;
+      let bestEntry: number | null = null;
+      for (const c of candidates) {
+        const minBuf =
+          preferFull && c.duration !== undefined
+            ? Math.min(
+                Math.max(X, c.duration + FULL_SEGMENT_MARGIN_S),
+                remaining,
+              )
+            : X;
+        const sec = evalNext(c.time, minBuf);
+        if (sec < bestTime) {
+          bestTime = sec;
+          bestEntry = c.time;
+        }
+      }
+      return { bestTime, bestEntry };
+    };
+    const preferred = pickBest(true);
+    if (preferred.bestTime <= ENTRY_ESTIMATE_MAX_S) {
+      tn = preferred.bestTime;
+      bestKn = preferred.bestEntry;
+    } else {
+      const fallback = pickBest(false);
+      tn = fallback.bestTime;
+      bestKn = fallback.bestEntry;
+    }
   }
   if (input.waitExempt) return { tp, tn, entry: kp, seconds: tp };
   const useNext = tn < tp;
   const seconds = useNext ? tn : tp;
   const tooSlow = !Number.isFinite(seconds) || seconds > ENTRY_ESTIMATE_MAX_S;
-  return { tp, tn, entry: tooSlow ? null : useNext ? kn : kp, seconds };
+  return { tp, tn, entry: tooSlow ? null : useNext ? bestKn : kp, seconds };
 }

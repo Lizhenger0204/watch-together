@@ -17,6 +17,7 @@ import {
   type SegmentHolding,
   type TrackId,
 } from "../request/plan";
+import { PACE, slotBitrate } from "../budget/pace";
 import type { SegRow } from "../segment/segtable";
 
 export interface SegInfo {
@@ -42,10 +43,16 @@ export type RequestSource = {
   pieces: [number, number];
   grantId?: number;
   firstAt?: number;
+  edgeRateBps?: number;
 };
 
 export interface ReceiverEnv {
   now(): number;
+  /**
+   * 送出串流的平均位元率（時段局部位元率 `b_k` 的後備）。設定時啟用跨來源閘門（附錄 D §4）：
+   * 房主在送時不向鄰居要、鄰居在送時不向房主要，鄰居各邊配額合計 ≤ 1.05 × b_k。
+   */
+  mediaBps?: number;
   sendReq(req: {
     reqId: number;
     index: number | null;
@@ -81,6 +88,7 @@ export interface ReceiverEnv {
 
 export class EpochReceiver {
   private pending = new Map<number, Pending>();
+  private sourceActive = new Map<string, number>();
   private buffers = new Map<string, Uint8Array<ArrayBuffer>>();
   private gotPieces = new Map<string, Set<number>>();
   private holdings = new Map<string, SegmentHolding>();
@@ -219,14 +227,44 @@ export class EpochReceiver {
         p.index === null ? null : this.env.routes?.(p.track, p.index);
       if (routes) {
         const got = this.gotPieces.get(this.key(p.track, p.index));
+        let deferred = false;
         for (const source of routes) {
           for (const pieces of missingRanges(source.pieces, got))
-            this.request(p, info, pieces, source);
+            if (!this.request(p, info, pieces, source)) deferred = true;
         }
+        if (deferred) break;
       } else {
-        this.request(p, info, [0, pieceCount(info.size)]);
+        if (!this.request(p, info, [0, pieceCount(info.size)])) break;
       }
     }
+  }
+
+  /** 新來源能不能和已在送的其他來源同時在途（附錄 D §4；同一來源本來就逐塊送）。 */
+  private admits(from: string, index: number | null, source?: RequestSource) {
+    const media = this.env.mediaBps;
+    if (!(media && media > 0)) return true;
+    const others = new Map<string, number>();
+    for (const p of this.pending.values()) {
+      const src = p.source?.from ?? "host";
+      if (src === from) continue;
+      // 房主以 f × b_k 送，一個來源就用滿。
+      if (src === "host" || from === "host") return false;
+      others.set(src, p.source?.edgeRateBps ?? Infinity);
+    }
+    if (others.size === 0) return true;
+    let total = source?.edgeRateBps ?? Infinity;
+    for (const rate of others.values()) total += rate;
+    const sizes: number[] = [];
+    for (const [track, info] of index === null
+      ? []
+      : (this.segs.get(index) ?? []))
+      sizes[track] = info.size;
+    const local = slotBitrate(
+      index === null ? undefined : this.rows[index],
+      sizes,
+      media,
+    );
+    return total <= PACE.catchup * local * 1.001;
   }
 
   private request(
@@ -234,12 +272,13 @@ export class EpochReceiver {
     info: SegInfo,
     pieces: [number, number],
     source?: RequestSource,
-  ) {
+  ): boolean {
     const from = source?.from ?? "host";
     const count = [...this.pending.values()].filter(
       (p) => (p.source?.from ?? "host") === from,
     ).length;
-    if (count >= MAX_REQUESTS_PER_SOURCE) return;
+    if (count >= MAX_REQUESTS_PER_SOURCE) return false;
+    if (count === 0 && !this.admits(from, request.index, source)) return false;
     let bytes = 0;
     for (let i = pieces[0]; i < pieces[1]; i++)
       bytes += pieceSize(info.size, i);
@@ -261,6 +300,16 @@ export class EpochReceiver {
       pieces,
       ...(source ? { source } : {}),
     });
+    return true;
+  }
+
+  /** 收到任何有效幀（未滿一塊的 partial 或整塊）時更新該請求與來源的活躍時間。 */
+  progress(reqId: number) {
+    const p = this.pending.get(reqId);
+    if (!p) return;
+    const now = this.env.now();
+    p.lastAt = now;
+    this.sourceActive.set(p.source?.from ?? "host", now);
   }
 
   /** 逾時（附錄 F §2）：取消並重新要，向房主補急件或回報預讀改派。 */
@@ -270,9 +319,12 @@ export class EpochReceiver {
       const limits = p.urgent
         ? REQUEST_TIMEOUT_MS.urgent
         : REQUEST_TIMEOUT_MS.prefetch;
+      const from = p.source?.from ?? "host";
+      // 同一條資料頻道一次只送一塊：來源若正持續送另一筆請求，排隊中的請求不算首字逾時。
+      const active = this.sourceActive.get(from) ?? -Infinity;
       const idle =
         p.lastAt === null
-          ? now - p.sentAt > limits.firstByte
+          ? now - Math.max(p.sentAt, active) > limits.firstByte
           : now - p.lastAt > limits.stall;
       if (idle) this.retry(p, true, "timeout");
     }
@@ -359,7 +411,7 @@ export class EpochReceiver {
   async piece(header: FrameHeader, data: Uint8Array<ArrayBuffer>) {
     const p = this.pending.get(header.reqId);
     if (!p) return;
-    p.lastAt = this.env.now();
+    this.progress(header.reqId);
     const info = this.info(p.track, p.index)!;
     const verified = await this.env.verify(data, info.pieces[header.piece]!);
     if (!this.pending.has(p.reqId)) return;

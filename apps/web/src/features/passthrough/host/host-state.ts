@@ -94,6 +94,13 @@ export class HostStateTracker {
     return this.video;
   }
 
+  /** 選入口用的房主播放速率 ρ（附錄 C §3）：沒按暫停（含 seeking、緩衝中）就是 playbackRate。 */
+  intendedRate(): number {
+    const v = this.video;
+    if (v.paused || v.ended) return 0;
+    return v.playbackRate > 0 ? v.playbackRate : 1;
+  }
+
   state(): StateMessage {
     const v = this.video;
     const playing = !v.paused && !v.seeking && v.readyState >= 3 && !v.ended;

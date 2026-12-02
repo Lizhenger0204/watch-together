@@ -24,11 +24,7 @@
 
 ## 3. 拆檔
 
-- **MP4／MOV**：自己讀 `moov` 的樣本表（`timeline/mp4-reader.ts`），只解析影像（`vide`）與音訊（`soun`）軌，略過字幕／章節／timecode 等非影音軌，且單條異常音軌不影響其他音軌或無聲播放；樣本資料以 `Blob.slice` 依位置讀取；fragmented MP4 片源不支援（停用第一、二層）。
-- **MKV**：用 mediabunny（1.65.2，MPL-2.0）只讀檔頭與軌道設定（不走訪 Cluster、不保留 Cluster 記憶體），搭配單次串流 EBML Cluster 掃描器（`timeline/mkv-reader.ts`）跳過影音 payload 建立每樣本的檔案位移與長度表，支援 `SimpleBlock`／`BlockGroup`、Xiph／Fixed-size／EBML Lacing、任意 `TimestampScale`、`CodecDelay` 與 Header Stripping（`ContentCompAlgo = 3`）；樣本以 `Blob.slice` 隨機讀取，長片與數十 GB 大檔也不常駐整檔記憶體。DTS 依附錄 B §3 以整軌最小固定重排延遲推導。HEVC 入口檢查對容器標記的關鍵樣本讀 NAL，並在無標記、或相鄰關鍵樣本（含片頭／片尾）間距超過 10 秒的區間補掃未標記樣本。
-- **位元率估算**：`SourceModel.bitrate` 以實際選用的影像＋音訊樣本總位元組數除以共同有效區間秒數計算，不被 MKV 未選用的多音軌、字幕或附件灌水。
-- **影音共同有效區間與入口**：兩軌頭尾差距容忍度為 **1 秒**（附錄 B §3，由音訊 `appendWindow` 裁齊共同區間 `[max(vStart, aStart), min(vEnd, aEnd)]`），超過 1 秒停用第一、二層並顯示原因。HEVC 接受所有 IRAP（NAL 16～21，含帶 RASL 前導畫面的 CRA），入口段時段邊界 `b_i` 取入口 sample 本身的 PTS（影像 `appendWindowStart` 維持 0，由 Chrome MSE／HEVC 解碼器直接略過不可解前導畫面）。
-- 驗證不過（edit list 不支援、DTS 不連續、開頭 10 秒內沒有入口、影音頭尾差超過 1 秒、單一 sample 封裝後 > 4 MiB 等）就停用該片源的第一、二層，原因字串見各模組的 `reason`。
+見 [passthrough-demux.md](passthrough-demux.md)（原文搬出，條文未改）。
 
 ## 4. 已定案的實作選擇（T-141、BUG-005）
 
@@ -63,12 +59,12 @@
 - 房主：`HostSession.passthrough`（`PassthroughHost`）分析片源（`resolvePassthroughSource` → `openSource`），每次換片配發新 `config`；每條連線一個 `HostPeerSession`。
 - 收看端：`ViewerSession.passthrough`（`PassthroughViewer`）一律接上 P2P 連線；房主沒開時不會送 `probe`，維持第三層。`tier = 'passthrough'` 時播放器不綁 `srcObject`，`<video>` 交給 MSE。
 - 退回第三層（房主清媒體暫停旗標、送 `config { tier: 'live' }`）：hello 5 秒、probe 3 秒、路徑 5 秒、ready 5 秒、定位 10 秒（不計房主暫停與等點擊）逾期；`fail`；協定錯誤；`pt-ctl` 關閉；5 秒沒有 `status`／`ping`；路徑為 `relay`。收看端在 `pt-ctl` 關閉或 5 秒沒有 `state`／`pong` 時自己改回 `srcObject`。
-- 速率（T-143 前沒有房間預算）：未對齊時 `max(8 Mbps, 6 b)`，對齊後 `max(8 Mbps, 1.5 b)`。
+- 速率：依附錄 C §4 條件 1 跟著片段表時段的局部位元率配速（`f × b_k`，`f` 平常 1.0、超前量不足時 1.05）；有預算分配時另受 §7 上限。
 
 ## 7. 選層、層級回報與全房等待（T-143）
 
 - **開關預設關閉**：房主「原片直送（實驗）」記住上次的選擇（`localStorage` 的 `passthrough`），沒存過時關閉（使用者 2026-11-30 決定；T-113 Windows／iOS 實機驗收通過後再改為預設開啟，見 ADR 0007 D11）。散布（T-147）也預設關閉。
-- **上傳頻寬**：開關下方由房主自選（20／50／100／200／500／1000 Mbps，預設 100），儲存在 `localStorage` 的 `passthroughUploadMbps`，重新整理後保留。房間預算 = × 0.7，依附錄 C §5 依加入順序分配；放不下原片的人改第二層或第三層（原因 `budget`）。經 TURN 的人先扣預留（附錄 H）。換上傳頻寬、有人加入／離開／對齊／改層時重新分配。單條 `pt-data` 的實際送出配速另以 100 Mbps 為上限並逐幀節流，避免高上傳設定（如 500 Mbps）瞬間灌爆 Chrome `dcsctp` 觸發長停頓並鎖死共用的 `pt-ctl`。
+- **上傳頻寬與送出配速上限（使用者決定 2026-12-01）**：開關下方由房主自選（20／50／100／200／500／1000 Mbps，預設 100），儲存在 `localStorage` 的 `passthroughUploadMbps`，重新整理後保留。房間預算 = × 0.7，依附錄 C §5 以 `1.1 × b` 預留並依加入順序放進 `0.8 B`；放不下原片的人改第二層或第三層（原因 `budget`），經 TURN 的人先扣預留（附錄 H）。換上傳頻寬、有人加入／離開／對齊／改層時重新分配。**送出配速跟著片子走（使用者決定 2026-12-02，取代 12-01 的「全片平均 × 1.0」）**：每塊依它所屬時段的局部位元率 `b_k`（該時段實際選用軌的片段位元組合計 × 8 ÷ 時段長）配速，`rate = min(f × b_k, 預算上限, 100 Mbps)`；收看端最新 `status.aheadSeconds` 低於目標超前量 `min(10 秒, LEAD_S)` 時 `f = 1.05`（小幅追趕），回到目標以上就 `f = 1.0`。不設 `1.5×`／`6×` 倍數與 `8 Mbps` 下限；單條 `pt-data` 100 Mbps 節流上限保留，避免灌爆 Chrome `dcsctp`。開啟種子式散布時，單一收看者來自房主與所有鄰居的**總接收速率亦須 ≤ `f × b_k`**（附錄 D §4）。細則見附錄 C §4 條件 1、§5。
 - **層級回報**：收看端每 5 秒的 `member:status` 帶 `tier`（`passthrough`／`transcode`／`live`）與 `driftMs`（protocol.md `MemberStatus`）；第一、二層的 `bitrateKbps` 取 pt-data 的收到速率。伺服器逐欄轉給房主。
 - **房主成員列表與降層原因**：在房主本機依引擎的層級與 `reasons` 顯示：
   - `passthrough` →「原片直送」、`transcode` →「轉碼」（經 TURN 時加前綴「中繼・轉碼 {解析度}」）、`pending` →「原片直送準備中」。

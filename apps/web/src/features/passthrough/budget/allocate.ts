@@ -16,9 +16,6 @@ export const BUDGET = {
   placeShare: 0.8,
   overhead: 1.1,
   liveAudioBps: 128_000,
-  paceSteady: 1.5,
-  paceCatchup: 6,
-  minPaceBps: 8_000_000,
 } as const;
 
 export interface BudgetViewer {
@@ -49,7 +46,10 @@ export interface BudgetSeat {
   id: string;
   tier: Tier;
   reserveBps: number;
-  /** 第一、二層的配速；第三層為 null（由 WebRTC 頻寬估計自行調整）。 */
+  /**
+   * 第一、二層的配速上限（穩態預留 + A 份額；經 TURN 為穩態預留）；實際配速是
+   * `min(f × b_k, 上限, 100 Mbps)`（附錄 C §4 條件 1）。第三層為 null（WebRTC 頻寬估計自行調整）。
+   */
   rateBps: number | null;
 }
 
@@ -126,18 +126,12 @@ export function allocateBudget(input: BudgetInput): BudgetResult {
     const { tier, reserve, relayed } = placed.get(viewer)!;
     if (tier === 3)
       return { id: viewer.id, tier, reserveBps: reserve, rateBps: null };
-    // 經 TURN 的第二層：配速就是預留（≤ 附錄 H 的 1.2 ×（影像目標＋音軌）上限），不給追趕倍數，
-    // 也不分追趕餘額，所以全部配速合計不會超過 B。
+    // 經 TURN 的第二層：上限就是預留，不分追趕餘額，所以全部上限合計不會超過 B（附錄 C §5、H）。
     if (relayed)
       return { id: viewer.id, tier, reserveBps: reserve, rateBps: reserve };
-    const b = tier === 1 ? input.sourceBps : input.transcodeBps!;
+    // 上限 = 穩態預留 + A 份額；實際配速跟著時段局部位元率（使用者決定 2026-12-02）。
     const ceiling = reserve + (sharers.has(viewer) ? share : 0);
-    let rate = viewer.catchingUp
-      ? Math.min(ceiling, BUDGET.paceCatchup * b)
-      : Math.min(BUDGET.paceSteady * b, ceiling);
-    if (rate < BUDGET.minPaceBps && BUDGET.minPaceBps <= ceiling)
-      rate = BUDGET.minPaceBps;
-    return { id: viewer.id, tier, reserveBps: reserve, rateBps: rate };
+    return { id: viewer.id, tier, reserveBps: reserve, rateBps: ceiling };
   });
   return { budgetBps, totalReserveBps: total, spareBps: spare, seats };
 }

@@ -29,7 +29,7 @@ export interface PackagedSegment {
   pieces: string[];
 }
 
-const CACHE_BYTES = 96 * 1024 * 1024;
+const CACHE_BYTES = 128 * 1024 * 1024;
 
 export class SegmentStore {
   private cache = new Map<string, Promise<PackagedSegment>>();

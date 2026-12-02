@@ -157,21 +157,26 @@ test("房間畫質是「原片」：4K 片源照常走原片直送（2160P、有
   const [host, viewer] = await Promise.all([newRoomPage(), newRoomPage()]);
   await Promise.all([host, viewer].map(observePeers));
   await enablePtDebug({ host, viewer });
-  const invite = await hostRoom(host, "h264-2160p-aac", async () => {
-    await host.getByRole("button", { name: /^畫質/ }).click();
-    const panel = host.getByRole("dialog", { name: "畫質" });
-    await panel.getByLabel("解析度").press("End");
-    await panel.getByLabel("位元率").press("End");
-    await expect(panel.getByLabel("解析度")).toHaveAttribute(
-      "aria-valuetext",
-      /^原片/,
-    );
-    await expect(panel.getByLabel("位元率")).toHaveAttribute(
-      "aria-valuetext",
-      /^原片/,
-    );
-    await host.keyboard.press("Escape");
-  });
+  // 每 2 秒一個關鍵影格：配速 ≤ 1.05 倍（BUG-006）時要靠未來入口開播，只有 0 秒一個入口的 4 秒片做不到。
+  const invite = await hostRoom(
+    host,
+    "passthrough/h264-2160p-8s-aac",
+    async () => {
+      await host.getByRole("button", { name: /^畫質/ }).click();
+      const panel = host.getByRole("dialog", { name: "畫質" });
+      await panel.getByLabel("解析度").press("End");
+      await panel.getByLabel("位元率").press("End");
+      await expect(panel.getByLabel("解析度")).toHaveAttribute(
+        "aria-valuetext",
+        /^原片/,
+      );
+      await expect(panel.getByLabel("位元率")).toHaveAttribute(
+        "aria-valuetext",
+        /^原片/,
+      );
+      await host.keyboard.press("Escape");
+    },
+  );
   await joinAndWatch(viewer, invite, "朋友甲");
   await expect(viewer.getByTestId("viewer-tier")).toHaveText("原片直送");
   await expect

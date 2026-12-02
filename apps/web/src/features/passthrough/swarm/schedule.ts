@@ -29,10 +29,21 @@ export function schedulePieces(input: {
   sizes: readonly number[];
   now: number;
   hostRateBps: number;
+  /** 單一收看者跨所有來源的總接收速率上限（這段的 `f × b_k`，附錄 D §4）。 */
+  maxReceiveBps?: number | ((id: string) => number);
   edge: (from: string, to: string) => SwarmEdge | undefined;
   edgeTimes: Map<string, number>;
+  /** 每位收看者的下一個可接收時刻（與 edgeTimes 一樣跨片段共用，避免多來源重疊超速）。 */
+  recvTimes?: Map<string, number>;
 }) {
-  const { audience, roots, sizes, now, edge, edgeTimes } = input;
+  const { audience, roots, sizes, now, edge, edgeTimes, recvTimes } = input;
+  const maxReceive = (id: string) => {
+    const cap =
+      typeof input.maxReceiveBps === "function"
+        ? input.maxReceiveBps(id)
+        : input.maxReceiveBps;
+    return cap && cap > 0 ? cap : Infinity;
+  };
   const assignments: ScheduledPiece[] = [];
   const missing: { to: string; piece: number }[] = [];
   const key = (from: string, to: string) => `${from}:${to}`;
@@ -50,13 +61,15 @@ export function schedulePieces(input: {
       viewer: SwarmAudience,
       connection: SwarmEdge,
     ): ScheduledPiece | undefined => {
-      if (!(connection.rateBps > 0)) return;
+      const rateBps = Math.min(connection.rateBps, maxReceive(viewer.id));
+      if (!(rateBps > 0)) return;
       const start = Math.max(
         now + connection.signalingMs,
         from.at,
         edgeTimes.get(key(from.id, viewer.id)) ?? now,
+        recvTimes?.get(viewer.id) ?? now,
       );
-      const end = start + (size * 8000) / connection.rateBps;
+      const end = start + (size * 8000) / rateBps;
       if (end > viewer.deadline) return;
       return {
         from: from.id,
@@ -64,11 +77,12 @@ export function schedulePieces(input: {
         piece,
         start,
         end,
-        rateBps: connection.rateBps,
+        rateBps,
       };
     };
     const deliver = (assignment: ScheduledPiece, hops: number) => {
       edgeTimes.set(key(assignment.from, assignment.to), assignment.end);
+      recvTimes?.set(assignment.to, assignment.end);
       assignments.push(assignment);
       arrivals.set(assignment.to, {
         id: assignment.to,

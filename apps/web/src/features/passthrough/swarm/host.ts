@@ -1,5 +1,6 @@
 import type { Member, Mode, ServerMessage } from "@project/shared";
 import type { SignalAck } from "../../../lib/signal";
+import { aheadTarget, paceFactor, slotBitrate } from "../budget/pace";
 import type { HostPeerSession } from "../host/peer-session";
 import { pieceCount, pieceSize } from "../protocol/constants";
 import type { StateMessage, ViewerMessage } from "../protocol/messages";
@@ -49,6 +50,7 @@ export class SwarmHost {
   private epochAt = new Map<string, number>();
   private pending = new Map<string, Work>();
   private edgeTimes = new Map<string, number>();
+  private recvTimes = new Map<string, number>();
   private seekId: number | null = null;
   private integrity = new SwarmIntegrity();
   private stall = new SwarmStall();
@@ -152,6 +154,7 @@ export class SwarmHost {
       this.grants.revokeWhere(() => true, true);
       this.grants.assignments.clear();
       this.edgeTimes.clear();
+      this.recvTimes.clear();
       this.directs.clear();
       this.budget.reset();
       this.haves.clear();
@@ -363,11 +366,14 @@ export class SwarmHost {
     const seek = this.seekId !== null && this.seekId !== state.seekId;
     if (seek) {
       this.edgeTimes.clear();
+      this.recvTimes.clear();
       this.directs.clear();
     }
     this.seekId = state.seekId;
     for (const [edge, end] of this.edgeTimes)
       if (end < now) this.edgeTimes.delete(edge);
+    for (const [viewerId, end] of this.recvTimes)
+      if (end < now) this.recvTimes.delete(viewerId);
     const E = expectedTime(state, now, 0);
     const urgent = row[0] < E + 3 || state.waitingFor.length > 0;
     const haves = (id: string) => {
@@ -415,6 +421,14 @@ export class SwarmHost {
               : Math.max(now + 1500, until),
         };
       });
+    // 每人跨來源合計 ≤ f × b_k（附錄 D §4、C §4 條件 1）。
+    const mediaBps = session.currentSource?.bitrate ?? 0;
+    const trackBytes: number[] = [];
+    for (const t of segment.tracks) trackBytes[t.track] = t.size;
+    const localBps = slotBitrate(row, trackBytes, mediaBps);
+    const maxReceiveBps = (id: string) =>
+      localBps *
+      paceFactor(this.lastStatus.get(id)?.aheadSeconds, aheadTarget(mediaBps));
     const sourceLists = new Map<string, SourceAssignment[]>();
     for (const id of ordered) sourceLists.set(id, []);
     for (const t of segment.tracks) {
@@ -438,7 +452,9 @@ export class SwarmHost {
           seek && urgent
             ? Math.max(0, budgets.budgetBps - this.budget.fixedBps())
             : allocation.hostBps,
+        maxReceiveBps,
         edgeTimes: this.edgeTimes,
+        recvTimes: this.recvTimes,
         edge: (from, to) => {
           if (!this.grants.usable(from, to, now)) return;
           const cap = this.budget.capacity(from);

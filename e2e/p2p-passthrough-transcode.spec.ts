@@ -118,11 +118,15 @@ test("P2P：4K 片源、房間畫質 1080P → 收看端走第二層轉碼（vid
   const trial = host.waitForEvent("console", {
     predicate: (message) => message.text().startsWith("[pt] transcode trial "),
   });
-  const invite = await hostRoom(host, "h264-2160p-aac", async () => {
-    // 選片即開始試轉。先等試轉完成，避免同時播放 4K 預覽影響驗收機的編解碼速度。
-    const speed = Number((await trial).text().split(" ").at(-1));
-    expect(speed).toBeGreaterThanOrEqual(1.2);
-  });
+  const invite = await hostRoom(
+    host,
+    "passthrough/h264-2160p-8s-aac",
+    async () => {
+      // 選片即開始試轉。先等試轉完成，避免同時播放 4K 預覽影響驗收機的編解碼速度。
+      const speed = Number((await trial).text().split(" ").at(-1));
+      expect(speed).toBeGreaterThanOrEqual(1.2);
+    },
+  );
   await joinAndWatch(viewer, invite, "朋友甲");
   await expect
     .poll(() => viewerHeight(viewer), { timeout: 20_000 })

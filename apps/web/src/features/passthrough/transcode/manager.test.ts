@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { SegmentStore } from "../host/segment-store";
 import { openSource } from "../host/source-model";
+import { SegFlag } from "../segment/segtable";
 import { TranscodeError } from "./codec-setup";
 import { FALLBACK_TARGET, TranscodeManager } from "./manager";
 import type { TranscodeStore } from "./transcode-store";
@@ -127,5 +128,33 @@ describe("TranscodeManager", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("marks every row as an entry segment in the transcoded model", async () => {
+    const m = await model("h264-2160p-aac.mp4");
+    expect(m.plan.rows.length).toBeGreaterThan(1);
+    expect(m.plan.rows[1]![2] & SegFlag.entry).toBe(0);
+    const fakeStore = {
+      mime: 'video/mp4; codecs="avc1.640028"',
+      trial: async () => 2.5,
+      close: () => {},
+      onTooSlow: null,
+      onRegenerate: null,
+    } as unknown as TranscodeStore;
+    const manager = new TranscodeManager(
+      () => 9,
+      () => fakeStore,
+    );
+    manager.setTarget({ targetHeight: 1080, maxBitrate: 8_000_000 });
+    manager.setSource(m, new SegmentStore(m));
+    await new Promise((r) => setImmediate(r));
+    expect(manager.source).not.toBeNull();
+    expect(
+      manager.source!.model.plan.rows.every(
+        (row) => (row[2] & SegFlag.entry) !== 0,
+      ),
+    ).toBe(true);
+    // 不可污染原始片源的片段表。
+    expect(m.plan.rows[1]![2] & SegFlag.entry).toBe(0);
   });
 });

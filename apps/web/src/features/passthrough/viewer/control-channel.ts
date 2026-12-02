@@ -50,6 +50,7 @@ export class ViewerControlChannel {
     channel: RtcDataChannel,
     handlers: {
       target(header: FrameHeader): FrameTarget;
+      onProgress?(header: FrameHeader): void;
       onPiece(header: FrameHeader, data: Uint8Array<ArrayBuffer>): void;
       onViolation(reason: string): void;
     },
@@ -64,6 +65,7 @@ export class ViewerControlChannel {
       const result = assembler.push(event.data);
       if (result.type === "violation")
         return handlers.onViolation(`protocol-${result.reason}`);
+      if (result.type === "partial") handlers.onProgress?.(result.header);
       if (result.type === "piece")
         handlers.onPiece(result.header, result.data as Uint8Array<ArrayBuffer>);
     };

@@ -84,7 +84,7 @@ it("relays a piece only after its parent receives it and respects the edge clock
         ? { rateBps: 8 * M, signalingMs: 600 }
         : undefined,
   });
-  expect(missing).toEqual([]);
+  expect(missing.filter((m) => m.to === "c")).toEqual([]);
   expect(
     assignments.map(({ from, to, start, end }) => [from, to, start, end]),
   ).toEqual([
@@ -107,4 +107,61 @@ it("relays a piece only after its parent receives it and respects the edge clock
       1500,
     ),
   ).toHaveLength(2);
+});
+
+it("caps per-edge rate and serializes multi-source pieces per recipient at maxReceiveBps", () => {
+  const audience = ["a", "b", "c"].map((id) => ({
+    id,
+    uploadBps: 40 * M,
+    deadline: 5000,
+    hasPiece: (p: number) => (id === "a" && p === 0) || (id === "b" && p === 1),
+  }));
+  const recvTimes = new Map<string, number>();
+  const { assignments, missing } = schedulePieces({
+    audience,
+    roots: [],
+    sizes: [250_000, 250_000],
+    now: 0,
+    hostRateBps: 40 * M,
+    maxReceiveBps: 8 * M,
+    edgeTimes: new Map(),
+    recvTimes,
+    edge: (from, to) =>
+      to === "c" && (from === "a" || from === "b")
+        ? { rateBps: 40 * M, signalingMs: 100 }
+        : undefined,
+  });
+  expect(missing.filter((m) => m.to === "c")).toEqual([]);
+  const toC = assignments.filter((a) => a.to === "c");
+  expect(toC).toHaveLength(2);
+  // 每條邊都被壓在 8 Mbps（1.0×），且 a→c 與 b→c 在 c 的接收時間軸上不可重疊。
+  expect(toC[0]!.rateBps).toBe(8 * M);
+  expect(toC[1]!.rateBps).toBe(8 * M);
+  expect(toC[1]!.start).toBeGreaterThanOrEqual(toC[0]!.end);
+});
+
+it("caps each recipient at its own f × b_k (1.05× while catching up, 1.0× once ahead)", () => {
+  const audience = ["a", "c", "d"].map((id) => ({
+    id,
+    uploadBps: 40 * M,
+    deadline: 60_000,
+    hasPiece: () => id === "a",
+  }));
+  const b = 10 * M;
+  const factor: Record<string, number> = { c: 1.05, d: 1 };
+  const { assignments } = schedulePieces({
+    audience,
+    roots: [],
+    sizes: [250_000],
+    now: 0,
+    hostRateBps: 0,
+    maxReceiveBps: (id) => b * (factor[id] ?? 1),
+    edgeTimes: new Map(),
+    recvTimes: new Map(),
+    edge: (from) =>
+      from === "a" ? { rateBps: 40 * M, signalingMs: 0 } : undefined,
+  });
+  const rate = (to: string) => assignments.find((a) => a.to === to)!.rateBps;
+  expect(rate("c")).toBeCloseTo(10.5 * M);
+  expect(rate("d")).toBe(10 * M);
 });

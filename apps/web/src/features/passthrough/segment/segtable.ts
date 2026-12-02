@@ -179,6 +179,21 @@ export function entryAfter(rows: readonly SegRow[], t: number): number | null {
   return null;
 }
 
+/** t 之後（嚴格大於）且開始時間 ≤ maxTime 的所有入口段序號（附錄 C §3）。 */
+export function entriesAfter(
+  rows: readonly SegRow[],
+  t: number,
+  maxTime: number,
+): number[] {
+  const out: number[] = [];
+  for (let k = 0; k < rows.length; k++) {
+    const start = rows[k]![0];
+    if (start > maxTime) break;
+    if (start > t && rows[k]![2] & SegFlag.entry) out.push(k);
+  }
+  return out;
+}
+
 /** 與 `[from, to)` 重疊的時段序號。 */
 export function segmentsOverlapping(
   rows: readonly SegRow[],

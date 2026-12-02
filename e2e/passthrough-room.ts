@@ -29,9 +29,10 @@ export async function hostRoom(
   });
   await host.getByRole("button", { name: "播放", exact: true }).click();
   await host.getByRole("button", { name: "開始直播", exact: true }).click();
+  const title = name.split("/").at(-1) ?? name;
   await expect(
     host.getByRole("heading", {
-      name: `直播中：${name}`,
+      name: `直播中：${title}`,
       exact: true,
     }),
   ).toBeVisible();

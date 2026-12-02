@@ -80,6 +80,40 @@ describe("estimateEntry (appendix C §3)", () => {
     expect(e.entry).toBe(21);
     expect(e.seconds).toBeLessThan(2);
   });
+
+  it("at strict 1.0× (r = ρb), scans future entries to cover a full segment cushion and falls back to X on short clips", () => {
+    const longMovie = estimateEntry({
+      t: 1.2,
+      rho: 1,
+      b: 40 * M,
+      r: 40 * M,
+      end: 48,
+      kp: 0,
+      kn: 2,
+      nextEntries: [
+        { time: 2, duration: 2 },
+        { time: 4, duration: 2 },
+        { time: 6, duration: 2 },
+      ],
+    });
+    // kn=2 距 t 僅 0.8s < 2.35s；選 kn=4（距 t 2.8s ≥ 2.35s），不誤降層也不會逐段緩衝見底。
+    expect(longMovie.entry).toBe(4);
+    expect(longMovie.seconds).toBeCloseTo(2.8, 9);
+
+    // 短片找不到 ≥ 2.35s 的未來入口時，退回標準 X = 1s 門檻。
+    const shortClip = estimateEntry({
+      t: 0.2,
+      rho: 1,
+      b: 2 * M,
+      r: 2 * M,
+      end: 4,
+      kp: 0,
+      kn: 2,
+      nextEntries: [{ time: 2, duration: 2 }],
+    });
+    expect(shortClip.entry).toBe(2);
+    expect(shortClip.seconds).toBeCloseTo(1.8, 9);
+  });
 });
 
 describe("allocateBudget (appendix C §5)", () => {
@@ -131,7 +165,7 @@ describe("allocateBudget (appendix C §5)", () => {
     expect(r.seats.map((s) => s.tier)).toEqual([1, 3, 3]);
   });
 
-  it("gives the spare to catching-up viewers (up to 6b) and paces others at ≤ 1.5b", () => {
+  it("gives a budget ceiling (reserve + catch-up share), not a multiple of b; actual pace follows b_k", () => {
     const r = allocateBudget({
       ...base,
       uploadBps: 400 * M,
@@ -141,12 +175,13 @@ describe("allocateBudget (appendix C §5)", () => {
         { id: "joining", candidate: 1, catchingUp: true },
       ],
     });
+    // B = 280、預留 11 + 11 → A = 258，只分給還在追趕的人。
     const [steady, joining] = r.seats;
-    expect(steady!.rateBps).toBeCloseTo(11 * M, 0);
-    expect(joining!.rateBps).toBeCloseTo(60 * M, 0);
+    expect(steady!.rateBps).toBeCloseTo(11 * M);
+    expect(joining!.rateBps).toBeCloseTo(269 * M);
   });
 
-  it("reserves R_T for a late-joining TURN viewer before placing the others (appendix H)", () => {
+  it("reserves R_T for a late-joining TURN viewer before placing the others (appendix H) and caps relay pace at its reserve", () => {
     const r = allocateBudget({
       ...base,
       audioBps: 0.19 * M,
@@ -170,7 +205,7 @@ describe("allocateBudget (appendix C §5)", () => {
     expect(paced).toBeLessThanOrEqual(r.budgetBps + 1);
   });
 
-  it("uses the delivered transcode bitrate for both pacing caps", () => {
+  it("uses the delivered transcode bitrate for the tier-2 reserve in the ceiling", () => {
     const { seats } = allocateBudget({
       ...base,
       uploadBps: 400 * M,
@@ -181,7 +216,9 @@ describe("allocateBudget (appendix C §5)", () => {
         { id: "joining", candidate: 2, catchingUp: true },
       ],
     });
-    expect(seats.map((s) => s.rateBps)).toEqual([8.8 * M, 48 * M]);
+    // 預留 8.8 + 8.8、B = 280 → A = 262.4 給追趕中的人。
+    expect(seats[0]!.rateBps).toBeCloseTo(8.8 * M);
+    expect(seats[1]!.rateBps).toBeCloseTo(271.2 * M);
   });
 
   it("puts a TURN viewer on tier 3 when tier 2 is unavailable or R_T does not fit", () => {
@@ -196,20 +233,20 @@ describe("allocateBudget (appendix C §5)", () => {
     ).toBe(3);
   });
 
-  it("applies the 8 Mbps minimum pace only when it fits in reserve + share", () => {
+  it("never lets the ceilings exceed B for low-bitrate films (no 8 Mbps floor)", () => {
     const low = allocateBudget({
       ...base,
       uploadBps: 100 * M,
       sourceBps: 2 * M,
       viewers: [{ id: "a", candidate: 1, catchingUp: false }],
     });
-    expect(low.seats[0]!.rateBps).toBe(8 * M);
+    expect(low.seats[0]!.rateBps).toBeCloseTo(70 * M);
     const tight = allocateBudget({
       ...base,
       uploadBps: 4 * M,
       sourceBps: 2 * M,
-      viewers: [{ id: "a", candidate: 1, catchingUp: false }],
+      viewers: [{ id: "a", candidate: 1, catchingUp: true }],
     });
-    expect(tight.seats[0]!.rateBps).toBeCloseTo(2.8 * M, 0);
+    expect(tight.seats[0]!.rateBps).toBeCloseTo(2.8 * M);
   });
 });
