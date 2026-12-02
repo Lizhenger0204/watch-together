@@ -115,6 +115,16 @@ describe("TranscodeManager", () => {
     expect(leaky.issue?.detail).toContain("err=Error");
     expect(leaky.issue?.detail).not.toMatch(/私人片|mkv|decode failed/);
 
+    const named = await run(() =>
+      fake(() =>
+        Promise.reject(
+          Object.assign(new Error("private file"), { name: "PrivateMovie" }),
+        ),
+      ),
+    );
+    expect(named.issue?.detail).toContain("err=Error");
+    expect(named.issue?.detail).not.toContain("PrivateMovie");
+
     const ok = await run(() => fake(async () => 3));
     expect(ok.issue).toBeNull();
     expect(ok.source?.tier).toBe("transcode");
