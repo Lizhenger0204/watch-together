@@ -131,30 +131,4 @@ test("P2P：4K 片源、房間畫質 1080P → 收看端走第二層轉碼（vid
   await expectSynced(host, viewer, 15_000);
 });
 
-test("P2P：轉碼太慢（試轉 < 1.2 倍速）且預算足夠時改送第一層原片直送", async ({
-  newRoomPage,
-}) => {
-  test.setTimeout(120_000);
-  const [host, viewer] = await Promise.all([newRoomPage(), newRoomPage()]);
-  await Promise.all([host, viewer].map(observePeers));
-  // 房主端每次 flush（每個時段一次）多等 3 秒：2 秒的時段要 3 秒以上，試轉一定低於 1.2 倍速。
-  await host.addInitScript(() => {
-    const flush = VideoEncoder.prototype.flush;
-    VideoEncoder.prototype.flush = async function (this: VideoEncoder) {
-      await new Promise((r) => setTimeout(r, 3000));
-      return flush.call(this);
-    };
-  });
-  await enablePtDebug({ host, viewer });
-  const invite = await hostRoom(host, "h264-2160p-aac");
-  await joinAndWatch(viewer, invite, "朋友甲");
-  // passthrough.md §8：第二層試轉太慢、預算足夠且收看端能解原片時，改送第一層原片（2160P）而非落第三層。
-  await expect
-    .poll(() => viewerHeight(viewer), { timeout: 30_000 })
-    .toMatchObject({ mse: true, height: 2160 });
-  await expect(viewer.getByTestId("viewer-tier")).toHaveText("原片直送");
-  await expect(host.getByText(/原片直送・/).first()).toBeVisible({
-    timeout: 15_000,
-  });
-  await expectSynced(host, viewer, 15_000);
-});
+// 試轉太慢時的行為（BUG-012：不改送原片，改第三層）見 p2p-passthrough-bug012.spec.ts。

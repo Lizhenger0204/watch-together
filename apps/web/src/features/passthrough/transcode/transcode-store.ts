@@ -105,21 +105,28 @@ export class TranscodeStore {
     return this.cache.get(index)?.bytes.byteLength ?? 0;
   }
 
-  /** 試轉（D6）：轉到至少 3 秒的媒體，回傳倍速。 */
+  /**
+   * 試轉（D6）：第一段當暖機（含編解碼器初始化，不計速度；只有一段時照算），
+   * 再轉至少 3 秒的媒體，回傳倍速。
+   */
   async trial(): Promise<number> {
+    const rows = this.model.plan.rows;
     let media = 0;
     let elapsed = 0;
-    for (
-      let i = 0;
-      i < this.model.plan.rows.length && media < TRANSCODE.trialSeconds;
-      i++
-    ) {
+    for (let i = 0; i < rows.length && media < TRANSCODE.trialSeconds; i++) {
       const before = this.now();
       await this.segment(0, i);
+      if (i === 0 && rows.length > 1) continue;
       elapsed += this.now() - before;
-      media += this.model.plan.rows[i]![1] - this.model.plan.rows[i]![0];
+      media += rows[i]![1] - rows[i]![0];
     }
     return elapsed > 0 ? media / (elapsed / 1000) : Infinity;
+  }
+
+  /** 診斷用：輸出尺寸與實際使用的加速方式。 */
+  get diagnostics() {
+    const { width, height, acceleration } = this.encoder;
+    return { width, height, ...acceleration };
   }
 
   init(track: 0 | 1): Promise<PackagedSegment> {

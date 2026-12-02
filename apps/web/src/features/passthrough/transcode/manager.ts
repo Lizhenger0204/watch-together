@@ -3,18 +3,26 @@
  * 太慢或要重新產生已公布的段時通知引擎。一種畫質只轉一份，需要的人共用。
  *
  * 只在需要時才試轉：房間畫質低於片源（全房第二層），或有收看者因能力／預算要降到第二層（`demand()`）。
+ * 不能用時 `issue` 記下原因碼（passthrough.md §8）與診斷字串，讓房主與收看端分辨是哪一種情況。
  */
 import type { PeerSource } from "../host/peer-session";
 import type { SegmentStore } from "../host/segment-store";
 import type { SourceModel } from "../host/source-model";
 import { belowSource, type RoomTarget } from "../host/source-quality";
 import { ptLog } from "../protocol/debug";
+import { errorText, failureReason } from "./codec-setup";
 import type { TranscodeTarget } from "./slot-encoder";
 import { TRANSCODE, TranscodeStore } from "./transcode-store";
 
 /** 房間畫質是「原片」而有人需要第二層時的降階目標（附錄 H 的 8 Mbps 上限）。 */
 export const FALLBACK_TARGET = { height: 1080, bitrate: 8_000_000 } as const;
 const TRIAL_TIMEOUT_MS = 15_000;
+
+/** 第二層不能用的原因：`reason` 是原因碼，`detail` 是給房主回報用的診斷字串。 */
+export interface TranscodeIssue {
+  reason: string;
+  detail: string;
+}
 
 export type TranscodeStoreFactory = (
   model: SourceModel,
@@ -29,8 +37,10 @@ export class TranscodeManager {
   private original: SegmentStore | null = null;
   private token = 0;
   private trialTimer: ReturnType<typeof setTimeout> | null = null;
-  /** 這個片源與畫質已試過且不能用（試轉太慢、失敗或播放中太慢）。 */
-  private failed = false;
+  /** 這個片源與畫質已試過且不能用（試轉太慢、失敗或播放中太慢）；原因與診斷。 */
+  private failure: TranscodeIssue | null = null;
+  /** 最近一次試轉的倍速（診斷用）。 */
+  private speed: number | null = null;
   source: PeerSource | null = null;
   /** 試轉中（結果出來前不要把需要第二層的人推到第三層）。 */
   pending = false;
@@ -46,7 +56,7 @@ export class TranscodeManager {
   /** 第二層影像＋原音軌的位元率（預算用）；不可用時 null。還沒試轉時用目標值估計。 */
   get bitrate(): number | null {
     if (this.source) return this.source.bitrate;
-    if (this.failed || !this.model || !this.target) return null;
+    if (!!this.failure || !this.model || !this.target) return null;
     return this.mediaBitrate(this.encodeTarget().bitrate);
   }
 
@@ -58,7 +68,11 @@ export class TranscodeManager {
 
   /** 還能用（已可用、試轉中或還沒試）。 */
   get available(): boolean {
-    return !this.failed && !!this.model && !!this.target;
+    return !this.failure && !!this.model && !!this.target;
+  }
+
+  get issue(): TranscodeIssue | null {
+    return this.failure;
   }
 
   setTarget(target: RoomTarget) {
@@ -124,7 +138,8 @@ export class TranscodeManager {
     ++this.token;
     this.clearTrialTimer();
     this.pending = false;
-    this.failed = false;
+    this.failure = null;
+    this.speed = null;
     this.store?.close();
     this.store = null;
     this.source = null;
@@ -132,9 +147,25 @@ export class TranscodeManager {
     else this.onChange?.();
   }
 
-  private fail() {
+  /** 診斷字串：片源 codec、尺寸、加速方式、試轉倍速與錯誤訊息（不含檔名或使用者資料）。 */
+  private describe(store: TranscodeStore | null, message?: string) {
+    const m = this.model;
+    const codec = m ? (/codecs="([^"]+)"/.exec(m.video.mime)?.[1] ?? "?") : "?";
+    const entry = m?.video.entry;
+    const from =
+      entry?.kind === "video" ? `${entry.width}x${entry.height}` : "?";
+    const d = store?.diagnostics;
+    const parts = [`${codec} ${from}→${d ? `${d.width}x${d.height}` : "?"}`];
+    if (d) parts.push(`dec=${d.decoder ?? "?"} enc=${d.encoder ?? "?"}`);
+    if (this.speed !== null) parts.push(`speed=${this.speed.toFixed(2)}x`);
+    if (message) parts.push(message);
+    return parts.join(" ").slice(0, 200);
+  }
+
+  private fail(reason: string, store: TranscodeStore | null, message?: string) {
     this.clearTrialTimer();
-    this.failed = true;
+    this.failure = { reason, detail: this.describe(store, message) };
+    ptLog("transcode issue", reason, this.failure.detail);
     this.source = null;
     this.store?.close();
     this.store = null;
@@ -153,19 +184,20 @@ export class TranscodeManager {
     try {
       store = this.createStore(model, encodeTarget, original);
     } catch (error) {
-      ptLog(
-        "transcode unavailable",
-        error instanceof Error ? error.message : String(error),
+      const reason = failureReason(error);
+      // 不是編解碼器本身的問題（例如沒有 OffscreenCanvas）：歸為「不可用」。
+      this.fail(
+        reason === "transcode-error" ? "transcode-unavailable" : reason,
+        null,
+        errorText(error),
       );
-      this.fail();
       this.onChange?.();
       return;
     }
     this.store = store;
     store.onTooSlow = () => {
       if (token !== this.token) return;
-      ptLog("transcode too slow");
-      this.fail();
+      this.fail("transcode-slow", store);
       this.onSlow?.();
       this.onChange?.();
     };
@@ -188,14 +220,14 @@ export class TranscodeManager {
     };
     this.trialTimer = setTimeout(() => {
       if (token !== this.token || !this.pending) return;
-      ptLog("transcode trial timeout");
-      this.fail();
+      this.fail("transcode-timeout", store);
       done();
     }, TRIAL_TIMEOUT_MS);
     void store.trial().then(
       (speed) => {
         if (token !== this.token || !this.pending) return;
         ptLog("transcode trial", speed.toFixed(2));
+        this.speed = speed;
         if (speed >= TRANSCODE.trialSpeed && store.mime)
           this.source = {
             config: this.nextConfig(),
@@ -207,16 +239,16 @@ export class TranscodeManager {
             videoBitrate: encodeTarget.bitrate,
             videoHeight: encodeTarget.height,
           };
-        else this.fail();
+        else
+          this.fail(
+            store.mime ? "transcode-trial-slow" : "transcode-error",
+            store,
+          );
         done();
       },
       (error: unknown) => {
         if (token !== this.token || !this.pending) return;
-        ptLog(
-          "transcode trial failed",
-          error instanceof Error ? error.message : String(error),
-        );
-        this.fail();
+        this.fail(failureReason(error), store, errorText(error));
         done();
       },
     );

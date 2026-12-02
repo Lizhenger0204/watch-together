@@ -1,7 +1,7 @@
 /**
  * 第二層轉碼（ADR 0007 D6）：依片段表一個時段一個時段轉碼影像。
  *
- * 管線：原片封包 → `VideoDecoder`（偏好硬體）→ `OffscreenCanvas` 縮放（兼 10-bit 轉 8-bit）→
+ * 管線：原片封包 → `VideoDecoder`（先硬體，codec-setup.ts）→ `OffscreenCanvas` 縮放（兼 10-bit 轉 8-bit）→
  * `VideoEncoder`（H.264、`latencyMode: 'quality'`、`bitrateMode: 'variable'`、`avc: { format: 'avc' }`）。
  * 時間戳沿用來源（輸出時間軸）。每個時段的第一格強制關鍵影格，所以轉碼後的時段邊界與原片片段表
  * 相同，音訊直接沿用原片的段。
@@ -10,6 +10,13 @@
  */
 import type { SourceModel } from "../host/source-model";
 import { SegFlag } from "../segment/segtable";
+import {
+  accelName,
+  errorText,
+  pickDecoder,
+  pickEncoders,
+  TranscodeError,
+} from "./codec-setup";
 
 export interface TranscodeTarget {
   height: number;
@@ -43,12 +50,17 @@ export interface Codecs {
   now(): number;
 }
 
-const browserCodecs = (): Codecs => ({
-  VideoDecoder,
-  VideoEncoder,
-  createCanvas: (w, h) => new OffscreenCanvas(w, h),
-  now: () => performance.now(),
-});
+function browserCodecs(): Codecs {
+  const g = globalThis as Partial<Codecs>;
+  if (!g.VideoDecoder) throw new TranscodeError("decoder", "沒有 VideoDecoder");
+  if (!g.VideoEncoder) throw new TranscodeError("encoder", "沒有 VideoEncoder");
+  return {
+    VideoDecoder: g.VideoDecoder,
+    VideoEncoder: g.VideoEncoder,
+    createCanvas: (w, h) => new OffscreenCanvas(w, h),
+    now: () => performance.now(),
+  };
+}
 
 /** 依輸出尺寸挑 H.264 profile／level（High；1080P 用 4.2 以支援 60 fps，4K 用 5.1）。 */
 export function encoderCodec(width: number, height: number): string {
@@ -102,6 +114,10 @@ export class SlotEncoder {
   private pendingKey = false;
   /** 輸出的 `decoderConfig` 與之前的不同（例如重開編碼器後 SPS／PPS 變了）。 */
   private configChanged = false;
+  private decoderConfig: VideoDecoderConfig | null = null;
+  /** 支援的編碼設定（硬體在前）；用第一個，途中出錯就丟掉換下一個。 */
+  private encoderConfigs: VideoEncoderConfig[] = [];
+  private prepared: Promise<void> | null = null;
   config: EncoderOutputConfig | null = null;
   readonly width: number;
   readonly height: number;
@@ -144,13 +160,13 @@ export class SlotEncoder {
     this.decoder = new this.codecs.VideoDecoder({
       output: (frame) => this.decoded.push(frame),
       error: (e) =>
-        (this.failure = e instanceof Error ? e : new Error(String(e))),
+        (this.failure = new TranscodeError("decoder", errorText(e))),
     });
-    this.decoder.configure({
-      codec: this.sourceCodec(),
-      description: entry.config,
-      hardwareAcceleration: "prefer-hardware",
-    });
+    try {
+      this.decoder.configure(this.decoderConfig!);
+    } catch (e) {
+      throw new TranscodeError("decoder", errorText(e));
+    }
     this.encoder = new this.codecs.VideoEncoder({
       output: (chunk, meta) => {
         const decoderConfig = meta?.decoderConfig;
@@ -180,18 +196,43 @@ export class SlotEncoder {
         });
       },
       error: (e) =>
-        (this.failure = e instanceof Error ? e : new Error(String(e))),
+        (this.failure = new TranscodeError("encoder", errorText(e))),
     });
-    this.encoder.configure({
-      codec: encoderCodec(this.width, this.height),
-      width: this.width,
-      height: this.height,
-      bitrate: this.target.bitrate,
-      bitrateMode: "variable",
-      latencyMode: "quality",
-      avc: { format: "avc" },
-      hardwareAcceleration: "prefer-hardware",
-    });
+    try {
+      this.encoder.configure(this.encoderConfigs[0]!);
+    } catch (e) {
+      throw new TranscodeError("encoder", errorText(e));
+    }
+  }
+
+  /** 第一次轉碼前挑好編解碼器設定（BUG-012：硬體不支援改軟體，錯誤分種類）。 */
+  private prepare(): Promise<void> {
+    this.prepared ??= (async () => {
+      const entry = this.model.video.entry;
+      if (entry.kind !== "video") throw new TranscodeError("error", "沒有影像");
+      this.decoderConfig = await pickDecoder(this.codecs.VideoDecoder, {
+        codec: this.sourceCodec(),
+        description: entry.config,
+      });
+      this.encoderConfigs = await pickEncoders(this.codecs.VideoEncoder, {
+        codec: encoderCodec(this.width, this.height),
+        width: this.width,
+        height: this.height,
+        bitrate: this.target.bitrate,
+        bitrateMode: "variable",
+        latencyMode: "quality",
+        avc: { format: "avc" },
+      });
+    })();
+    return this.prepared;
+  }
+
+  /** 實際使用的加速方式（`hardware`／`software`／`any`；還沒挑時 null），診斷用。 */
+  get acceleration() {
+    return {
+      decoder: accelName(this.decoderConfig?.hardwareAcceleration),
+      encoder: accelName(this.encoderConfigs[0]?.hardwareAcceleration),
+    };
   }
 
   /** 解碼器得從 `index` 所在或之前的入口開始。 */
@@ -228,6 +269,26 @@ export class SlotEncoder {
 
   /** 轉碼第 `index` 個時段；回傳這段的輸出。 */
   async encode(index: number): Promise<EncodedSlot> {
+    await this.prepare();
+    try {
+      return await this.encodeSlot(index);
+    } catch (error) {
+      const cause = this.failure ?? error;
+      if (error instanceof EncoderClosedError) throw error;
+      if (cause instanceof TranscodeError && cause.kind === "encoder") {
+        // 硬體編碼器途中出錯（例如 NVENC 工作階段用完）：改下一個候選，從入口重開一次。
+        if (this.encoderConfigs.length < 2) throw cause;
+        this.encoderConfigs.shift();
+        this.nextSlot = -1;
+        return this.encodeSlot(index);
+      }
+      throw cause instanceof TranscodeError
+        ? cause
+        : new TranscodeError("error", errorText(cause));
+    }
+  }
+
+  private async encodeSlot(index: number): Promise<EncodedSlot> {
     const started = this.codecs.now();
     if (index !== this.nextSlot) this.restartAt(index);
     const rows = this.model.plan.rows;

@@ -4,7 +4,6 @@
  * 握手：`hello` → `probe` → `probeResult` → 路徑確認為直連 → `config`＋`segtable` → `ready` →
  * `position`＋`seg` 公布 → 收看端 `req` → 送出。任一步逾期、協定錯誤、`pt-ctl` 斷線或 5 秒沒有
  * `status`／`ping`、經 TURN，都改第三層：清掉媒體暫停旗標（RTP 恢復）並送 `config { tier: 'live' }`。
- * T-142 只有第一層與第三層（第二層在 T-144）。
  */
 import { ptLog } from "../protocol/debug";
 import type { HostPeerLink, RtcDataChannel } from "../../transport";
@@ -69,6 +68,8 @@ export class HostPeerSession {
   private aligned = false;
   private quotas = 0;
   private permanentLive = false;
+  /** 沒有來源（`source === null`）或目前第三層的原因。 */
+  private liveReason = "no-source";
   private readonly control: HostControlChannel;
   private readonly unsubscribePath: () => void;
 
@@ -119,9 +120,10 @@ export class HostPeerSession {
     this.send(message);
   }
 
-  /** 換片或開始原片直送：新的 config 從 `probe` 重新開始。null = 不送原片。 */
-  setSource(source: PeerSource | null) {
+  /** 換片或開始原片直送：新的 config 從 `probe` 重新開始。null = 不送原片（第三層，原因 `reason`）。 */
+  setSource(source: PeerSource | null, reason = "no-source") {
     this.source = source;
+    if (!source) this.liveReason = reason;
     if (
       this.phase === "closed" ||
       this.phase === "live" ||
@@ -130,7 +132,7 @@ export class HostPeerSession {
       return;
     this.resetForProbe();
     if (!source) {
-      this.fallback("no-source");
+      this.fallback(reason);
       return;
     }
     this.probe();
@@ -140,16 +142,18 @@ export class HostPeerSession {
    * 房主改畫質、改上傳頻寬或換片後，讓先前落到第三層的可恢復連線重新選層（passthrough.md §7）。
    * 協定錯誤、資料頻道關閉、瀏覽器無 MSE 等不可恢復原因維持第三層。
    */
-  retry(source: PeerSource | null) {
+  retry(source: PeerSource | null, reason = "no-source") {
     if (this.phase === "closed" || this.phase === "hello") {
       this.source = source;
+      if (!source) this.liveReason = reason;
       return;
     }
     if (this.phase !== "live") {
-      if (this.source !== source) this.setSource(source);
+      if (this.source !== source) this.setSource(source, reason);
       return;
     }
-    if (this.permanentLive || !this.control.open || !source) return;
+    if (this.permanentLive || !this.control.open) return;
+    if (!source) return this.relabel(reason);
     this.source = source;
     this.resetForProbe();
     this.env.onTier(this.link.memberId, "pending");
@@ -243,7 +247,7 @@ export class HostPeerSession {
         );
         if (this.chunk <= 64) return this.fallback("chunk");
         this.h264 = m.caps.h264;
-        if (this.source === null) return this.fallback("no-source");
+        if (this.source === null) return this.fallback(this.liveReason);
         if (this.source === undefined) {
           this.disarm();
           this.phase = "probe";
@@ -571,6 +575,7 @@ export class HostPeerSession {
     if (this.phase === "live" || this.phase === "closed") return;
     ptLog("host fallback", reason, this.phase);
     this.phase = "live";
+    this.liveReason = reason;
     if (PERMANENT_LIVE.has(reason) || reason.startsWith("protocol"))
       this.permanentLive = true;
     this.disarm();
@@ -586,5 +591,14 @@ export class HostPeerSession {
     });
     this.env.onTier(this.link.memberId, "live", reason);
     this.env.onChange?.();
+  }
+
+  /** 留在第三層但原因變了（例如試轉結果出來，BUG-012）：更新兩端的顯示。 */
+  private relabel(reason: string) {
+    if (this.liveReason === reason) return;
+    this.liveReason = reason;
+    const config = this.source?.config ?? 0;
+    this.send({ type: "config", config, tier: "live", reason });
+    this.env.onTier(this.link.memberId, "live", reason);
   }
 }

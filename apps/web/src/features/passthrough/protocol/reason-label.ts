@@ -9,7 +9,13 @@ const EXACT_FALLBACK_LABELS: Readonly<Record<string, string>> = {
   codec: "收看端不支援片源編碼",
   relay: "經中繼伺服器連線",
   entry: "找不到合適的關鍵影格",
-  "transcode-slow": "轉碼速度不足",
+  "transcode-slow": "播放中轉碼變慢",
+  "transcode-trial-slow": "轉碼試轉速度不足",
+  "transcode-timeout": "轉碼試轉逾時",
+  "transcode-decoder": "房主電腦無法解碼片源來轉碼",
+  "transcode-encoder": "房主電腦的 H.264 編碼器無法使用",
+  "transcode-error": "轉碼過程出錯",
+  "transcode-pending": "轉碼準備中",
   "transcode-unavailable": "無法使用轉碼",
   "timeout-hello": "原片直送握手逾時",
   "timeout-probe": "編碼能力偵測逾時",
@@ -44,6 +50,7 @@ export function fallbackReasonLabel(reason: string): string {
   if (reason.startsWith("timeout-")) return "連線或定位逾時";
   if (reason.startsWith("fail-")) return "播放或解碼失敗";
   if (reason.startsWith("wait-")) return "緩衝等待降層";
+  if (reason.startsWith("transcode-")) return "無法使用轉碼";
   return reason;
 }
 

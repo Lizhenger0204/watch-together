@@ -1,6 +1,9 @@
 import { Notice } from "../../components/ui";
 import { PASSTHROUGH_UPLOAD_OPTIONS } from "../../lib/storage";
-import { sourceIssueLabel } from "../passthrough/protocol/reason-label";
+import {
+  fallbackReasonLabel,
+  sourceIssueLabel,
+} from "../passthrough/protocol/reason-label";
 
 export interface FallbackNotice {
   memberId: string;
@@ -24,6 +27,8 @@ export interface PassthroughSwitchProps {
   audioNotice: string | null;
   /** 落到第三層的成員與可讀原因（passthrough.md §7）。 */
   fallbackNotices?: readonly FallbackNotice[];
+  /** 第二層（轉碼）不能用的原因碼與診斷字串（passthrough.md §8）。 */
+  transcodeIssue?: { reason: string; detail: string } | null;
   onChange: (on: boolean) => void;
   /** 「收看者互相轉送」（種子式散布，ADR 0007 D13）；預設關閉，直播中也能切換。 */
   swarmOn: boolean;
@@ -42,6 +47,7 @@ export function PassthroughSwitch({
   sourceIssue,
   audioNotice,
   fallbackNotices = [],
+  transcodeIssue = null,
   onChange,
   uploadBps,
   onUploadChange,
@@ -109,6 +115,17 @@ export function PassthroughSwitch({
             {fallbackNotices
               .map((item) => `${item.nickname}（${item.reason}）`)
               .join("、")}
+          </span>
+        </Notice>
+      )}
+      {on && transcodeIssue && (
+        <Notice tone="warning">
+          <span data-testid="passthrough-transcode-issue">
+            轉碼無法使用（{fallbackReasonLabel(transcodeIssue.reason)}
+            ）：需要轉碼的收看者改用即時轉播，畫質照房間設定。
+            <span className="block break-all text-xs text-zinc-600">
+              診斷：{transcodeIssue.reason} {transcodeIssue.detail}
+            </span>
           </span>
         </Notice>
       )}

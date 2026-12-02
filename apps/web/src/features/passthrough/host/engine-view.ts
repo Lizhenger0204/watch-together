@@ -1,6 +1,7 @@
 /**
  * 房主端原片直送引擎的視圖型別與執行環境預設值：從 `engine.ts` 拆出，維持單檔精簡。
  */
+import type { TranscodeIssue } from "../transcode/manager";
 import type { HostStateEnv } from "./host-state";
 
 export type MemberTier = "pending" | "passthrough" | "transcode" | "live";
@@ -22,6 +23,8 @@ export interface PassthroughHostView {
   waiting: readonly string[] | null;
   /** 經 TURN 的第二、三層收看者 → 送出解析度（如 `1080P`，不明時空字串）；只在房主本機（附錄 H）。 */
   relayed: Readonly<Record<string, string>>;
+  /** 第二層（轉碼）不能用的原因碼與診斷字串（passthrough.md §8）；可用或沒試過時 null。 */
+  transcodeIssue: TranscodeIssue | null;
 }
 
 export type PassthroughHostEnv = HostStateEnv & {
@@ -40,6 +43,7 @@ export function initialHostView(): PassthroughHostView {
     uploadBps: 100e6,
     waiting: null,
     relayed: {},
+    transcodeIssue: null,
   };
 }
 

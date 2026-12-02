@@ -13,21 +13,11 @@ describe("relay hints on the host", () => {
       const h = harness("relay");
       host.hook.onPeerLink(h.link);
       h.send(hello);
-      // 第二層不可用時改試原片；probe 通過後因路徑為 relay 落到第三層。
-      const probe = h.received.at(-1);
-      expect(probe).toMatchObject({ type: "probe" });
-      if (probe?.type === "probe") {
-        h.send({
-          type: "probeResult",
-          config: probe.config,
-          video: true,
-          audio: true,
-        });
-      }
+      // BUG-012：畫質低於片源而第二層不可用（Node 沒有 WebCodecs）→ 不送原片，直接第三層。
       expect(h.received.at(-1)).toMatchObject({
         type: "config",
         tier: "live",
-        reason: "relay",
+        reason: "transcode-decoder",
       });
       expect(host.getView().relayed).toEqual({ viewer: "1080P" });
       h.setPath("direct");

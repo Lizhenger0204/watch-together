@@ -3,7 +3,9 @@ import { resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { SegmentStore } from "../host/segment-store";
 import { openSource } from "../host/source-model";
+import { TranscodeError } from "./codec-setup";
 import { FALLBACK_TARGET, TranscodeManager } from "./manager";
+import type { TranscodeStore } from "./transcode-store";
 
 // T-144 複審必修 3：只在需要時試轉；「原片」畫質下第二層用降階目標。
 async function model(name: string) {
@@ -50,5 +52,80 @@ describe("TranscodeManager", () => {
     expect(manager.required()).toBe(true);
     // 這裡建不出轉碼器，所以直接標成不能用（瀏覽器裡會是 pending）。
     expect(manager.available).toBe(false);
+  });
+
+  // BUG-012：不能用的原因要分得出是哪一種情況，並附診斷字串。
+  it("records why Tier 2 cannot be used", async () => {
+    const m = await model("h264-2160p-aac.mp4");
+    const fake = (trial: () => Promise<number>) =>
+      ({
+        mime: 'video/mp4; codecs="avc1.64002a"',
+        trial,
+        close() {},
+        diagnostics: {
+          width: 1920,
+          height: 1080,
+          decoder: "hardware",
+          encoder: "software",
+        },
+      }) as unknown as TranscodeStore;
+    const below = { targetHeight: 1080, maxBitrate: 8_000_000 };
+    const run = async (create: () => TranscodeStore) => {
+      const manager = new TranscodeManager(() => 9, create);
+      manager.setTarget(below);
+      manager.setSource(m, new SegmentStore(m));
+      await vi.waitFor(() => expect(manager.pending).toBe(false));
+      return manager;
+    };
+
+    const slow = await run(() => fake(async () => 0.75));
+    expect(slow.issue?.reason).toBe("transcode-trial-slow");
+    expect(slow.issue?.detail).toContain("speed=0.75x");
+    expect(slow.issue?.detail).toContain("3840x2160→1920x1080");
+    expect(slow.issue?.detail).toContain("dec=hardware enc=software");
+
+    const encoder = await run(() =>
+      fake(() => Promise.reject(new TranscodeError("encoder", "NotSupported"))),
+    );
+    expect(encoder.issue?.reason).toBe("transcode-encoder");
+    expect(encoder.issue?.detail).toContain("NotSupported");
+
+    const decoder = await run(() => {
+      throw new TranscodeError("decoder", "沒有 VideoDecoder");
+    });
+    expect(decoder.issue?.reason).toBe("transcode-decoder");
+
+    const other = await run(() => {
+      throw new Error("OffscreenCanvas is not defined");
+    });
+    expect(other.issue?.reason).toBe("transcode-unavailable");
+
+    const ok = await run(() => fake(async () => 3));
+    expect(ok.issue).toBeNull();
+    expect(ok.source?.tier).toBe("transcode");
+  });
+
+  it("times out a trial after 15 seconds", async () => {
+    vi.useFakeTimers();
+    try {
+      const m = await model("h264-2160p-aac.mp4");
+      const manager = new TranscodeManager(
+        () => 9,
+        () =>
+          ({
+            mime: null,
+            trial: () => new Promise<number>(() => {}),
+            close() {},
+          }) as unknown as TranscodeStore,
+      );
+      manager.setTarget({ targetHeight: 1080, maxBitrate: 8_000_000 });
+      manager.setSource(m, new SegmentStore(m));
+      expect(manager.pending).toBe(true);
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(manager.pending).toBe(false);
+      expect(manager.issue?.reason).toBe("transcode-timeout");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

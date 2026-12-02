@@ -11,7 +11,21 @@ describe("fallbackReasonLabel", () => {
     expect(fallbackReasonLabel("budget")).toBe("房主上傳頻寬預算不足");
     expect(fallbackReasonLabel("codec")).toBe("收看端不支援片源編碼");
     expect(fallbackReasonLabel("relay")).toBe("經中繼伺服器連線");
-    expect(fallbackReasonLabel("transcode-slow")).toBe("轉碼速度不足");
+    expect(fallbackReasonLabel("transcode-slow")).toBe("播放中轉碼變慢");
+    // BUG-012：第二層不能用的各種情況要分得出來。
+    expect(fallbackReasonLabel("transcode-trial-slow")).toBe(
+      "轉碼試轉速度不足",
+    );
+    expect(fallbackReasonLabel("transcode-timeout")).toBe("轉碼試轉逾時");
+    expect(fallbackReasonLabel("transcode-decoder")).toBe(
+      "房主電腦無法解碼片源來轉碼",
+    );
+    expect(fallbackReasonLabel("transcode-encoder")).toBe(
+      "房主電腦的 H.264 編碼器無法使用",
+    );
+    expect(fallbackReasonLabel("transcode-error")).toBe("轉碼過程出錯");
+    expect(fallbackReasonLabel("transcode-pending")).toBe("轉碼準備中");
+    expect(fallbackReasonLabel("transcode-other")).toBe("無法使用轉碼");
     expect(fallbackReasonLabel("timeout-position")).toBe("定位對齊逾時");
     expect(fallbackReasonLabel("fail-append")).toBe("收看端影片附加失敗");
     expect(fallbackReasonLabel("ctl-closed")).toBe("資料頻道中斷");
