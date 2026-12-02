@@ -52,7 +52,7 @@ export type RateSample = {
   media: number;
   /** 累計送出的媒體段 `req` 次數。 */
   reqs: number;
-  tier: string;
+  tier: "pending" | "passthrough" | "transcode" | "live";
   /** 最近一則 `config` 編號（0 = 尚未收到）。 */
   config: number;
   /** 最近一則 `position` 的 `config:epoch`（收到新 `config` 到 `position` 前為 `${config}:pending`）。 */
@@ -66,14 +66,15 @@ export type RateSample = {
   stalls: number;
   /** 累計中斷事件次數（卡頓、重定位、開播後跳轉、降層／換 config、頻道關閉、fail／quota）。 */
   breaks: number;
-  /** 累計「已要但沒有任何位元組在途」的秒數（房主沒東西可送）。 */
-  idle: number;
+  pace: "fill" | "steady" | "pause";
+  paceChanges: number;
 };
 
 export type StartSnapshot = {
   ahead: number;
   time: number;
   end: number;
+  at: number;
   mediaTime?: number;
 };
 
@@ -89,6 +90,7 @@ export type RateTrace = {
   /** 和仍有效的請求 piece 範圍重疊的新請求數（取消、nack、收齊後的補請不算）。 */
   dupReqs: number;
   silent: number;
+  demotions: number;
   /** 降到第三層的已知原因碼（其餘歸 `other`，不輸出自由字串）。 */
   liveReasons: string[];
 };
@@ -112,6 +114,7 @@ export async function installRateTrace(viewer: Page) {
         firstFrame: null,
         dupReqs: 0,
         silent: 0,
+        demotions: 0,
         liveReasons: [],
       };
       window.ptRateTrace = trace;
@@ -128,13 +131,18 @@ export async function installRateTrace(viewer: Page) {
       let bytes = 0;
       let media = 0;
       let reqs = 0;
-      let requested = 0;
-      let idle = 0;
       let stalls = 0;
       let breaks = 0;
-      let tier = "pending";
+      let tier: RateSample["tier"] = "pending";
       let config = 0;
       let epoch = "";
+      let leadBytes = 80 * 1024 * 1024;
+      let pace: RateSample["pace"] = "fill";
+      let paceChanges = 0;
+      const setPace = (next: RateSample["pace"]) => {
+        if (pace !== next) paceChanges++;
+        pace = next;
+      };
       const pieceSizeOf = (segSize: number, piece: number) =>
         segSize > 0
           ? Math.min(PIECE_BYTES, Math.max(0, segSize - piece * PIECE_BYTES))
@@ -153,6 +161,7 @@ export async function installRateTrace(viewer: Page) {
             track?: number;
             index?: number | null;
             pieces?: [number, number];
+            aheadSeconds?: number;
           };
           if (m.type === "req" && m.index != null && m.pieces) {
             reqs++;
@@ -166,15 +175,32 @@ export async function installRateTrace(viewer: Page) {
             const segSize =
               sizes.get(`${m.config}:${m.index}`)?.[m.track!] ?? 0;
             active.set(m.reqId!, { key, p0, p1, segSize, got: new Set() });
-            if (segSize > 0)
-              requested += Math.max(
-                0,
-                Math.min(segSize, p1 * PIECE_BYTES) - p0 * PIECE_BYTES,
-              );
+          } else if (m.type === "ready") {
+            active.clear();
           } else if (m.type === "cancel") {
             active.delete(m.reqId!);
           } else if (m.type === "fail" || m.type === "quota") {
             breaks++;
+            if (m.type === "quota")
+              leadBytes = Math.max(16 * 1024 * 1024, leadBytes / 2);
+          } else if (
+            m.type === "status" &&
+            `${m.config}:${m.epoch}` === epoch &&
+            typeof m.aheadSeconds === "number"
+          ) {
+            const high =
+              trace.bitrate > 0
+                ? Math.min(20, (leadBytes * 8) / trace.bitrate)
+                : 20;
+            const low = Math.min(10, high);
+            const exit = pace === "fill" ? Math.min(low + 1, high) : low;
+            setPace(
+              m.aheadSeconds >= high
+                ? "pause"
+                : m.aheadSeconds < exit
+                  ? "fill"
+                  : "steady",
+            );
           }
         }
         return send.call(this, data as never);
@@ -196,8 +222,20 @@ export async function installRateTrace(viewer: Page) {
         if (m.type === "config") {
           if (config !== 0 && (m.config !== config || m.tier !== tier))
             breaks++;
-          tier = m.tier ?? tier;
+          if (
+            m.tier === "live" ||
+            m.tier === "transcode" ||
+            m.tier === "passthrough"
+          ) {
+            if (tier === "passthrough" && m.tier !== tier) trace.demotions++;
+            tier = m.tier;
+          }
           if (typeof m.config === "number") {
+            active.clear();
+            if (m.config !== config) {
+              leadBytes = 80 * 1024 * 1024;
+              setPace("fill");
+            }
             config = m.config;
             epoch = `${m.config}:pending`;
           }
@@ -219,6 +257,7 @@ export async function installRateTrace(viewer: Page) {
           )
             breaks++;
           if (typeof m.config === "number") config = m.config;
+          if (epoch !== nextEpoch) setPace("fill");
           epoch = nextEpoch;
         } else if (m.type === "reposition") {
           breaks++;
@@ -291,14 +330,35 @@ export async function installRateTrace(viewer: Page) {
             return video.buffered.end(i) - video.currentTime;
         return 0;
       };
+      let lastTier = "";
+      let localSilent = false;
+      new MutationObserver(() => {
+        const badge = document.querySelector('[data-testid="viewer-tier"]');
+        const text = badge?.textContent ?? "";
+        if (text === lastTier) return;
+        lastTier = text;
+        if (!localSilent && text.includes("控制頻道無回應")) {
+          localSilent = true;
+          if (trace.silent === 0) trace.silent++;
+        }
+      }).observe(document, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+      });
       const watched = new WeakSet<HTMLVideoElement>();
       const watchVideo = (video: HTMLVideoElement) => {
         if (watched.has(video) || !("requestVideoFrameCallback" in video))
           return;
         watched.add(video);
         const onFrame = (_now: number, meta: { mediaTime: number }) => {
-          if (tier === "passthrough" && !trace.firstFrame) {
+          if (
+            tier === "passthrough" &&
+            !trace.firstFrame &&
+            getComputedStyle(video).opacity !== "0"
+          ) {
             trace.firstFrame = {
+              at: performance.now(),
               ahead: aheadOf(video),
               time: video.currentTime,
               mediaTime: meta.mediaTime,
@@ -324,6 +384,7 @@ export async function installRateTrace(viewer: Page) {
           watchVideo(video);
           if (tier === "passthrough")
             trace.starts.push({
+              at: performance.now(),
               ahead: aheadOf(video),
               time: video.currentTime,
               end: trace.duration,
@@ -349,9 +410,6 @@ export async function installRateTrace(viewer: Page) {
         true,
       );
       setInterval(() => {
-        if (tier === "passthrough" && requested - bytes <= 0) idle += 0.05;
-      }, 50);
-      setInterval(() => {
         const video = document.querySelector("video");
         if (video) watchVideo(video);
         const quality = video?.getVideoPlaybackQuality();
@@ -369,7 +427,8 @@ export async function installRateTrace(viewer: Page) {
           frames: quality?.totalVideoFrames ?? 0,
           stalls,
           breaks,
-          idle,
+          pace,
+          paceChanges,
         });
       }, 1000);
     },
@@ -396,6 +455,7 @@ export type RateWindow = {
   frames: number;
   /** 視窗開始時的超前量（分辨快速補與穩態）。 */
   aheadStart: number;
+  steady: boolean;
   ahead: number;
   dropped: number;
   tier: string;
@@ -449,8 +509,9 @@ export function rateWindows(
       ratio: dMedia / dt,
       reqs: b.reqs - a.reqs,
       played: b.time - a.time,
-      frames: b.frames - a.frames,
+      frames: b.frames - b.dropped - (a.frames - a.dropped),
       aheadStart: a.ahead,
+      steady: a.pace === "steady" && a.paceChanges === b.paceChanges,
       ahead: b.ahead,
       dropped: b.dropped,
       tier: b.tier,

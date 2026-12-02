@@ -10,6 +10,8 @@ type ViewerFrame = {
   mediaTime: number;
   hostTime: number;
   drift: number;
+  ahead: number;
+  end: number;
 };
 
 declare global {
@@ -20,7 +22,8 @@ declare global {
       viewerHeight(): number;
       viewerTime(): number;
       viewerFrame(): ViewerFrame;
-      seekHost(t: number): number;
+      seekFrame(): ViewerFrame | null;
+      seekHost(t: number): void;
       hostTime(): number;
     };
   }
@@ -39,7 +42,6 @@ async function setup(
 ) {
   await page.evaluate(
     async ({ bytes, target }) => {
-      (globalThis as { __PT_DEBUG__?: boolean }).__PT_DEBUG__ = true;
       // 由 vite 開發伺服器直接提供原始碼模組。
       const load = (path: string) => import(/* @vite-ignore */ path);
       const { PassthroughHost } = (await load(
@@ -64,14 +66,41 @@ async function setup(
         mediaTime: 0,
         hostTime: 0,
         drift: Infinity,
+        ahead: 0,
+        end: 0,
       };
+      let seekTarget: number | null = null;
+      let seekFrame: ViewerFrame | null = null;
       const onFrame = (_now: number, meta: { mediaTime: number }) => {
+        viewerVideo.requestVideoFrameCallback(onFrame);
+        if (getComputedStyle(viewerVideo).opacity === "0") return;
         const hostTime = hostVideo.currentTime;
+        const buffered = viewerVideo.buffered;
+        let ahead = 0;
+        for (let i = 0; i < buffered.length; i++) {
+          if (
+            buffered.start(i) <= meta.mediaTime + 0.001 &&
+            meta.mediaTime < buffered.end(i)
+          ) {
+            ahead = buffered.end(i) - meta.mediaTime;
+            break;
+          }
+        }
+        latestFrame.ahead = ahead;
+        latestFrame.end = hostVideo.duration;
         latestFrame.seq++;
         latestFrame.mediaTime = meta.mediaTime;
         latestFrame.hostTime = hostTime;
         latestFrame.drift = Math.abs(meta.mediaTime - hostTime);
-        viewerVideo.requestVideoFrameCallback(onFrame);
+        if (
+          seekTarget !== null &&
+          meta.mediaTime >= seekTarget - 0.5 &&
+          meta.mediaTime <= seekTarget + 8 &&
+          latestFrame.drift < 0.1
+        ) {
+          seekFrame = { ...latestFrame };
+          seekTarget = null;
+        }
       };
       viewerVideo.requestVideoFrameCallback(onFrame);
       const host = new PassthroughHost();
@@ -137,10 +166,11 @@ async function setup(
         viewerHeight: () => viewerVideo.videoHeight,
         viewerTime: () => viewerVideo.currentTime,
         viewerFrame: () => ({ ...latestFrame }),
+        seekFrame: () => seekFrame,
         seekHost: (t) => {
-          const before = latestFrame.seq;
+          seekTarget = t;
+          seekFrame = null;
           hostVideo.currentTime = t;
-          return before;
         },
         hostTime: () => hostVideo.currentTime,
       };
@@ -151,23 +181,18 @@ async function setup(
 
 /** 跳轉驗收：以跳轉後 `requestVideoFrameCallback` 回報的新影格為準，確認到達目標區間、同步並持續前進。 */
 async function expectSeekFrameSynced(page: Page, target: number) {
-  const beforeSeq = await page.evaluate((t) => window.pt.seekHost(t), target);
-  // 1. 等跳轉後呈現新影格，落在目標區間內且與房主同步（附錄 C §3 定位期限 10 秒）。
+  await page.evaluate((t) => window.pt.seekHost(t), target);
+  // 1. 記錄落點首次可見的影格，後續補滿也不會掩蓋過早出畫。
   await expect
-    .poll(
-      async () => {
-        const f = await page.evaluate(() => window.pt.viewerFrame());
-        return (
-          f.seq > beforeSeq &&
-          f.mediaTime >= target - 0.5 &&
-          f.mediaTime <= target + 8 &&
-          f.drift < 0.1
-        );
-      },
-      { timeout: 10_000, intervals: [200] },
-    )
-    .toBe(true);
-  const landed = await page.evaluate(() => window.pt.viewerFrame());
+    .poll(() => page.evaluate(() => window.pt.seekFrame()), {
+      timeout: 10_000,
+      intervals: [200],
+    })
+    .not.toBeNull();
+  const landed = (await page.evaluate(() => window.pt.seekFrame()))!;
+  expect(landed.ahead).toBeGreaterThanOrEqual(
+    Math.min(4, landed.end - landed.mediaTime) - 0.5,
+  );
   // 2. 確認畫面持續前進並維持同步（不是停在單一影格上）。
   await expect
     .poll(
@@ -196,9 +221,6 @@ for (const name of [
     page,
   }) => {
     test.setTimeout(90_000);
-    page.on("console", (m) => {
-      if (m.text().startsWith("[pt]")) console.log(m.text());
-    });
     await setup(page, fixture(name));
     await expect
       .poll(() => page.evaluate(() => window.pt.viewerTier()), {

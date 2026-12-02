@@ -1,11 +1,6 @@
 import { expect } from "@playwright/test";
 import { observePeers } from "./p2p-media";
-import {
-  enablePtDebug,
-  expectSynced,
-  hostRoom,
-  joinAndWatch,
-} from "./passthrough-room";
+import { expectSynced, hostRoom, joinAndWatch } from "./passthrough-room";
 import {
   installRateTrace,
   leadSeconds,
@@ -24,11 +19,17 @@ import { test } from "./room-pages";
 
 test("原片直送雙水位：快速補、穩態高低碼率段 1.0 × b_k、觸及上限停送，起播先有 4 秒", async ({
   newRoomPage,
-}) => {
+}, testInfo) => {
   test.setTimeout(120_000);
   const [host, viewer] = await Promise.all([newRoomPage(), newRoomPage()]);
+  let browserErrors = 0;
+  for (const page of [host, viewer]) {
+    page.on("pageerror", () => browserErrors++);
+    page.on("console", (message) => {
+      if (message.type() === "error") browserErrors++;
+    });
+  }
   await Promise.all([host, viewer].map(observePeers));
-  await enablePtDebug({ host, viewer });
   await installRateTrace(viewer);
 
   const invite = await hostRoom(
@@ -51,11 +52,27 @@ test("原片直送雙水位：快速補、穩態高低碼率段 1.0 × b_k、觸
       { timeout: 10_000 },
     )
     .toBeGreaterThanOrEqual(11);
-  const steadyFrom = (await readRateTrace(viewer)).samples.length;
+  const video = viewer.locator("video");
+  await expect(video).toHaveCSS("opacity", "1");
+  await video.screenshot({ path: testInfo.outputPath("start.png") });
+  const firstFill = await readRateTrace(viewer);
+  const steadyFrom = firstFill.samples.length;
+  const lastFill = firstFill.samples.at(-1)!;
+  const observedFill = firstFill.samples.filter((s) => s.at <= lastFill.at);
+  expect(lastFill.ahead).toBeGreaterThanOrEqual(11);
+  expect(lastFill.bytes).toBeGreaterThan(0);
+  // 500 Mbps 上傳設定的房間預算超過單通道上限，故仍必須守住 100 Mbps。
+  for (let i = 1; i < observedFill.length; i++) {
+    const before = observedFill[i - 1]!;
+    const after = observedFill[i]!;
+    const bps = ((after.bytes - before.bytes) * 8000) / (after.at - before.at);
+    expect(bps).toBeLessThanOrEqual(100_000_000);
+  }
 
   // 分區 2（10～20 秒）：穩態觀察 12 秒（高低碼率段各至少經過一次，且房主仍停在 ~15 秒、離 40 秒片尾 > 20 秒）。
   await viewer.waitForTimeout(12_000);
   const steadyTrace = await readRateTrace(viewer);
+  await video.screenshot({ path: testInfo.outputPath("steady.png") });
   const steadyEnd = steadyTrace.samples.length;
   await expect(viewer.getByTestId("viewer-tier")).toHaveText("原片直送");
 
@@ -78,6 +95,7 @@ test("原片直送雙水位：快速補、穩態高低碼率段 1.0 × b_k、觸
   await expect(viewer.getByTestId("viewer-tier")).toHaveText("原片直送");
 
   const trace = await readRateTrace(viewer);
+  await video.screenshot({ path: testInfo.outputPath("paused.png") });
   const afterPauseSample = trace.samples.at(-1)!;
   const observed = steadyTrace.samples.slice(steadyFrom, steadyEnd);
   const windows = rateWindows(
@@ -121,9 +139,11 @@ test("原片直送雙水位：快速補、穩態高低碼率段 1.0 × b_k、觸
     }),
   );
 
+  expect(browserErrors).toBe(0);
   expect(trace.bitrate).toBeGreaterThan(0);
   expect(trace.dupReqs).toBe(0);
   expect(trace.silent).toBe(0);
+  expect(trace.demotions).toBe(0);
   expect(trace.liveReasons).toEqual([]);
   // 起播門檻：開播與首次呈現新畫面時已有 4 秒（片尾前不足時截到片尾；0.5 秒為取樣誤差）。
   const start = trace.starts[0]!;

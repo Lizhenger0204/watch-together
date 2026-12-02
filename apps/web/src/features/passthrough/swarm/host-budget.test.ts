@@ -32,6 +32,18 @@ it("caps direct viewers at p_c between the watermarks and adds the catch-up bala
   expect(budget.rate("a", a, true)).toBeCloseTo(44 * M + 33 * M);
 });
 
+it("shares one catch-up pool across overlapping swarm starts", () => {
+  const { budget, sessions } = room(["a", "b", "c"]);
+  const [a, b, c] = [...sessions.values()];
+  Object.assign(a!, { catchingUp: true });
+  Object.assign(b!, { catchingUp: true });
+  for (const id of sessions.keys()) budget.relay(id, true, 100);
+
+  expect(budget.rate("a", a!, true)).toBeCloseTo(60.5 * M);
+  expect(budget.rate("b", b!, true)).toBeCloseTo(60.5 * M);
+  expect(budget.rate("c", c!, false)).toBeCloseTo(44 * M);
+});
+
 it("counts a viewer paused for its own buffer as willing, but not one that turned relaying off", () => {
   const { budget } = room(["a", "b", "c"]);
   budget.relay("a", false, 50, "self");

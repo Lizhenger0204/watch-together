@@ -61,20 +61,16 @@ function continuousAfter(samples: readonly RateSample[], reached: RateSample) {
 
 function summarize(trace: RateTrace) {
   const pt = trace.samples.filter((s) => s.tier === "passthrough");
-  const started = pt.find((s) => s.frames > 0) ?? pt[0];
-  const reached = pt.find(
-    (s) =>
-      started &&
-      s.at >= started.at &&
-      s.ahead >= 10 &&
-      s.epoch !== "" &&
-      !s.epoch.endsWith(":pending"),
+  const started = trace.starts[0]?.at;
+  const playing = pt.filter((s) => started !== undefined && s.at >= started);
+  const reached = playing.find(
+    (s) => s.ahead >= 10 && s.epoch !== "" && !s.epoch.endsWith(":pending"),
   );
   const { after, stretch } = reached
     ? continuousAfter(trace.samples, reached)
     : { after: [], stretch: [] };
   const last = pt.at(-1);
-  const steady = rateWindows(trace, 10, true).filter((w) => w.aheadStart >= 11);
+  const steady = rateWindows(trace, 10, true).filter((w) => w.steady);
   const stretchStart = stretch[0];
   const stretchEnd = stretch.at(-1);
   const stretchMinutes =
@@ -86,9 +82,12 @@ function summarize(trace: RateTrace) {
     tier:
       trace.samples.at(-1)?.tier === "passthrough" ? "passthrough" : "other",
     reach10FromStartS:
-      started && reached
-        ? +((reached.at - started.at) / 1000).toFixed(1)
+      started !== undefined && reached
+        ? +((reached.at - started) / 1000).toFixed(1)
         : null,
+    minAheadFromStart: playing.length
+      ? +Math.min(...playing.map((s) => s.ahead)).toFixed(2)
+      : null,
     afterSeconds: after.length,
     stretchSeconds: stretch.length,
     minAheadAfter10: after.length
@@ -116,12 +115,14 @@ function summarize(trace: RateTrace) {
             trace.bitrate
           ).toFixed(4)
         : null,
+    steadyWindows: steady.length,
     maxSteadyRatio10s: steady.length
       ? +Math.max(...steady.map((w) => w.ratio)).toFixed(4)
       : null,
     dropped: last?.dropped ?? 0,
     frames: last?.frames ?? 0,
     silent: trace.silent,
+    demotions: trace.demotions,
     liveReasons: trace.liveReasons,
     dupReqs: trace.dupReqs,
   };
@@ -205,7 +206,8 @@ test("原片直送長時間雙水位配速（BUG-006 實測）", async ({ newRoo
       // 每一輪都要有新的樣本，播放、影格與（未貼上限且未到片尾時的）接收位元組都要前進。
       if (trace.samples.length - prevIndex < 8) progress.push(`${v}:samples`);
       if (prev && last.time - prev.time < 5) progress.push(`${v}:time`);
-      if (prev && last.frames <= prev.frames) progress.push(`${v}:frames`);
+      if (prev && last.frames - last.dropped <= prev.frames - prev.dropped)
+        progress.push(`${v}:frames`);
       if (
         prev &&
         last.bytes <= prev.bytes &&
@@ -266,13 +268,15 @@ test("原片直送長時間雙水位配速（BUG-006 實測）", async ({ newRoo
   expect(progress).toEqual([]);
   for (const s of summaries) {
     expect(s.silent).toBe(0);
+    expect(s.demotions).toBe(0);
     expect(s.liveReasons).toEqual([]);
     expect(s.tier).toBe("passthrough");
     expect(s.dupReqs).toBe(0);
-    expect(s.reach10FromStartS).not.toBeNull();
+    if (minAhead > 0) expect(s.reach10FromStartS).not.toBeNull();
     // 上限生效：不超過 LEAD_S 加一段（2 秒）的整段附加誤差。
     expect(s.maxAhead).toBeLessThanOrEqual(leadSeconds(s.bitrate) + 2.5);
     // 穩態：每秒收到的媒體秒數 ≤ 1.0（5% 為整段附加與取樣邊界誤差）。
+    if (seconds >= 600) expect(s.steadyWindows).toBeGreaterThan(0);
     if (s.maxSteadyRatio10s !== null)
       expect(s.maxSteadyRatio10s).toBeLessThanOrEqual(1.05);
     // 暖機後：連續有效區間涵蓋整段且超前量不低於門檻，也沒有卡頓。
