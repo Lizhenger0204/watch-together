@@ -36,6 +36,8 @@ const MAX_METADATA_ELEMENT_BYTES = 8 * 1024 * 1024;
 export interface MkvSampleRef {
   /** 呈現時間戳（tick，已扣 CodecDelay）。 */
   pts: number;
+  /** 取自容器 block 的時間戳。Lacing 推算的時間戳不能驗證宣告幀率。 */
+  timestampAnchor: boolean;
   /** 樣本資料在 Blob 內的位元組起始位置。 */
   offset: number;
   /** 樣本資料總位元組數（含 headerPrefix 長度）。 */
@@ -154,6 +156,7 @@ function finalizeTrack(
       const f = block.frames[0]!;
       samples.push({
         pts: Math.round(start),
+        timestampAnchor: true,
         offset: f.offset,
         size: f.size + prefixLen,
         key: block.key,
@@ -188,6 +191,7 @@ function finalizeTrack(
       const f = block.frames[k]!;
       samples.push({
         pts: Math.round(start + (durTicks * k) / count),
+        timestampAnchor: k === 0,
         offset: f.offset,
         size: f.size + prefixLen,
         key: block.key && k === 0,
