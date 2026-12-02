@@ -5,6 +5,13 @@ import { expect, test, type Page } from "@playwright/test";
 // 不經 ICE 的原片直送整合測試：同一頁面裡用 fake DataChannel 把房主引擎與收看端引擎接起來，
 // 收看端用真的 MSE 播放（ADR 0007 T-142）。驗證時間軸、封裝、請求、附加與同步，與網路無關。
 
+type ViewerFrame = {
+  seq: number;
+  mediaTime: number;
+  hostTime: number;
+  drift: number;
+};
+
 declare global {
   interface Window {
     pt: {
@@ -12,7 +19,8 @@ declare global {
       viewerTier(): string;
       viewerHeight(): number;
       viewerTime(): number;
-      seekHost(t: number): void;
+      viewerFrame(): ViewerFrame;
+      seekHost(t: number): number;
       hostTime(): number;
     };
   }
@@ -51,6 +59,21 @@ async function setup(
       document.body.append(hostVideo, viewerVideo);
       hostVideo.src = URL.createObjectURL(blob);
       await hostVideo.play();
+      const latestFrame: ViewerFrame = {
+        seq: 0,
+        mediaTime: 0,
+        hostTime: 0,
+        drift: Infinity,
+      };
+      const onFrame = (_now: number, meta: { mediaTime: number }) => {
+        const hostTime = hostVideo.currentTime;
+        latestFrame.seq++;
+        latestFrame.mediaTime = meta.mediaTime;
+        latestFrame.hostTime = hostTime;
+        latestFrame.drift = Math.abs(meta.mediaTime - hostTime);
+        viewerVideo.requestVideoFrameCallback(onFrame);
+      };
+      viewerVideo.requestVideoFrameCallback(onFrame);
       const host = new PassthroughHost();
       if (target) host.setRoomTarget(target);
       host.attachVideo(hostVideo);
@@ -113,14 +136,52 @@ async function setup(
         viewerTier: () => viewer.getTier(),
         viewerHeight: () => viewerVideo.videoHeight,
         viewerTime: () => viewerVideo.currentTime,
+        viewerFrame: () => ({ ...latestFrame }),
         seekHost: (t) => {
+          const before = latestFrame.seq;
           hostVideo.currentTime = t;
+          return before;
         },
         hostTime: () => hostVideo.currentTime,
       };
     },
     { bytes, target },
   );
+}
+
+/** 跳轉驗收：以跳轉後 `requestVideoFrameCallback` 回報的新影格為準，確認到達目標區間、同步並持續前進。 */
+async function expectSeekFrameSynced(page: Page, target: number) {
+  const beforeSeq = await page.evaluate((t) => window.pt.seekHost(t), target);
+  // 1. 等跳轉後呈現新影格，落在目標區間內且與房主同步（附錄 C §3 定位期限 10 秒）。
+  await expect
+    .poll(
+      async () => {
+        const f = await page.evaluate(() => window.pt.viewerFrame());
+        return (
+          f.seq > beforeSeq &&
+          f.mediaTime >= target - 0.5 &&
+          f.mediaTime <= target + 8 &&
+          f.drift < 0.1
+        );
+      },
+      { timeout: 10_000, intervals: [200] },
+    )
+    .toBe(true);
+  const landed = await page.evaluate(() => window.pt.viewerFrame());
+  // 2. 確認畫面持續前進並維持同步（不是停在單一影格上）。
+  await expect
+    .poll(
+      async () => {
+        const f = await page.evaluate(() => window.pt.viewerFrame());
+        return (
+          f.seq > landed.seq &&
+          f.mediaTime >= landed.mediaTime + 0.5 &&
+          f.drift < 0.15
+        );
+      },
+      { timeout: 5_000, intervals: [200] },
+    )
+    .toBe(true);
 }
 
 test.beforeEach(async ({ page }) => {
@@ -145,28 +206,19 @@ for (const name of [
       })
       .toBe("passthrough");
     await expect
-      .poll(() => page.evaluate(() => window.pt.drift()), {
-        timeout: 15_000,
-        intervals: [250],
-      })
-      .toBeLessThan(0.1);
+      .poll(
+        async () => {
+          const f = await page.evaluate(() => window.pt.viewerFrame());
+          return f.seq > 0 && f.drift < 0.1;
+        },
+        { timeout: 15_000, intervals: [250] },
+      )
+      .toBe(true);
     const duration = name.includes("30s") ? 30 : 3;
     if (duration < 10) return; // 短素材只驗首播與同步
-    // 配速 ≤ 1.05 倍（BUG-006）：跳轉後要等房主走到未來入口，以附錄 C §3 的 10 秒定位期限為準。
-    await page.evaluate(() => window.pt.seekHost(20));
-    await expect
-      .poll(() => page.evaluate(() => window.pt.drift()), {
-        timeout: 10_000,
-        intervals: [250],
-      })
-      .toBeLessThan(0.1);
-    await page.evaluate(() => window.pt.seekHost(6));
-    await expect
-      .poll(() => page.evaluate(() => window.pt.drift()), {
-        timeout: 10_000,
-        intervals: [250],
-      })
-      .toBeLessThan(0.1);
+    // 雙水位配速（BUG-006）：跳轉後等 4 秒起播緩衝，以跳轉後的新影格確認到達目標區間、同步並繼續前進。
+    await expectSeekFrameSynced(page, 20);
+    await expectSeekFrameSynced(page, 6);
   });
 }
 
