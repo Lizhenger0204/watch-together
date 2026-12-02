@@ -248,9 +248,6 @@ test("loopback 第二層：4K 片源、房間畫質 1080P → 收看端轉碼播
   page,
 }) => {
   test.setTimeout(90_000);
-  page.on("console", (m) => {
-    if (m.text().startsWith("[pt]")) console.log(m.text());
-  });
   await setup(page, fixture("passthrough/h264-2160p-8s-aac.mp4"), {
     targetHeight: 1080,
     maxBitrate: 8_000_000,
@@ -277,4 +274,11 @@ test("loopback 第二層：4K 片源、房間畫質 1080P → 收看端轉碼播
       },
     )
     .toBe(true);
+  const metrics = await page.evaluate(() => ({
+    height: window.pt.viewerHeight(),
+    time: window.pt.viewerTime(),
+    drift: window.pt.drift(),
+    frames: window.pt.viewerFrame().seq,
+  }));
+  console.log(JSON.stringify(metrics));
 });

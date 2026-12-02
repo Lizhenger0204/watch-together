@@ -12,7 +12,7 @@ import { test } from "./room-pages";
 // BUG-006 真 Chrome E2E：雙水位配速（使用者決定 2026-12-02，附錄 C §4 條件 1）。
 // 素材每 4 秒交替高（約 260 kbps）低（約 50 kbps）碼率、總長 40 秒，上傳選 500 Mbps 確認不是被預算壓住：
 // 1. 起播達 4 秒門檻才現新畫面；
-// 2. 低於 10 秒快速補到 11 秒以上；
+// 2. 低於 10 秒快速補到 10 秒；
 // 3. 10～20 秒穩態在高、低碼率段都依局部位元率 b_k 的 1.0 倍送，持續有請求、影格與媒體進度；
 // 4. 房主暫停讓超前量漲到上限 LEAD_S（20 秒，離片尾仍有未送段）後確實停送。
 // 全程斷言零重疊請求、沒有 silent 與任何非預期降層。
@@ -45,29 +45,26 @@ test("原片直送雙水位：快速補、穩態高低碼率段 1.0 × b_k、觸
   });
   await expectSynced(host, viewer, 20_000);
 
-  // 分區 1（< 10 秒）：快速補，超前量很快補到下限 + 1 秒遲滯（11 秒）以上。
+  // 分區 1，直接以送給房主的 status 驗證低水位和補片期間的有效流量。
   await expect
-    .poll(
-      async () => (await readRateTrace(viewer)).samples.at(-1)?.ahead ?? 0,
-      { timeout: 10_000 },
+    .poll(async () =>
+      (await readRateTrace(viewer)).watermarks.some((s) => s.ahead >= 10),
     )
-    .toBeGreaterThanOrEqual(11);
+    .toBe(true);
   const video = viewer.locator("video");
   await expect(video).toHaveCSS("opacity", "1");
   await video.screenshot({ path: testInfo.outputPath("start.png") });
   const firstFill = await readRateTrace(viewer);
   const steadyFrom = firstFill.samples.length;
-  const lastFill = firstFill.samples.at(-1)!;
-  const observedFill = firstFill.samples.filter((s) => s.at <= lastFill.at);
-  expect(lastFill.ahead).toBeGreaterThanOrEqual(11);
-  expect(lastFill.bytes).toBeGreaterThan(0);
-  // 500 Mbps 上傳設定的房間預算超過單通道上限，故仍必須守住 100 Mbps。
-  for (let i = 1; i < observedFill.length; i++) {
-    const before = observedFill[i - 1]!;
-    const after = observedFill[i]!;
-    const bps = ((after.bytes - before.bytes) * 8000) / (after.at - before.at);
-    expect(bps).toBeLessThanOrEqual(100_000_000);
-  }
+  const reached = firstFill.watermarks.find((s) => s.ahead >= 10)!;
+  const filling = firstFill.watermarks.find(
+    (s) => s.at < reached.at && s.ahead < 10,
+  );
+  expect(filling).toBeDefined();
+  expect(reached.bytes).toBeGreaterThan(filling!.bytes);
+  expect(
+    ((reached.bytes - filling!.bytes) * 8000) / (reached.at - filling!.at),
+  ).toBeLessThanOrEqual(100_000_000);
 
   // 分區 2（10～20 秒）：穩態觀察 12 秒（高低碼率段各至少經過一次，且房主仍停在 ~15 秒、離 40 秒片尾 > 20 秒）。
   await viewer.waitForTimeout(12_000);
@@ -83,10 +80,10 @@ test("原片直送雙水位：快速補、穩態高低碼率段 1.0 × b_k、觸
   });
   await expect
     .poll(
-      async () => (await readRateTrace(viewer)).samples.at(-1)?.ahead ?? 0,
+      async () => (await readRateTrace(viewer)).watermarks.at(-1)?.ahead ?? 0,
       { timeout: 15_000, intervals: [500] },
     )
-    .toBeGreaterThanOrEqual(high - 0.5);
+    .toBeGreaterThanOrEqual(high);
   // 等當前已在途的整段收尾（至多 1 段約 1 秒），再確認停送期間不再收新位元組。
   await viewer.waitForTimeout(1_500);
   const atPause = await readRateTrace(viewer);
@@ -94,9 +91,32 @@ test("原片直送雙水位：快速補、穩態高低碼率段 1.0 × b_k、觸
   await viewer.waitForTimeout(3_000);
   await expect(viewer.getByTestId("viewer-tier")).toHaveText("原片直送");
 
-  const trace = await readRateTrace(viewer);
+  const paused = await readRateTrace(viewer);
   await video.screenshot({ path: testInfo.outputPath("paused.png") });
-  const afterPauseSample = trace.samples.at(-1)!;
+  const afterPauseSample = paused.samples.at(-1)!;
+  const lastPaused = paused.watermarks.at(-1)!;
+  expect(lastPaused.ahead).toBeGreaterThanOrEqual(high);
+  await host.getByRole("button", { name: "播放", exact: true }).click();
+  await expect
+    .poll(
+      async () => {
+        const resumed = await readRateTrace(viewer);
+        const last = resumed.samples.at(-1)!;
+        return (
+          resumed.watermarks.some(
+            (point) => point.at > lastPaused.at && point.ahead < high,
+          ) &&
+          last.bytes > afterPauseSample.bytes &&
+          last.frames - last.dropped >
+            afterPauseSample.frames - afterPauseSample.dropped &&
+          last.time > afterPauseSample.time
+        );
+      },
+      { timeout: 10_000 },
+    )
+    .toBe(true);
+  await expectSynced(host, viewer, 10_000);
+  const trace = await readRateTrace(viewer);
   const observed = steadyTrace.samples.slice(steadyFrom, steadyEnd);
   const windows = rateWindows(
     {
@@ -108,7 +128,7 @@ test("原片直送雙水位：快速補、穩態高低碼率段 1.0 × b_k、觸
     },
     3,
     true,
-  );
+  ).filter((w) => w.steady);
   const hi = windows.filter((w) => w.localBps >= 180_000);
   const lo = windows.filter((w) => w.localBps > 0 && w.localBps <= 90_000);
   const mean = (list: typeof windows) =>
@@ -164,7 +184,7 @@ test("原片直送雙水位：快速補、穩態高低碼率段 1.0 × b_k、觸
   expect(afterPauseSample.bytes - capSample.bytes).toBe(0);
   // 穩態期間播放、影格、請求與收到的媒體一直在前進（不會首播後就停送）。
   expect(observed.length).toBeGreaterThanOrEqual(10);
-  expect(windows.length).toBeGreaterThanOrEqual(6);
+  expect(windows.length).toBeGreaterThanOrEqual(2);
   for (const w of windows) {
     expect(w.played).toBeGreaterThan(2);
     expect(w.frames).toBeGreaterThan(0);

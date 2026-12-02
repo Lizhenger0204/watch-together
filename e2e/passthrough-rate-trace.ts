@@ -85,6 +85,7 @@ export type RateTrace = {
   samples: RateSample[];
   /** 每次 `playing`（開播、跳轉後、卡住後恢復）當下的超前量與位置。 */
   starts: StartSnapshot[];
+  watermarks: { at: number; ahead: number; bytes: number }[];
   /** 原片直送後首次 `requestVideoFrameCallback` 呈現新畫面當下的超前量與位置。 */
   firstFrame: StartSnapshot | null;
   /** 和仍有效的請求 piece 範圍重疊的新請求數（取消、nack、收齊後的補請不算）。 */
@@ -111,6 +112,7 @@ export async function installRateTrace(viewer: Page) {
         duration: 0,
         samples: [],
         starts: [],
+        watermarks: [],
         firstFrame: null,
         dupReqs: 0,
         silent: 0,
@@ -193,11 +195,15 @@ export async function installRateTrace(viewer: Page) {
                 ? Math.min(20, (leadBytes * 8) / trace.bitrate)
                 : 20;
             const low = Math.min(10, high);
-            const exit = pace === "fill" ? Math.min(low + 1, high) : low;
+            trace.watermarks.push({
+              at: performance.now(),
+              ahead: m.aheadSeconds,
+              bytes,
+            });
             setPace(
               m.aheadSeconds >= high
                 ? "pause"
-                : m.aheadSeconds < exit
+                : m.aheadSeconds < low
                   ? "fill"
                   : "steady",
             );

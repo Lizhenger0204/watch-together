@@ -1,5 +1,9 @@
 import { writeFileSync } from "node:fs";
 import { expect, type Page } from "@playwright/test";
+import {
+  installHostRateTrace,
+  peakHostRate,
+} from "./passthrough-host-rate-trace";
 import { observePeers } from "./p2p-media";
 import { joinAndWatch } from "./passthrough-room";
 import {
@@ -135,6 +139,7 @@ test("原片直送長時間雙水位配速（BUG-006 實測）", async ({ newRoo
   const viewers: Page[] = [];
   for (let i = 0; i < viewerCount; i++) viewers.push(await newRoomPage());
   await Promise.all([host, ...viewers].map(observePeers));
+  await installHostRateTrace(host);
   for (const viewer of viewers) await installRateTrace(viewer);
 
   await host.goto("/");
@@ -250,7 +255,9 @@ test("原片直送長時間雙水位配速（BUG-006 實測）", async ({ newRoo
 
   const traces = await Promise.all(viewers.map(readRateTrace));
   const summaries = traces.map(summarize);
+  const peakHostMbps10s = (await peakHostRate(host)) / 1_000_000;
   const result = {
+    peakHostMbps10s,
     analyzeMs,
     uploadMbps,
     viewers: viewerCount,
@@ -266,6 +273,11 @@ test("原片直送長時間雙水位配速（BUG-006 實測）", async ({ newRoo
     );
 
   expect(progress).toEqual([]);
+  if (uploadMbps) {
+    expect(peakHostMbps10s).toBeGreaterThan(0);
+    // 10 秒窗保留 2% 計時餘量，包含各頻道最多 50 ms 的短期回補。
+    expect(peakHostMbps10s).toBeLessThanOrEqual(uploadMbps * 0.7 * 1.02);
+  }
   for (const s of summaries) {
     expect(s.silent).toBe(0);
     expect(s.demotions).toBe(0);
