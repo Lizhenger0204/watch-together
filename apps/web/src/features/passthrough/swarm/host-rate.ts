@@ -85,13 +85,13 @@ export class SwarmHostRate {
     if (next.size > 0) this.caps.set(to, next);
     else this.caps.delete(to);
 
-    if (edges.length > 0)
+    for (let start = 0; start < edges.length; start += 3)
       session.sendSwarm({
         type: "rate",
         config: source.config,
         epoch,
         hostRateBps: Math.max(0, Math.round(hostRateBps)),
-        edges: edges.slice(0, 3),
+        edges: edges.slice(start, start + 3),
       });
   }
 
