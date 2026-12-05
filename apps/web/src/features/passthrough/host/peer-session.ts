@@ -19,7 +19,7 @@ import {
 } from "../protocol/messages";
 import { MAX_CHANNEL_RATE_BPS, type PaceMode } from "../budget/pace";
 import { HostPeerData } from "./peer-data";
-import { AnnounceQueue, announceAround, announceRange } from "./announce";
+import { AnnounceQueue } from "./announce";
 import { configMessages } from "./config-message";
 import { HostControlChannel } from "./peer-control";
 import { PeerPace } from "./peer-pace";
@@ -162,8 +162,8 @@ export class HostPeerSession {
     this.probe();
   }
 
-  applyRoomTarget(target: RoomTarget) {
-    if (this.data.exceeds(target)) this.fallback("transcode-pending");
+  applyRoomTarget(target: RoomTarget, reason: string) {
+    if (this.data.exceeds(target)) this.fallback(reason);
   }
 
   drainData() {
@@ -314,7 +314,12 @@ export class HostPeerSession {
           })
         )
           this.arm(HOST_TIMEOUTS.position, "position");
-        this.announce(m.presentedTime);
+        if (this.source && this.epoch >= 0)
+          this.announcer.around(
+            this.source,
+            m.presentedTime,
+            this.position?.entry ?? 0,
+          );
         return;
       }
       case "quota":
@@ -495,7 +500,7 @@ export class HostPeerSession {
     const state = this.env.state();
     if (state) this.sendState(state);
     this.send(this.position);
-    this.announceFrom(entry, until);
+    this.announcer.from(source, entry, until);
     this.arm(HOST_TIMEOUTS.position + waitMs, "position");
     if (refill) this.env.onChange?.();
     if (this.phase === "ready") {
@@ -506,29 +511,10 @@ export class HostPeerSession {
     this.heard();
   }
 
-  private announceFrom(entry: number, until: number) {
-    // 冷跳轉時收看端還沒送出新位置的 req：先讓第二層的預轉改從新入口往後排。
-    this.source!.store.focus?.(entry);
-    const rows = this.source!.model.plan.rows;
-    for (const k of announceRange(rows, entry, until)) this.announceIndex(k);
-  }
-
-  private announce(presented: number) {
-    const source = this.source;
-    if (!source || this.epoch < 0) return;
-    const { rows } = source.model.plan;
-    const entry = this.position?.entry ?? 0;
-    for (const k of announceAround(rows, source.bitrate, presented, entry))
-      this.announceIndex(k);
-  }
-
-  private announceIndex(index: number) {
-    this.announcer.enqueue(index);
-  }
-
   private onReq(m: Extract<ViewerMessage, { type: "req" }>) {
     if (m.reqId <= this.maxReqId) return this.fallback("protocol");
     this.maxReqId = m.reqId;
+    // 收尾時略過舊請求。新 config 的 start() 會重設 draining，讓新請求正常送出。
     if (this.data.draining) return;
     const checked = buildSendRequest(m, {
       source: this.source,

@@ -11,6 +11,7 @@ describe("fallbackReasonLabel", () => {
     expect(fallbackReasonLabel("budget")).toBe("房主上傳頻寬預算不足");
     expect(fallbackReasonLabel("codec")).toBe("收看端不支援片源編碼");
     expect(fallbackReasonLabel("relay")).toBe("經中繼伺服器連線");
+    expect(fallbackReasonLabel("room-quality")).toBe("舊片段超過房間畫質");
     expect(fallbackReasonLabel("transcode-slow")).toBe("播放中轉碼變慢");
     // BUG-012：第二層不能用的各種情況要分得出來。
     expect(fallbackReasonLabel("transcode-trial-slow")).toBe(

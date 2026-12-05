@@ -41,6 +41,11 @@ export function sourceFrameRate(
     maxError = Math.max(maxError, error);
   }
   const intervals = last - first;
+  if (intervals <= 0) return Infinity;
+  const shortestSpanNs =
+    (ordered[last]!.pts - ordered[first]!.pts) * nsPerTick - precisionNs;
+  const upper =
+    shortestSpanNs > 0 ? (intervals * 1e9) / shortestSpanNs : Infinity;
   if (
     duration !== null &&
     duration > 0 &&
@@ -48,11 +53,10 @@ export function sourceFrameRate(
     maxError - minError <= precisionNs + intervals
   ) {
     const rate = 1e9 / duration;
-    const integral = Math.round(rate);
-    return Math.abs(1e9 / integral - duration) <= 1 ? integral : rate;
+    if (upper <= rate * 1.001) {
+      const integral = Math.round(rate);
+      return Math.abs(1e9 / integral - duration) <= 1 ? integral : rate;
+    }
   }
-  if (intervals <= 0) return Infinity;
-  const shortestSpanNs =
-    (ordered[last]!.pts - ordered[first]!.pts) * nsPerTick - precisionNs;
-  return shortestSpanNs > 0 ? (intervals * 1e9) / shortestSpanNs : Infinity;
+  return upper;
 }

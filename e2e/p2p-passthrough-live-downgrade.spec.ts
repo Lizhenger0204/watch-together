@@ -13,7 +13,8 @@ import { observeVideoSegments, videoSegments } from "./passthrough-fps";
 import { test } from "./room-pages";
 
 const ORIGINAL = { height: "原片", bitrate: "8 Mbps", fps: "原片" };
-const TRANSCODE_REASONS = new Set([
+const DOWNGRADE_REASONS = new Set([
+  "room-quality",
   "transcode-pending",
   "transcode-encoder",
   "transcode-decoder",
@@ -129,6 +130,8 @@ for (const scenario of [
     const selectedTier = await tier.innerText();
     const sample = await videoSample(viewer);
     if (scenario.disableEncoder) {
+      expect(reasons).toContain("room-quality");
+      expect(reasons).not.toContain("transcode-pending");
       await expect(
         host.getByTestId("passthrough-fallback-notice"),
       ).toContainText(selectedTier.match(/（(.+)）/)?.[1] ?? selectedTier);
@@ -165,7 +168,7 @@ for (const scenario of [
       passthrough: before.passthrough,
       unknown: 0,
     });
-    expect(reasons.filter((reason) => !TRANSCODE_REASONS.has(reason))).toEqual(
+    expect(reasons.filter((reason) => !DOWNGRADE_REASONS.has(reason))).toEqual(
       [],
     );
     await expectNoOriginalAfterQuality(host);

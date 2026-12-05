@@ -86,6 +86,39 @@ describe("belowSource", () => {
     },
   );
 
+  it.each([
+    [13, 60.1, true],
+    [19, 60.1, true],
+    [181, 60, false],
+  ])(
+    "%i 格的 %s FPS MKV 宣告為 60 FPS 時，驗證能否套用宣告值",
+    (length, fps, expected) => {
+      const timescale = 1000;
+      for (const offsetMs of [0, 0.25, 0.75]) {
+        const samples = Array.from({ length }, (_, i) => {
+          const pts = Math.round(offsetMs + (i * timescale) / fps);
+          return { pts, dts: pts, duration: 17, size: 1, key: i === 0 };
+        });
+        const frameRate = sourceFrameRate(
+          { timescale, samples },
+          {
+            timestampScaleNs: 1e6,
+            defaultDurationNs: Math.floor(1e9 / 60),
+            samples: samples.map(({ pts }) => ({ pts, timestampAnchor: true })),
+          },
+        );
+        expect(
+          belowSource(fakeModel(1080, 8_000_000, frameRate), {
+            targetHeight: null,
+            maxBitrate: 8_000_000,
+            maxFramerate: 60,
+          }),
+          `起始偏移 ${offsetMs} ms`,
+        ).toBe(expected);
+      }
+    },
+  );
+
   it("MKV 沒有 DefaultDuration 時，整段毫秒時間戳仍辨識出 60.1 FPS", () => {
     const timescale = 1000;
     const samples = Array.from({ length: 181 }, (_, i) => ({
