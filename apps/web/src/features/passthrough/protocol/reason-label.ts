@@ -3,6 +3,8 @@
  * 房主端與收看端共用，確保兩端看到的降層說明一致。
  */
 
+import { ROOM_QUALITY_FALLBACK_REASON } from "@project/shared";
+
 const EXACT_FALLBACK_LABELS: Readonly<Record<string, string>> = {
   "no-source": "片源不支援原片直送",
   budget: "房主上傳頻寬預算不足",
@@ -10,6 +12,7 @@ const EXACT_FALLBACK_LABELS: Readonly<Record<string, string>> = {
   "package-init": "房主無法封裝初始化片段",
   relay: "經中繼伺服器連線",
   entry: "找不到合適的關鍵影格",
+  [ROOM_QUALITY_FALLBACK_REASON]: "舊片段超過房間畫質",
   "transcode-slow": "播放中轉碼變慢",
   "transcode-trial-slow": "轉碼試轉速度不足",
   "transcode-timeout": "轉碼試轉逾時",

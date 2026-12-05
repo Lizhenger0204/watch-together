@@ -457,7 +457,7 @@ describe("PassthroughHost live recovery on host config changes", () => {
         expect.objectContaining({
           type: "config",
           tier: "live",
-          reason: "transcode-pending",
+          reason: "room-quality",
         }),
       );
       expect(
@@ -561,6 +561,13 @@ describe("PassthroughHost live recovery on host config changes", () => {
         );
         expect(h.data).toHaveLength(1);
         expect(channel.readyState).toBe("closed");
+        expect(h.received.slice(changedAt)).toContainEqual(
+          expect.objectContaining({
+            type: "config",
+            tier: "live",
+            reason: "room-quality",
+          }),
+        );
         const retry = await waitFor(h.received, "probe", changedAt);
         h.send({
           type: "probeResult",

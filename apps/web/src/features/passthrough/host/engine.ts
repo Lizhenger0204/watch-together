@@ -4,6 +4,7 @@
  * 房間層在「原片直送（實驗）」開啟時，把 `hook` 交給 `createHostTransport({ passthrough })`；
  * 關閉時不交（傳輸層行為完全不變）。每次換片配發新的 `config`。
  */
+import { ROOM_QUALITY_FALLBACK_REASON } from "@project/shared";
 import type { SignalAck } from "../../../lib/signal";
 import { resolvePassthroughSource } from "../../source/passthrough-source";
 import type { HostPassthroughHook, HostPeerLink } from "../../transport";
@@ -54,6 +55,7 @@ export class PassthroughHost {
   private roomTarget: RoomTarget | null = null;
   /** 改畫質、改上傳或換片後，允許先前落到第三層的可恢復連線重新選層。 */
   private pendingRetryLive = false;
+  private applyingRoomTarget = false;
   private rebalancing = false;
   /** 第二層（ADR 0007 D6）：一種畫質只轉一份。 */
   private transcode: TranscodeManager;
@@ -124,14 +126,21 @@ export class PassthroughHost {
     if (changed) {
       this.rejectedOriginal = new WeakMap();
       this.pendingRetryLive = true;
-      for (const session of this.sessions.values())
-        session.applyRoomTarget(target);
+      // 先得知新畫質是否開始試轉。舊資料頻道關掉以前，先擱置同步觸發的重選層與預算分配。
+      this.applyingRoomTarget = true;
+      try {
+        this.transcode.setTarget(target);
+        const reason = this.transcode.pending
+          ? "transcode-pending"
+          : ROOM_QUALITY_FALLBACK_REASON;
+        for (const session of this.sessions.values())
+          session.applyRoomTarget(target, reason);
+      } finally {
+        this.applyingRoomTarget = false;
+      }
+      this.applySource();
     }
-    this.transcode.setTarget(target);
-    if (!this.transcode.pending) {
-      if (changed) this.applySource();
-      this.rebalance();
-    }
+    if (!this.transcode.pending) this.rebalance();
   }
 
   /**
@@ -234,6 +243,7 @@ export class PassthroughHost {
   }
 
   private applySource() {
+    if (this.applyingRoomTarget) return;
     const transcoded = this.transcode.source;
     const issue = this.transcode.issue;
     if (this.view.transcodeIssue !== issue)
@@ -349,7 +359,13 @@ export class PassthroughHost {
   }
 
   private rebalance() {
-    if (this.rebalancing || !this.source || this.view.analyzing) return;
+    if (
+      this.applyingRoomTarget ||
+      this.rebalancing ||
+      !this.source ||
+      this.view.analyzing
+    )
+      return;
     this.rebalancing = true;
     try {
       for (const session of this.sessions.values()) session.applyBudget();
