@@ -89,6 +89,7 @@
 - **試轉與監控**（`transcode/manager.ts`）：一種畫質只轉一份，**需要時才試轉**：房間畫質低於片源時一選片就試；否則等到有收看者要降到第二層（解不了原片、預算放不下、或下面的降一層）才試，試轉期間這些人先等（最多 15 秒），不推到第三層。房間畫質是「原片」時，第二層的目標改為 1080P、≤ 8 Mbps（附錄 H 的上限），不用原片解析度與位元率。試轉先轉一段暖機（含編解碼器初始化，不計速度），再量 3 秒媒體，低於 1.2 倍速不啟用（等著的人改第三層）；播放中最近 10 秒低於 1.1 倍速持續 10 秒，第二層的人改第三層，並釋放編解碼器。
 - **第二層不可用的原因**（`config.reason`；房主成員列表與收看端都顯示，房主開關區另顯示診斷字串供回報）：`transcode-decoder` 解碼器不支援片源設定、`transcode-encoder` H.264 編碼器硬體與軟體都不接受（或沒有 `VideoEncoder`）、`transcode-error` 轉碼途中出錯、`transcode-timeout` 試轉 15 秒未完成、`transcode-trial-slow` 試轉低於 1.2 倍速、`transcode-slow` 播放中變慢、`transcode-unavailable` 其他（如沒有 `OffscreenCanvas`）。
 - **降一層**：收看端 `fail`（`mse`、`append`、`quota`）、第 3 次 `quota`、入口估計 > 10 秒、定位 10 秒逾時、全房等待的降層，都照「第一層 → 可用的第二層 → 第三層」；收看端送 `fail` 後等房主的新 `config`，5 秒沒有下文才自己回第三層。`fail { reason: 'position' }` 照附錄 F §2 直接第三層。
+- **Quota 水位**：房主與收看端只在開始使用不同的 `config` 識別時重設 `LEAD_BYTES` 為 80 MiB，房主同時重設 quota 次數。同一 config 重新定位或重試原片時沿用既有水位與次數。
 - **快取**（192 MiB）：滿了先清離最近被要的位置最遠、在 `[E − 30 秒, E + 24 秒]` 以外的段。
 - **不可重現**：已公布的段被清出快取後若又被要，房主回 `nack` 並開新的 config（第二層的收看者重新握手），不再當成協定錯誤。編碼器輸出的 `decoderConfig`（SPS／PPS）改變時同樣開新 config，舊的 init 與段不再使用。
 - `config.tier = 'transcode'`；`member:status.tier = 'transcode'`；房主成員列表顯示「轉碼」，收看端右上角顯示「轉碼」。
