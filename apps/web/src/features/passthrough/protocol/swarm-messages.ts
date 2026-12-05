@@ -93,6 +93,16 @@ export const grantProgressSchema = z
   )
   .max(64);
 
+export const cancelSchema = z.object({
+  type: z.literal("cancel"),
+  reqId: uint,
+  drain: z.literal(true).optional(),
+});
+export const drainedSchema = z.object({
+  type: z.literal("drained"),
+  reqId: uint,
+});
+
 export const swarmControlSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("hello"), chunk: uint }),
   z.object({
@@ -103,7 +113,7 @@ export const swarmControlSchema = z.discriminatedUnion("type", [
     epoch: uint,
     pieces,
   }),
-  z.object({ type: z.literal("cancel"), reqId: id }),
+  cancelSchema.extend({ reqId: id }),
   z.object({ type: z.literal("nack"), reqId: id }),
 ]);
 

@@ -1,5 +1,4 @@
 import { ptLog } from "../protocol/debug";
-import { PACE } from "../budget/pace";
 import { DataSender } from "../host/sender";
 import {
   FRAME_HEADER_BYTES,
@@ -45,8 +44,6 @@ export class SwarmUpload {
       clock(): number;
       send(message: ViewerMessage): void;
       start(index: number): number | undefined;
-      /** 時段 `index` 的局部位元率 `b_k`（附錄 C §4 條件 1）；每塊 ≤ 1.05 × b_k（附錄 D §4）。 */
-      localBps?(index: number): number | undefined;
     },
   ) {}
 
@@ -78,9 +75,17 @@ export class SwarmUpload {
         if (start > now + 15) await sleep(start - now - 15);
       },
     );
-    // 轉送端不知道接收者的超前量，以允許的最高倍數為上限；合計由房主排程與接收端把關。
-    sender.paceFactor = PACE.catchup;
-    this.edges.set(peer, { link, sender, chunk, limit: 0, lastRequest: 0 });
+    // 每筆指派以自己的 localBps（grant.edgeRateBps）配速；整條邊只在房主送 `edge` 時統一收斂上限，
+    // 避免新 grant 覆蓋同邊已排隊段落的配額，同時在接收者進入穩態後立刻約束舊 grant。
+    sender.setMode("steady");
+    sender.capBps = this.rateBps > 0 ? this.rateBps : Infinity;
+    this.edges.set(peer, {
+      link,
+      sender,
+      chunk,
+      limit: Infinity,
+      lastRequest: 0,
+    });
     this.sendPeer(link, { type: "hello", chunk });
   }
 
@@ -100,7 +105,6 @@ export class SwarmUpload {
     )
       return;
     this.grants.set(grant.grantId, grant);
-    this.edgeRate(grant.to, grant.edgeRateBps);
     this.options.send({ type: "granted", grantId: grant.grantId });
   }
 
@@ -132,12 +136,13 @@ export class SwarmUpload {
       case "req":
         return this.request(from, message, edge);
       case "cancel":
+        if (message.drain) edge.sender.cancelAndDrain(message.reqId);
+        else edge.sender.cancel(message.reqId);
         for (const [id, upload] of this.active)
           if (
             upload.grant.to === from &&
             upload.request.reqId === message.reqId
           ) {
-            edge.sender.cancel(message.reqId);
             this.active.delete(id);
           }
     }
@@ -205,7 +210,7 @@ export class SwarmUpload {
     edge.sender.enqueue({
       ...request,
       start,
-      localBps: this.options.localBps?.(request.index),
+      localBps: grant.edgeRateBps,
       ready: (piece) => loadPiece(piece) !== undefined,
       loadPiece,
       expires: () => this.expired(grant) || !this.active.has(grant.grantId),

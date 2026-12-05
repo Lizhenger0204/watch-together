@@ -1,6 +1,6 @@
 import type { Member, Mode, ServerMessage } from "@project/shared";
 import type { SignalAck } from "../../../lib/signal";
-import { aheadTarget, paceFactor, slotBitrate } from "../budget/pace";
+import { MAX_CHANNEL_RATE_BPS, slotBitrate } from "../budget/pace";
 import type { HostPeerSession } from "../host/peer-session";
 import { pieceCount, pieceSize } from "../protocol/constants";
 import type { StateMessage, ViewerMessage } from "../protocol/messages";
@@ -10,6 +10,7 @@ import { mergeHostRanges, SwarmHostAudit, type Have } from "./host-audit";
 import { SwarmRoomBudget } from "./host-budget";
 import { SwarmGrants, type Segment } from "./host-grants";
 import { SwarmHostPairs, type SwarmHostRequest } from "./host-pairs";
+import { SwarmHostRate } from "./host-rate";
 import { SwarmStall } from "./host-stall";
 import { SwarmIntegrity } from "./integrity";
 import { assignmentRuns, schedulePieces } from "./schedule";
@@ -42,11 +43,11 @@ export class SwarmHost {
     eligible: (id, session) =>
       session.link.path() === "direct" && this.declared(id),
   });
-  /** 每段每軌已由房主直送的收看者數（附錄 D §8 的 `k`）。 */
+  /** 每段每軌的直送份數（附錄 D §8）。 */
   private directs = new Map<string, number>();
   private haves = new Map<string, Have>();
   private lastStatus = new Map<string, MemberStatus>();
-  /** 每位收看者最近一次開新 epoch（加入、跳轉）的時間。 */
+  /** 各收看者上次換 epoch 的時間。 */
   private epochAt = new Map<string, number>();
   private pending = new Map<string, Work>();
   private edgeTimes = new Map<string, number>();
@@ -54,6 +55,7 @@ export class SwarmHost {
   private seekId: number | null = null;
   private integrity = new SwarmIntegrity();
   private stall = new SwarmStall();
+  private rates = new SwarmHostRate();
   private grants = new SwarmGrants({
     now: () => this.env.now(),
     roster: (id) => this.roster.get(id),
@@ -160,6 +162,7 @@ export class SwarmHost {
       this.haves.clear();
       this.integrity.reset();
       this.stall.reset();
+      this.rates.reset();
     }
     this.env.rebalance();
   }
@@ -174,6 +177,7 @@ export class SwarmHost {
       this.lastStatus.delete(id);
       this.epochAt.delete(id);
       this.stall.remove(id);
+      this.rates.newEpoch(id, (peerId) => this.roster.get(peerId));
     } else {
       this.track(session);
     }
@@ -191,7 +195,6 @@ export class SwarmHost {
     return this.viewers.some((m) => m.memberId === id && m.swarm);
   }
 
-  /** 參與散布：直連、宣告過 `swarm:hello`、在目前的 config 沒被降層。 */
   private active(id: string, session: HostPeerSession) {
     return (
       session.canSwarm &&
@@ -221,6 +224,18 @@ export class SwarmHost {
     if (this.stall.status(id, message.grants ?? [], live, now))
       this.grants.revokeWhere((g) => g.from === id, true);
     else if (message.state === "buffering") this.grants.prune();
+    if (session.paceMode === "pause" && !message.need) {
+      this.recvTimes.delete(id);
+      for (const edge of this.edgeTimes.keys())
+        if (edge.endsWith(`:${id}`)) this.edgeTimes.delete(edge);
+    }
+    this.rates.syncStatus({
+      session,
+      grants: this.grants,
+      roster: (peerId) => this.roster.get(peerId),
+      now,
+      hostRateBps: this.rate(session, session.catchingUp) ?? 0,
+    });
     // 連續兩窗短缺：降一位、重算（附錄 D §4-5）。
     const degraded = this.budget.tick(now);
     if (!degraded) return;
@@ -237,6 +252,7 @@ export class SwarmHost {
   newEpoch(session: HostPeerSession) {
     this.epochAt.set(session.link.memberId, this.env.now());
     this.grants.newEpoch(session);
+    this.rates.newEpoch(session.link.memberId, (id) => this.roster.get(id));
   }
 
   control(session: HostPeerSession, message: ViewerMessage) {
@@ -421,14 +437,19 @@ export class SwarmHost {
               : Math.max(now + 1500, until),
         };
       });
-    // 每人跨來源合計 ≤ f × b_k（附錄 D §4、C §4 條件 1）。
+    // 跨來源接收上限（附錄 D §4）。
     const mediaBps = session.currentSource?.bitrate ?? 0;
     const trackBytes: number[] = [];
     for (const t of segment.tracks) trackBytes[t.track] = t.size;
     const localBps = slotBitrate(row, trackBytes, mediaBps);
-    const maxReceiveBps = (id: string) =>
-      localBps *
-      paceFactor(this.lastStatus.get(id)?.aheadSeconds, aheadTarget(mediaBps));
+    const maxReceiveBps = (id: string) => {
+      const viewer = this.roster.get(id);
+      if (!viewer?.permitsSegment(segment.index)) return 0;
+      return Math.min(
+        MAX_CHANNEL_RATE_BPS,
+        viewer.catchingUp ? Infinity : localBps,
+      );
+    };
     const sourceLists = new Map<string, SourceAssignment[]>();
     for (const id of ordered) sourceLists.set(id, []);
     for (const t of segment.tracks) {
@@ -500,7 +521,9 @@ export class SwarmHost {
         this.directs.set(seats, (this.directs.get(seats) ?? 0) + direct.size);
       }
       // 靠房主補送的量計入短缺；加入、跳轉後 10 秒內不算（附錄 D §8-4）。
-      const settled = (id: string) => now - (this.epochAt.get(id) ?? 0) >= 1e4;
+      const settled = (id: string) =>
+        this.roster.get(id)?.paceMode !== "pause" &&
+        now - (this.epochAt.get(id) ?? 0) >= PLAN_WINDOW_MS;
       this.budget.planned(
         segment.config,
         t.size * [...offers.keys()].filter(settled).length,

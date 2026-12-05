@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { PeerPace } from "./peer-pace";
+import type { SegRow } from "../segment/segtable";
 import type { ViewerMessage } from "../protocol/messages";
-import { PACE } from "../budget/pace";
 import { buildSendRequest, planPosition } from "./peer-request";
 import { flush, harness, hello, source, until } from "./peer-session.fixtures";
 import type { DataSender } from "./sender";
@@ -47,33 +48,89 @@ describe("HostPeerSession pacing", () => {
     return h;
   }
 
-  it("starts a new epoch at 1.05×, drops to 1.0× once ahead reaches min(10 s, LEAD_S), and re-enters below it", async () => {
-    const h = await serving();
+  it("fast-fills a new epoch, sends 1.0× between the watermarks, pauses at LEAD_S, and rebalances on fill changes", async () => {
+    let changes = 0;
+    const h = harness("direct", undefined, { onChange: () => changes++ });
+    h.session.setSource(await source());
+    h.send(hello);
+    h.send({ type: "probeResult", config: 1, video: true, audio: true });
+    await until(h.received, "segtable");
+    h.send({ type: "ready", config: 1, epoch: 1 });
+    await until(h.received, "position");
     const sender = senderOf(h.session);
-    // 沒有預算分配：只有 100 Mbps 通道上限。
+    // 沒有預算分配：快速補只受單通道 100 Mbps 限制。
     expect(sender.capBps).toBe(Infinity);
-    expect(sender.paceFactor).toBe(PACE.catchup);
-    const trace: number[] = [];
-    for (const ahead of [2, 9.9, 10, 14, 9.7, 11]) {
-      h.send(status(ahead));
+    expect(sender.paceMode).toBe("fill");
+    expect(h.session.catchingUp).toBe(true);
+    // 低位元率測試片：LEAD_S = 20 秒、下限 10 秒。
+    const trace: string[] = [];
+    const filling: boolean[] = [];
+    for (const ahead of [2, 9.99, 10, 10.5, 14, 20, 15, 9.7]) {
+      h.send({ ...status(ahead), aligned: false });
       await flush();
-      trace.push(sender.paceFactor);
+      trace.push(sender.paceMode);
+      filling.push(h.session.catchingUp);
     }
-    expect(trace).toEqual([1.05, 1.05, 1, 1, 1.05, 1]);
-    // 舊 epoch 的 status 不影響配速。
-    h.send(status(0, 0));
+    expect(trace).toEqual([
+      "fill",
+      "fill",
+      "steady",
+      "steady",
+      "steady",
+      "pause",
+      "steady",
+      "fill",
+    ]);
+    expect(filling).toEqual([
+      true,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+    ]);
+    // 進出快速補各一次就重新分配一次預算（其他人才能分用剩下的）。
+    const before = changes;
+    h.send({ ...status(12), aligned: false });
     await flush();
-    expect(sender.paceFactor).toBe(1);
+    expect(changes).toBe(before + 1);
+    // 舊 epoch 的 status 不影響配速。
+    h.send({ ...status(0, 0), aligned: false });
+    await flush();
+    expect(sender.paceMode).toBe("steady");
   });
 
-  it("uses the budget as a ceiling and keeps 1.05 × b for the entry estimate (rateHint)", async () => {
-    const h = await serving(30_000_000);
+  it("halves LEAD_BYTES on quota so high-bitrate watermarks shrink in step with the viewer", async () => {
+    const h = harness("direct");
     const src = await source();
+    // 模擬 40 Mbps 片源：預設 LEAD_S ≈ 16.8 秒；一次 quota 後 40 MiB → LEAD_S ≈ 8.4 秒。
+    h.session.setSource({ ...src, bitrate: 40_000_000 });
+    h.send(hello);
+    h.send({ type: "probeResult", config: 1, video: true, audio: true });
+    await until(h.received, "segtable");
+    h.send({ type: "ready", config: 1, epoch: 1 });
+    await until(h.received, "position");
+    const sender = senderOf(h.session);
+
+    h.send({ ...status(9), aligned: true });
+    await flush();
+    expect(sender.paceMode).toBe("fill");
+
+    h.send({ type: "quota", config: 1, epoch: 1 });
+    h.send({ ...status(8.5), aligned: true });
+    await flush();
+    expect(sender.paceMode).toBe("pause");
+    expect(h.session.catchingUp).toBe(false);
+  });
+
+  it("uses the budget ceiling for fast fill and for the entry estimate (rateHint)", async () => {
+    const h = await serving(30_000_000);
     expect(senderOf(h.session).capBps).toBe(30_000_000);
+    expect(senderOf(h.session).paceMode).toBe("fill");
     const position = h.received.find((m) => m.type === "position");
-    expect(position).toMatchObject({
-      rateHint: Math.round(Math.min(30_000_000, 1.05 * src.bitrate)),
-    });
+    expect(position).toMatchObject({ rateHint: 30_000_000 });
   });
 
   it("tags each request with its slot's local bitrate b_k, and the average b for INIT", async () => {
@@ -134,12 +191,52 @@ describe("HostPeerSession pacing", () => {
         state,
         hostClock: 0,
         memberId: "viewer",
-        rateBps: PACE.catchup * src.bitrate,
+        // 預算很緊：快速補只比片源快 5%。
+        rateBps: 1.05 * src.bitrate,
         hostRate,
       })!;
-    // 跳轉中（沒按暫停）：從 Kp 以 1.05 倍追不上，改挑未來入口。
+    // 跳轉中（沒按暫停）：從 Kp 追不上，改挑未來入口。
     expect(rows[plan(1).entry]![0]).toBeGreaterThan(6.1);
     // 真的暫停：只看 Kp。
     expect(rows[plan(0).entry]![0]).toBeLessThanOrEqual(6.1);
   });
+});
+
+it("admits only the playback-unlocking request at the quota-reduced high watermark", () => {
+  const tracker = new PeerPace();
+  const bitrate = 60_000_000;
+  for (const epoch of [1, 2]) {
+    tracker.enterNewEpoch();
+    expect(tracker.onQuota({ config: 1, epoch }, 1, epoch)).toBe("ok");
+  }
+  tracker.enterNewEpoch();
+  const rows: SegRow[] = [
+    [0, 2, 1],
+    [2, 4, 0],
+    [4, 6, 0],
+  ];
+  expect(
+    tracker.update(
+      {
+        ...status(3, 3),
+        state: "buffering",
+        aheadBytes: 8_000_000,
+        reservedBytes: 2_000_000,
+        need: { from: 3, to: 4, initBytes: 0 },
+      },
+      bitrate,
+    ).mode,
+  ).toBe("pause");
+  expect(tracker.permits(1, rows)).toBe(true);
+  expect(tracker.permits(2, rows)).toBe(false);
+  tracker.update(
+    {
+      ...status(3, 3),
+      aheadBytes: 24 * 1024 * 1024,
+      reservedBytes: 1,
+      need: { from: 3, to: 4, initBytes: 0 },
+    },
+    bitrate,
+  );
+  expect(tracker.permits(1, rows)).toBe(false);
 });

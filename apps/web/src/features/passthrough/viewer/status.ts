@@ -35,7 +35,11 @@ export function buildStatus(input: {
     reservedBytes: receiver.reservedBytes,
     receivedBytes: receiver.receivedBytes,
     appendedBytes: receiver.appendedBytes,
-    aheadBytes: 0,
+    aheadBytes:
+      result.expected === null
+        ? 0
+        : receiver.aheadBytes(result.expected, (track) => sink.buffered(track)),
+    ...(receiver.need ? { need: receiver.need } : {}),
     aheadSeconds:
       result.expected === null ? 0 : sink.aheadSeconds(result.expected),
     buffered: {

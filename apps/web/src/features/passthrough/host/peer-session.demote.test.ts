@@ -55,16 +55,42 @@ describe("HostPeerSession demote", () => {
     expect(h.tiers).toEqual(["live:timeout-transcode"]);
   });
 
-  it("counts quota failures per config", async () => {
+  it("counts quota failures for the active epoch and resets the count on a new config", async () => {
     const transcode = { tier: "transcode", config: 2 } as const;
     const { h, original } = await serving(() => null);
+    h.send({ type: "ready", config: 1, epoch: 1 });
     h.send({ type: "quota", config: 1, epoch: 1 });
-    h.send({ type: "quota", config: 1, epoch: 1 });
+    h.send({ type: "ready", config: 1, epoch: 2 });
+    h.send({ type: "quota", config: 1, epoch: 2 });
+    h.received.length = 0;
     h.session.setSource({ ...original, ...transcode });
+    h.send({ type: "probeResult", config: 2, video: true, audio: true });
+    await until(h.received, "segtable");
+    h.send({ type: "ready", config: 2, epoch: 1 });
+    h.tiers.length = 0;
     h.send({ type: "quota", config: 2, epoch: 1 });
+    h.send({ type: "ready", config: 2, epoch: 2 });
     h.send({ type: "quota", config: 2, epoch: 1 });
+    h.send({ type: "quota", config: 2, epoch: 2 });
     expect(h.tiers).toEqual([]);
-    h.send({ type: "quota", config: 2, epoch: 1 });
+    h.send({ type: "ready", config: 2, epoch: 3 });
+    h.send({ type: "quota", config: 2, epoch: 3 });
     expect(h.tiers).toEqual(["live:quota"]);
+  });
+
+  it("keeps quota failures when retrying the same config", async () => {
+    const { h, original } = await serving(() => null);
+    h.send({ type: "ready", config: 1, epoch: 1 });
+    h.send({ type: "quota", config: 1, epoch: 1 });
+    h.send({ type: "ready", config: 1, epoch: 2 });
+    h.send({ type: "quota", config: 1, epoch: 2 });
+    h.session.fallback("budget");
+    h.received.length = 0;
+    h.session.retry(original);
+    h.send({ type: "probeResult", config: 1, video: true, audio: true });
+    await until(h.received, "segtable");
+    h.send({ type: "ready", config: 1, epoch: 1 });
+    h.send({ type: "quota", config: 1, epoch: 1 });
+    expect(h.tiers.at(-1)).toBe("live:quota");
   });
 });

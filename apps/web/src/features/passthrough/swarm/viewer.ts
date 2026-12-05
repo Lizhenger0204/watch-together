@@ -13,10 +13,10 @@ import {
   type ViewerMessage,
 } from "../protocol/messages";
 import {
+  drainedSchema,
   swarmControlSchema,
   type SourceAssignment,
 } from "../protocol/swarm-messages";
-import { slotBitrate } from "../budget/pace";
 import type { TrackId } from "../request/plan";
 import type { SegRow } from "../segment/segtable";
 import type {
@@ -25,6 +25,7 @@ import type {
   RequestSource,
   SegInfo,
 } from "../viewer/receiver";
+import type { ReceiverDrains } from "../viewer/receiver-drains";
 import { SwarmCache } from "./cache";
 import type { SwarmLink } from "./peer";
 import { SwarmUpload } from "./upload";
@@ -33,6 +34,7 @@ import { SwarmViewerPeers, type SwarmClientMessage } from "./viewer-peers";
 type Binding = {
   send(message: ViewerMessage): void;
   receiver(): EpochReceiver | null;
+  drains: ReceiverDrains;
   hostClock(): number;
   offset(): number;
   rows(): readonly SegRow[];
@@ -101,12 +103,6 @@ export class ViewerSwarm {
     clock: () => this.binding?.hostClock() ?? Infinity,
     send: (message) => this.binding?.send(message),
     start: (index) => this.binding?.rows()[index]?.[0],
-    localBps: (index) => {
-      const sizes: number[] = [];
-      for (const [track, info] of this.binding?.segments().get(index) ?? [])
-        sizes[track] = info.size;
-      return slotBitrate(this.binding?.rows()[index], sizes, this.bitrate);
-    },
   });
   private listeners = new Set<() => void>();
   private view: ViewerSwarmView;
@@ -213,9 +209,15 @@ export class ViewerSwarm {
         return this.upload.revoke(message.grantId);
       case "edge":
         return this.upload.edgeRate(message.to, message.edgeRateBps);
+      case "rate": {
+        const receiver = this.binding?.receiver();
+        if (message.config === this.config && message.epoch === receiver?.epoch)
+          receiver.updateEdgeRates(message.edges);
+        return;
+      }
       case "drop":
         this.blocked.set(message.peer, Infinity);
-        this.binding?.receiver()?.closeSource(message.peer);
+        this.binding?.receiver()?.retireSource(message.peer);
         return;
       case "audit": {
         const piece = this.cache.get(message);
@@ -333,11 +335,21 @@ export class ViewerSwarm {
     return true;
   }
 
-  cancel(reqId: number, source?: RequestSource): boolean {
+  closeData(from: string) {
+    this.channels.get(from)?.link.data.close();
+  }
+
+  cancel(reqId: number, source?: RequestSource, drain?: boolean): boolean {
     if (!source || source.from === "host") return false;
     const control = this.channels.get(source.from)?.link.control;
     if (control?.readyState === "open")
-      control.send(JSON.stringify({ type: "cancel", reqId }));
+      control.send(
+        JSON.stringify({
+          type: "cancel",
+          reqId,
+          ...(drain ? { drain: true } : {}),
+        }),
+      );
     return true;
   }
 
@@ -514,6 +526,8 @@ export class ViewerSwarm {
       else this.upload.receive(peer, m);
     };
     link.data.onmessage = ({ data }) => {
+      const drained = parseMessage(drainedSchema, data);
+      if (drained) return this.binding?.drains.acknowledge(drained.reqId, peer);
       if (!(data instanceof ArrayBuffer)) return link.data.close();
       const result = assembler.push(data);
       if (result.type === "violation") link.data.close();
@@ -535,7 +549,8 @@ export class ViewerSwarm {
     if (this.channels.get(peer)?.pairId === pairId) {
       this.channels.delete(peer);
       this.upload.detach(peer);
-      this.binding?.receiver()?.closeSource(peer);
+      this.binding?.drains.close(peer);
+      this.binding?.receiver()?.retireSource(peer, false);
     }
     this.binding?.send({ type: "peerClosed", peer, pairId });
   }

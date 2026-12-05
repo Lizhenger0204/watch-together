@@ -29,7 +29,7 @@ export function schedulePieces(input: {
   sizes: readonly number[];
   now: number;
   hostRateBps: number;
-  /** 單一收看者跨所有來源的總接收速率上限（這段的 `f × b_k`，附錄 D §4）。 */
+  /** 單一收看者跨所有來源的總接收速率上限（雙水位，附錄 D §4）。 */
   maxReceiveBps?: number | ((id: string) => number);
   edge: (from: string, to: string) => SwarmEdge | undefined;
   edgeTimes: Map<string, number>;
@@ -42,7 +42,7 @@ export function schedulePieces(input: {
       typeof input.maxReceiveBps === "function"
         ? input.maxReceiveBps(id)
         : input.maxReceiveBps;
-    return cap && cap > 0 ? cap : Infinity;
+    return cap ?? Infinity;
   };
   const assignments: ScheduledPiece[] = [];
   const missing: { to: string; piece: number }[] = [];

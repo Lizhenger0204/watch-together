@@ -2,6 +2,7 @@ import { expect, it } from "vitest";
 import { PIECE_BYTES } from "../protocol/constants";
 import { FrameKind } from "../protocol/frame";
 import { EpochReceiver } from "./receiver";
+import { ReceiverDrains } from "./receiver-drains";
 
 it("keeps urgent requests in flight when managed streaming pauses", () => {
   const requested: number[] = [];
@@ -219,48 +220,147 @@ it("tracks partial frame progress so queued requests on an active source do not 
 
 it.each([
   [
-    "admits both neighbours when their edge quotas fit 1.05 × b_k",
+    "between the watermarks: admits both neighbours when the quotas fit b_k",
     1_000_000,
+    12,
     2,
   ],
   [
-    "defers the second neighbour when the quotas exceed 1.05 × b_k of this quiet slot",
+    "between the watermarks: defers the second neighbour above b_k of this quiet slot",
     1_500_000,
+    10,
     1,
   ],
-])("%s (cross-source total, appendix D §4)", (_name, edgeRateBps, expected) => {
-  const sent: string[] = [];
-  let nextReq = 0;
-  // 時段 2 秒、512 KiB → b_k ≈ 2.1 Mbps；全片平均 40 Mbps 不能拿來放寬。
-  const size = PIECE_BYTES * 2;
-  const receiver = new EpochReceiver(
+  [
+    "near the low watermark: still defers the second neighbour above b_k",
+    1_500_000,
+    10.5,
     1,
-    0,
+  ],
+  [
+    "below the low watermark: fast fill admits both (cap 100 Mbps)",
+    1_500_000,
+    9.99,
     2,
-    [0],
-    [[0, 2, 3]],
-    new Map([[0, new Map([[0, { size, pieces: ["h0", "h1"] }]])]]),
-    new Map(),
-    true,
-    {
-      now: () => 0,
-      mediaBps: 40_000_000,
-      sourceCount: () => 2,
-      routes: () => [
-        { from: "peer-b", pieces: [0, 1], grantId: 1, edgeRateBps },
-        { from: "peer-c", pieces: [1, 2], grantId: 2, edgeRateBps },
-      ],
-      sendReq: ({ source }) => sent.push(source?.from ?? "host"),
-      sendCancel: () => {},
-      verify: async () => true,
-      append: async () => {},
-    },
-    () => ++nextReq,
-  );
-  receiver.plan({
-    aheadBytes: 0,
-    lead: { from: 0, seconds: 5, bytes: 4 * PIECE_BYTES },
-    urgent: { from: 0, to: 2 },
-  });
-  expect(sent).toEqual(["peer-b", "peer-c"].slice(0, expected));
+  ],
+])(
+  "%s (cross-source total, appendix D §4)",
+  (_name, edgeRateBps, ahead, expected) => {
+    const sent: string[] = [];
+    let nextReq = 0;
+    // 時段 2 秒、512 KiB → b_k ≈ 2.1 Mbps；全片平均 40 Mbps 不能拿來放寬。
+    const size = PIECE_BYTES * 2;
+    const receiver = new EpochReceiver(
+      1,
+      0,
+      2,
+      [0],
+      [[0, 2, 3]],
+      new Map([[0, new Map([[0, { size, pieces: ["h0", "h1"] }]])]]),
+      new Map(),
+      true,
+      {
+        now: () => 0,
+        mediaBps: 40_000_000,
+        sourceCount: () => 2,
+        routes: () => [
+          { from: "peer-b", pieces: [0, 1], grantId: 1, edgeRateBps },
+          { from: "peer-c", pieces: [1, 2], grantId: 2, edgeRateBps },
+        ],
+        sendReq: ({ source }) => sent.push(source?.from ?? "host"),
+        sendCancel: () => {},
+        verify: async () => true,
+        append: async () => {},
+      },
+      () => ++nextReq,
+    );
+    receiver.plan({
+      aheadBytes: 0,
+      aheadSeconds: ahead,
+      lead: { from: 0, seconds: 16.7, bytes: 80 * 1024 * 1024 },
+      urgent: { from: 0, to: 2 },
+    });
+    expect(sent).toEqual(["peer-b", "peer-c"].slice(0, expected));
+  },
+);
+
+it("applies single and combined edge limits and waits for old sources across epochs", () => {
+  const sent: string[] = [];
+  const canceled: [number, boolean | undefined][] = [];
+  const drains = new ReceiverDrains();
+  const size = 2 * PIECE_BYTES;
+  let id = 0;
+  let replace = false;
+  const makeReceiver = (epoch: number) =>
+    new EpochReceiver(
+      epoch,
+      0,
+      1,
+      [0],
+      [[0, (size * 8) / 20_000_000, 3]],
+      new Map([[0, new Map([[0, { size, pieces: ["a", "b"] }]])]]),
+      new Map(),
+      true,
+      {
+        now: () => 0,
+        mediaBps: 40_000_000,
+        sourceCount: () => 3,
+        willDrain: () => true,
+        drains,
+        routes: () =>
+          replace
+            ? [{ from: "host", pieces: [0, 2] }]
+            : [
+                {
+                  from: "a",
+                  pieces: [0, 1],
+                  grantId: 1,
+                  edgeRateBps: 45_000_000,
+                },
+                {
+                  from: "b",
+                  pieces: [1, 2],
+                  grantId: 2,
+                  edgeRateBps: 45_000_000,
+                },
+              ],
+        sendReq: ({ source }) => sent.push(source?.from ?? "host"),
+        sendCancel: (id, _source, drain) => canceled.push([id, drain]),
+        verify: async () => true,
+        append: async () => {},
+      },
+      () => ++id,
+    );
+  const receiver = makeReceiver(3);
+  const plan = (receiver: EpochReceiver) =>
+    receiver.plan({
+      aheadBytes: 0,
+      aheadSeconds: 10,
+      lead: { from: 0, seconds: 16, bytes: 80 * 1024 * 1024 },
+      urgent: { from: 0, to: 1 },
+    });
+  plan(receiver);
+  expect(sent).toEqual([]);
+  receiver.updateEdgeRates([
+    { from: "a", edgeRateBps: 10_000_000 },
+    { from: "b", edgeRateBps: 10_000_000 },
+  ]);
+  plan(receiver);
+  expect(sent).toEqual(["a", "b"]);
+
+  replace = true;
+  receiver.retireSource("a");
+  receiver.retireSource("b");
+  expect(canceled).toEqual([
+    [1, true],
+    [2, true],
+  ]);
+  const next = makeReceiver(4);
+  drains.acknowledge(1, "b");
+  drains.acknowledge(2, "b");
+  plan(next);
+  expect(sent).toEqual(["a", "b"]);
+  drains.acknowledge(1, "a");
+  plan(next);
+  expect(sent).toEqual(["a", "b", "host"]);
 });

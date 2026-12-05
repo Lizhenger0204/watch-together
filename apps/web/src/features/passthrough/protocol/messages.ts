@@ -4,11 +4,13 @@
  */
 import { z } from "zod";
 import {
+  cancelSchema,
   grantProgressSchema,
   hostSwarmMessages,
   sourceAssignmentSchema,
   viewerSwarmMessages,
 } from "./swarm-messages";
+import { MAX_INIT_BYTES } from "./constants";
 
 const uint = z.number().int().nonnegative();
 const time = z.number().finite();
@@ -61,6 +63,10 @@ export const statusSchema = z.object({
   appendedBytes: uint,
   aheadBytes: uint,
   aheadSeconds: time,
+  need: z
+    .object({ from: time, to: time, initBytes: uint.max(2 * MAX_INIT_BYTES) })
+    .refine(({ from, to }) => from < to)
+    .optional(),
   buffered: z.object({ video: ranges, audio: ranges }),
   state: z.enum(["awaitingClick", "buffering", "playing", "paused", "stuck"]),
   driftMs: time.nullable(),
@@ -80,10 +86,6 @@ export const reqSchema = z.object({
   index: uint.nullable(),
   track,
   pieces: range,
-});
-export const cancelSchema = z.object({
-  type: z.literal("cancel"),
-  reqId: uint,
 });
 export const quotaSchema = z.object({
   type: z.literal("quota"),

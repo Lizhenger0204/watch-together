@@ -67,3 +67,16 @@ $FF -f lavfi -i 'testsrc2=size=320x180:rate=24:duration=10' -f lavfi -i 'sine=fr
 $FF -f lavfi -i 'testsrc2=size=320x180:rate=24:duration=10' -f lavfi -i 'sine=frequency=440:sample_rate=48000:duration=8' \
   -map 0:v -map 1:a -c:v libx265 -tag:v hvc1 -preset ultrafast -x265-params 'open-gop=0:keyint=48:min-keyint=48:scenecut=0:log-level=error' -crf 32 \
   -c:a aac -b:a 48k -movflags +faststart hevc-audio-short-2s.mp4
+
+# 10. BUG-006：高低碼率交替的 40 秒 H.264＋AAC（每 4 秒交替，高約 260 kbps、低約 50 kbps，每秒一個關鍵影格，
+#     約 0.9 MB），驗證雙水位穩態依時段局部位元率 b_k 的 1.0 倍送。
+for kind in hi lo; do
+  if [ "$kind" = hi ]; then src='testsrc2=size=320x180:rate=24,noise=alls=40:allf=t'; rate='-b:v 260k -maxrate 290k -bufsize 150k';
+  else src='testsrc2=size=320x180:rate=24'; rate='-b:v 40k -maxrate 60k -bufsize 60k'; fi
+  $FF -f lavfi -i "$src" -t 4 -c:v libx264 -preset veryfast -pix_fmt yuv420p \
+    -x264-params keyint=24:min-keyint=24:scenecut=0 -an $rate "vbr-$kind.mp4"
+done
+printf "file 'vbr-hi.mp4'\nfile 'vbr-lo.mp4'\n%.0s" 1 2 3 4 5 > vbr-list.txt
+$FF -f concat -safe 0 -i vbr-list.txt -f lavfi -i 'sine=f=440:sample_rate=48000' -t 40 -map 0:v -map 1:a \
+  -c:v copy -c:a aac -b:a 24k -movflags +faststart h264-vbr-40s-aac.mp4
+rm -f vbr-hi.mp4 vbr-lo.mp4 vbr-list.txt

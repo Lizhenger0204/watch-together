@@ -15,6 +15,7 @@ import {
   type HostMessage,
   type ViewerMessage,
 } from "../protocol/messages";
+import { drainedSchema } from "../protocol/swarm-messages";
 
 const HIGH_WATER_BYTES = 16 * 1024;
 
@@ -51,6 +52,8 @@ export class ViewerControlChannel {
     handlers: {
       target(header: FrameHeader): FrameTarget;
       onProgress?(header: FrameHeader): void;
+      onDrained?(reqId: number): void;
+      onClose?(): void;
       onPiece(header: FrameHeader, data: Uint8Array<ArrayBuffer>): void;
       onViolation(reason: string): void;
     },
@@ -60,6 +63,8 @@ export class ViewerControlChannel {
     );
     this.assemblers.set(channel, assembler);
     channel.onmessage = (event) => {
+      const drained = parseMessage(drainedSchema, event.data);
+      if (drained) return handlers.onDrained?.(drained.reqId);
       if (!(event.data instanceof ArrayBuffer))
         return handlers.onViolation("protocol");
       const result = assembler.push(event.data);
@@ -69,7 +74,14 @@ export class ViewerControlChannel {
       if (result.type === "piece")
         handlers.onPiece(result.header, result.data as Uint8Array<ArrayBuffer>);
     };
-    channel.onclose = () => this.assemblers.delete(channel);
+    channel.onclose = () => {
+      this.assemblers.delete(channel);
+      if (this.assemblers.size === 0) handlers.onClose?.();
+    };
+  }
+
+  closeData() {
+    for (const channel of this.assemblers.keys()) channel.close();
   }
 
   dataChannels(): Iterable<RtcDataChannel> {

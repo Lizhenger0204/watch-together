@@ -11,7 +11,7 @@
  */
 import {
   MAX_REQUESTS_PER_SOURCE,
-  MAX_SEGMENT_BYTES,
+  urgentCapacity,
   RECEIVE_LIMIT_BYTES,
 } from "../protocol/constants";
 import type { SegRow } from "../segment/segtable";
@@ -19,6 +19,12 @@ import type { SegRow } from "../segment/segtable";
 export type TrackId = 0 | 1;
 
 export type SegmentHolding = "none" | "requested" | "received" | "appended";
+
+export type MediaRange = { from: number; to: number };
+
+export function overlaps(row: SegRow | undefined, range: MediaRange): boolean {
+  return !!row && row[0] < range.to && row[1] > range.from;
+}
 
 export interface PlanInput {
   rows: readonly SegRow[];
@@ -39,7 +45,8 @@ export interface PlanInput {
   /** 附錄 C §4 的 L（秒）與 LEAD_S、LEAD_BYTES。 */
   lead: { from: number; seconds: number; bytes: number };
   /** 狀態機此刻等待的範圍（秒）；沒有時 null。 */
-  urgent: { from: number; to: number } | null;
+  urgent: MediaRange | null;
+  paused?: boolean;
   /** 這個來源目前在途的請求數。 */
   inFlight: number;
   /** 散布時來源總計可用的請求槽位，依來源逐一檢查。 */
@@ -77,23 +84,20 @@ export function planRequests(input: PlanInput): PlannedRequest[] {
   }
   let otherUsed = Math.max(0, used - zoneHeld);
   const otherLimit = RECEIVE_LIMIT_BYTES - zone;
-  const exceptionCap = MAX_SEGMENT_BYTES + initTotal;
-  // 先前放行的例外（已附加、已預留、已收到未附加）已經超過 LEAD_BYTES 的部分也算在上限裡。
-  let exceptionUsed = Math.max(0, leadUsed - input.lead.bytes);
+  const exceptionLimit = urgentCapacity(input.lead.bytes, initTotal);
 
   // 1. INIT（保留區，永遠可送）。
   for (const track of input.tracks) {
     const init = input.initPending[track];
-    if (slots > 0 && init.bytes > 0 && !init.requested) {
+    if (
+      slots > 0 &&
+      init.bytes > 0 &&
+      !init.requested &&
+      (!input.paused || input.urgent)
+    ) {
       out.push({ track, index: null, bytes: init.bytes, urgent: true });
       slots--;
-      // 同一批的 INIT 也算進超前量與例外的超額，後面的急件才不會讓總超額超過上限。
-      const over = Math.min(
-        init.bytes,
-        Math.max(0, leadUsed + init.bytes - input.lead.bytes),
-      );
       leadUsed += init.bytes;
-      exceptionUsed += over;
     }
   }
 
@@ -105,11 +109,10 @@ export function planRequests(input: PlanInput): PlannedRequest[] {
     start: number;
   }[] = [];
   for (let index = input.entryIndex; index < input.rows.length; index++) {
-    const [start, end] = input.rows[index]!;
-    const urgent =
-      input.urgent !== null &&
-      start < input.urgent.to &&
-      end > input.urgent.from;
+    const row = input.rows[index]!;
+    const [start] = row;
+    const urgent = input.urgent !== null && overlaps(row, input.urgent);
+    if (input.paused && !urgent) continue;
     for (const track of input.tracks) {
       if (index < input.nextToAppend[track]) continue;
       if (
@@ -136,15 +139,8 @@ export function planRequests(input: PlanInput): PlannedRequest[] {
     const withinLead =
       c.start <= input.lead.from + input.lead.seconds &&
       leadUsed + bytes <= input.lead.bytes;
-    if (!withinLead) {
-      if (!c.urgent) continue;
-      const over = Math.min(
-        bytes,
-        Math.max(0, leadUsed + bytes - input.lead.bytes),
-      );
-      if (exceptionUsed + over > exceptionCap) continue;
-      exceptionUsed += over;
-    }
+    if (!withinLead && (!c.urgent || leadUsed + bytes > exceptionLimit))
+      continue;
     out.push({ track: c.track, index: c.index, bytes, urgent: c.urgent });
     if (!inZone) otherUsed += bytes;
     leadUsed += bytes;

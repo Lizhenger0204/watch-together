@@ -2,11 +2,13 @@ import { describe, expect, it } from "vitest";
 import type { SegRow } from "../segment/segtable";
 import { estimateEntry } from "../sync/entry-select";
 import {
-  aheadTarget,
+  aheadHigh,
+  aheadLow,
   indexBitrate,
   PACE,
-  paceFactor,
+  paceMode,
   slotBitrate,
+  startBufferSeconds,
 } from "./pace";
 
 const M = 1_000_000;
@@ -53,45 +55,58 @@ describe("slot local bitrate b_k (appendix C §4 condition 1)", () => {
   });
 });
 
-describe("catch-up factor f (user decision 2026-12-02)", () => {
-  it("targets min(10 s, LEAD_S)", () => {
-    // 40 Mbps：LEAD_S = 80 MiB × 8 / 40M ≈ 16.8 → 10 秒；100 Mbps：≈ 6.7 秒。
-    expect(aheadTarget(40 * M)).toBe(10);
-    expect(aheadTarget(100 * M)).toBeCloseTo(
-      (80 * 1024 * 1024 * 8) / (100 * M),
-    );
-    expect(aheadTarget(0)).toBe(10);
+describe("double watermark (user decision 2026-12-02)", () => {
+  it("uses low = min(10 s, LEAD_S) and high = LEAD_S", () => {
+    // 40 Mbps：LEAD_S = 80 MiB × 8 / 40M ≈ 16.8；100 Mbps：≈ 6.7，下限跟著降到 6.7。
+    const lead40 = (80 * 1024 * 1024 * 8) / (40 * M);
+    expect(aheadHigh(40 * M)).toBeCloseTo(lead40);
+    expect(aheadLow(40 * M)).toBe(10);
+    // quota 把 LEAD_BYTES 減半（40 MiB → ~8.4 秒）：下限跟著縮到 ~8.4 秒，不會永遠卡在快速補。
+    const leadHalf = (40 * 1024 * 1024 * 8) / (40 * M);
+    expect(aheadHigh(40 * M, 40 * 1024 * 1024)).toBeCloseTo(leadHalf);
+    expect(aheadLow(40 * M, 40 * 1024 * 1024)).toBeCloseTo(leadHalf);
+    expect(aheadLow(100 * M)).toBeCloseTo(aheadHigh(100 * M));
+    expect(aheadHigh(0)).toBe(20);
   });
 
-  it("enters 1.05× while the reported ahead is below the target and exits to 1.0× once it is back", () => {
-    const target = aheadTarget(40 * M);
-    // 還沒有 status（新 epoch）：追趕。
-    expect(paceFactor(undefined, target)).toBe(PACE.catchup);
-    expect(paceFactor(null, target)).toBe(PACE.catchup);
-    const trace = [3.42, 6, 9.99, 10, 12, 9.5, 10.2].map((ahead) =>
-      paceFactor(ahead, target),
-    );
-    expect(trace).toEqual([1.05, 1.05, 1.05, 1, 1, 1.05, 1]);
-    expect(PACE.catchup).toBe(1.05);
-    expect(PACE.steady).toBe(1);
+  it("switches precisely at the low and high watermarks", () => {
+    expect(
+      [9.99, 10, 10.5, 19.99, 20].map((ahead) => paceMode(ahead, 10 * M)),
+    ).toEqual(["fill", "steady", "steady", "steady", "pause"]);
+  });
+
+  it("pauses when high equals low", () => {
+    const high = aheadHigh(100 * M);
+    expect(paceMode(high, 100 * M)).toBe("pause");
+    expect(paceMode(high - 0.01, 100 * M)).toBe("fill");
   });
 });
 
-describe("entry choice with 1.05× catch-up (appendix C §3)", () => {
-  it("still prefers an entry whose lead covers a whole segment + 0.35 s when r = 1.05 b > ρ b", () => {
+it("starts with 4 s by default and scales to the local rate after a quota reduction", () => {
+  const bytes = 20 * 1024 * 1024;
+  expect(startBufferSeconds(78 * M)).toBe(4);
+  expect(startBufferSeconds(40 * M, bytes)).toBeCloseTo(3.77);
+  expect(startBufferSeconds(78 * M, bytes)).toBeCloseTo(1.94);
+  expect(startBufferSeconds(180 * M, bytes)).toBe(1);
+});
+
+describe("entry choice with the 4 s start threshold (appendix C §3)", () => {
+  it("uses X = 4 s and still prefers a future entry when fast fill r > ρ b", () => {
     const entries = [22, 24, 26].map((time) => ({ time, duration: 2 }));
     const e = estimateEntry({
       t: 20,
       rho: 1,
       b: 40 * M,
-      r: PACE.catchup * 40 * M,
+      r: 70 * M,
       end: 100,
       kp: 20,
       kn: 22,
       nextEntries: entries,
     });
-    // 22：1.05 × 2 = 2.1 秒 < 2.35，要多等 (2.35 − 2) × 20 = 7 秒；24：1.05 × 4 ≥ 2.35，4 秒就開播。
-    expect(e.entry).toBe(24);
-    expect(e.seconds).toBeCloseTo(4);
+    // 22：70/40 × 2 = 3.5 < 4，要多等 (4 − 2) × 40/30 ≈ 2.67 秒（共 > 2 秒）；
+    // 24：70/40 × 4 = 7 ≥ 4，4 秒；Kp = 20：(0 + 4) × 40/30 ≈ 5.33 秒。取 22。
+    expect(e.entry).toBe(22);
+    expect(e.seconds).toBeCloseTo(8 / 3);
+    expect(PACE.startS).toBe(4);
   });
 });

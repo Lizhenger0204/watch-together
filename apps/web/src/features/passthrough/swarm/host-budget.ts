@@ -129,16 +129,26 @@ export class SwarmRoomBudget {
 
   /** 這位收看者的配速上限；不在散布的群組（或已降層）時 undefined，改用附錄 C §5。 */
   rate(id: string, session: HostPeerSession, catchingUp: boolean) {
-    void catchingUp;
     const source = session.currentSource;
     if (!source || !this.member(id, session)) return;
     const result = this.compute();
     const group = result.group(source.config);
     if (!group || group.direct === 0) return;
     if (!group.sufficient) this.short = true;
-    // 上限是每份 `p_c`（附錄 D §8）；實際配速跟著時段局部位元率 × f（附錄 C §4 條件 1），
-    // 房主的總量另由共用 token bucket（0.7 × 上傳 − R_fix）限制。
-    return group.perViewerBps;
+    if (!catchingUp) return group.perViewerBps;
+    // 追趕餘額由所有正在快速補的散布收看者平分，不把同一份餘額重複算給多人（附錄 C §5、D §8）。
+    let fillers = 0;
+    for (const [otherId, otherSession] of this.env.sessions()) {
+      if (
+        !otherSession.currentSource ||
+        otherSession.tier === "live" ||
+        !this.member(otherId, otherSession)
+      )
+        continue;
+      if (otherId === id ? catchingUp : Boolean(otherSession.catchingUp))
+        fillers++;
+    }
+    return group.perViewerBps + result.spareBps / Math.max(1, fillers);
   }
 
   /** 排完一段一軌：`totalBytes` 是這群要收的量，`hostBytes` 是找不到來源、由房主補送的量。 */

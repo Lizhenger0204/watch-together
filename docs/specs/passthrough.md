@@ -59,12 +59,12 @@
 - 房主：`HostSession.passthrough`（`PassthroughHost`）分析片源（`resolvePassthroughSource` → `openSource`），每次換片配發新 `config`；每條連線一個 `HostPeerSession`。
 - 收看端：`ViewerSession.passthrough`（`PassthroughViewer`）一律接上 P2P 連線；房主沒開時不會送 `probe`，維持第三層。`tier = 'passthrough'` 時播放器不綁 `srcObject`，`<video>` 交給 MSE。
 - 退回第三層（房主清媒體暫停旗標、送 `config { tier: 'live' }`）：hello 5 秒、probe 3 秒、路徑 5 秒、ready 5 秒、定位 10 秒（不計房主暫停與等點擊）逾期；`fail`；協定錯誤；`pt-ctl` 關閉；5 秒沒有 `status`／`ping`；路徑為 `relay`。收看端在 `pt-ctl` 關閉或 5 秒沒有 `state`／`pong` 時自己改回 `srcObject`。
-- 速率：依附錄 C §4 條件 1 跟著片段表時段的局部位元率配速（`f × b_k`，`f` 平常 1.0、超前量不足時 1.05）；有預算分配時另受 §7 上限。
+- 速率：依附錄 C §4 條件 1 的雙水位配速（超前量低於下限快速補、中間 1.0 × `b_k`、到上限暫停送）；有預算分配時另受 §7 上限。
 
 ## 7. 選層、層級回報與全房等待（T-143）
 
 - **開關預設關閉**：房主「原片直送（實驗）」記住上次的選擇（`localStorage` 的 `passthrough`），沒存過時關閉（使用者 2026-11-30 決定；T-113 Windows／iOS 實機驗收通過後再改為預設開啟，見 ADR 0007 D11）。散布（T-147）也預設關閉。
-- **上傳頻寬與送出配速上限（使用者決定 2026-12-01）**：開關下方由房主自選（20／50／100／200／500／1000 Mbps，預設 100），儲存在 `localStorage` 的 `passthroughUploadMbps`，重新整理後保留。房間預算 = × 0.7，依附錄 C §5 以 `1.1 × b` 預留並依加入順序放進 `0.8 B`；放不下原片的人改第二層或第三層（原因 `budget`），經 TURN 的人先扣預留（附錄 H）。換上傳頻寬、有人加入／離開／對齊／改層時重新分配。**送出配速跟著片子走（使用者決定 2026-12-02，取代 12-01 的「全片平均 × 1.0」）**：每塊依它所屬時段的局部位元率 `b_k`（該時段實際選用軌的片段位元組合計 × 8 ÷ 時段長）配速，`rate = min(f × b_k, 預算上限, 100 Mbps)`；收看端最新 `status.aheadSeconds` 低於目標超前量 `min(10 秒, LEAD_S)` 時 `f = 1.05`（小幅追趕），回到目標以上就 `f = 1.0`。不設 `1.5×`／`6×` 倍數與 `8 Mbps` 下限；單條 `pt-data` 100 Mbps 節流上限保留，避免灌爆 Chrome `dcsctp`。開啟種子式散布時，單一收看者來自房主與所有鄰居的**總接收速率亦須 ≤ `f × b_k`**（附錄 D §4）。細則見附錄 C §4 條件 1、§5。
+- **上傳頻寬與送出配速上限（使用者決定 2026-12-01）**：開關下方由房主自選（20／50／100／200／500／1000 Mbps，預設 100），儲存在 `localStorage` 的 `passthroughUploadMbps`，重新整理後保留。房間預算 = × 0.7，依附錄 C §5 以 `1.1 × b` 預留並依加入順序放進 `0.8 B`；放不下原片的人改第二層或第三層（原因 `budget`），經 TURN 的人先扣預留（附錄 H）。換上傳頻寬、有人加入／離開／對齊／改層時重新分配。**送出配速採雙水位（使用者決定 2026-12-02，類似 Twitch，取代「全片平均 × 1.0」與「跟著片子走＋1.05 倍」）**：收看端最新 `status.aheadSeconds` 低於下限 `min(10 秒, LEAD_S)` 時**快速補**（用預算上限送，快速補的人平分其他人沒用到的預算）；介於下限與上限之間依時段局部位元率 `b_k` 的 1.0 倍送；達到上限 `LEAD_S` 時**暫停送**。起播（開播、跳轉、中途加入）通常要先有 4 秒超前量；緩衝位元組上限較小時，照附錄 C §2 依局部位元率下調，最低 1 秒。單條 `pt-data` 100 Mbps 節流上限保留，避免灌爆 Chrome `dcsctp`。開啟種子式散布時，單一收看者來自房主與所有鄰居的總接收也照同一套水位（附錄 D §4）。細則見附錄 C §4 條件 1、§5。
 - **層級回報**：收看端每 5 秒的 `member:status` 帶 `tier`（`passthrough`／`transcode`／`live`）與 `driftMs`（protocol.md `MemberStatus`）；第一、二層的 `bitrateKbps` 取 pt-data 的收到速率。伺服器逐欄轉給房主。
 - **房主成員列表與降層原因**：在房主本機依引擎的層級與 `reasons` 顯示：
   - `passthrough` →「原片直送」、`transcode` →「轉碼」（經 TURN 時加前綴「中繼・轉碼 {解析度}」）、`pending` →「原片直送準備中」。
@@ -89,6 +89,7 @@
 - **試轉與監控**（`transcode/manager.ts`）：一種畫質只轉一份，**需要時才試轉**：房間畫質低於片源時一選片就試；否則等到有收看者要降到第二層（解不了原片、預算放不下、或下面的降一層）才試，試轉期間這些人先等（最多 15 秒），不推到第三層。房間畫質是「原片」時，第二層的目標改為 1080P、≤ 8 Mbps（附錄 H 的上限），不用原片解析度與位元率。試轉先轉一段暖機（含編解碼器初始化，不計速度），再量 3 秒媒體，低於 1.2 倍速不啟用（等著的人改第三層）；播放中最近 10 秒低於 1.1 倍速持續 10 秒，第二層的人改第三層，並釋放編解碼器。
 - **第二層不可用的原因**（`config.reason`；房主成員列表與收看端都顯示，房主開關區另顯示診斷字串供回報）：`transcode-decoder` 解碼器不支援片源設定、`transcode-encoder` H.264 編碼器硬體與軟體都不接受（或沒有 `VideoEncoder`）、`transcode-error` 轉碼途中出錯、`transcode-timeout` 試轉 15 秒未完成、`transcode-trial-slow` 試轉低於 1.2 倍速、`transcode-slow` 播放中變慢、`transcode-unavailable` 其他（如沒有 `OffscreenCanvas`）。
 - **降一層**：收看端 `fail`（`mse`、`append`、`quota`）、第 3 次 `quota`、入口估計 > 10 秒、定位 10 秒逾時、全房等待的降層，都照「第一層 → 可用的第二層 → 第三層」；收看端送 `fail` 後等房主的新 `config`，5 秒沒有下文才自己回第三層。`fail { reason: 'position' }` 照附錄 F §2 直接第三層。
+- **Quota 水位**：房主與收看端只在開始使用不同的 `config` 識別時重設 `LEAD_BYTES` 為 80 MiB，房主同時重設 quota 次數。同一 config 重新定位或重試原片時沿用既有水位與次數。
 - **快取**（192 MiB）：滿了先清離最近被要的位置最遠、在 `[E − 30 秒, E + 24 秒]` 以外的段。
 - **不可重現**：已公布的段被清出快取後若又被要，房主回 `nack` 並開新的 config（第二層的收看者重新握手），不再當成協定錯誤。編碼器輸出的 `decoderConfig`（SPS／PPS）改變時同樣開新 config，舊的 init 與段不再使用。
 - `config.tier = 'transcode'`；`member:status.tier = 'transcode'`；房主成員列表顯示「轉碼」，收看端右上角顯示「轉碼」。

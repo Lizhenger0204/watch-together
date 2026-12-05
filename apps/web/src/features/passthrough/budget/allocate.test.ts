@@ -7,6 +7,7 @@ const M = 1_000_000;
 describe("estimateEntry (appendix C §3)", () => {
   it("case 2 example: Kn − t = 0.1, r = 1.1b, ρ = 1, X = 1 ⇒ Tn = 9", () => {
     const e = estimateEntry({
+      startS: 1,
       t: 10,
       rho: 1,
       b: 40 * M,
@@ -22,17 +23,34 @@ describe("estimateEntry (appendix C §3)", () => {
 
   it("case 3: r ≤ ρb and not enough by Kn ⇒ Tn = ∞; case 1: r = ρb and Kn − t = X ⇒ Tn = d", () => {
     expect(
-      estimateEntry({ t: 10, rho: 1, b: 2, r: 1, end: 100, kp: null, kn: 11.5 })
-        .tn,
+      estimateEntry({
+        startS: 1,
+        t: 10,
+        rho: 1,
+        b: 2,
+        r: 1,
+        end: 100,
+        kp: null,
+        kn: 11.5,
+      }).tn,
     ).toBe(Infinity);
     expect(
-      estimateEntry({ t: 10, rho: 1, b: 1, r: 1, end: 100, kp: null, kn: 11 })
-        .tn,
+      estimateEntry({
+        startS: 1,
+        t: 10,
+        rho: 1,
+        b: 1,
+        r: 1,
+        end: 100,
+        kp: null,
+        kn: 11,
+      }).tn,
     ).toBeCloseTo(1, 9);
   });
 
   it("uses only Kp when paused (ρ = 0), and X shrinks near the end", () => {
     const e = estimateEntry({
+      startS: 1,
       t: 60,
       rho: 0,
       b: 1,
@@ -48,6 +66,7 @@ describe("estimateEntry (appendix C §3)", () => {
 
   it("degrades (entry null) when both are ∞ or > 10 s, unless the viewer is on the room-wait list", () => {
     const slow = {
+      startS: 1,
       t: 100,
       rho: 0,
       b: 40 * M,
@@ -68,6 +87,7 @@ describe("estimateEntry (appendix C §3)", () => {
 
   it("prototype case: 4K 40 Mbps at 1.25× from the previous keyframe takes ~17 s; the next entry is faster", () => {
     const e = estimateEntry({
+      startS: 1,
       t: 20,
       rho: 1,
       b: 40 * M,
@@ -83,6 +103,7 @@ describe("estimateEntry (appendix C §3)", () => {
 
   it("at strict 1.0× (r = ρb), scans future entries to cover a full segment cushion and falls back to X on short clips", () => {
     const longMovie = estimateEntry({
+      startS: 1,
       t: 1.2,
       rho: 1,
       b: 40 * M,
@@ -102,6 +123,7 @@ describe("estimateEntry (appendix C §3)", () => {
 
     // 短片找不到 ≥ 2.35s 的未來入口時，退回標準 X = 1s 門檻。
     const shortClip = estimateEntry({
+      startS: 1,
       t: 0.2,
       rho: 1,
       b: 2 * M,
@@ -248,5 +270,29 @@ describe("allocateBudget (appendix C §5)", () => {
       viewers: [{ id: "a", candidate: 1, catchingUp: true }],
     });
     expect(tight.seats[0]!.rateBps).toBeCloseTo(2.8 * M);
+  });
+
+  it("lets several fast-filling viewers split only what the others leave, never more than B in total", () => {
+    const r = allocateBudget({
+      ...base,
+      uploadBps: 100 * M,
+      sourceBps: 10 * M,
+      viewers: [
+        { id: "steady1", candidate: 1, catchingUp: false },
+        { id: "fill1", candidate: 1, catchingUp: true },
+        { id: "fill2", candidate: 1, catchingUp: true },
+        { id: "steady2", candidate: 1, catchingUp: false },
+      ],
+    });
+    // B = 70、預留 4 × 11 = 44 → A = 26，兩位快速補的人各分 13。
+    expect(r.seats.map((s) => s.tier)).toEqual([1, 1, 1, 1]);
+    expect(r.seats.map((s) => s.rateBps! / M)).toEqual([
+      expect.closeTo(11),
+      expect.closeTo(24),
+      expect.closeTo(24),
+      expect.closeTo(11),
+    ]);
+    const total = r.seats.reduce((sum, s) => sum + s.rateBps!, 0);
+    expect(total).toBeLessThanOrEqual(r.budgetBps + 1);
   });
 });

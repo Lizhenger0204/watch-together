@@ -17,9 +17,10 @@ import type { SegRow } from "../segment/segtable";
 import type { ViewerSwarm } from "../swarm/viewer";
 import { ViewerControlChannel } from "./control-channel";
 import { bindSwarm, createLinkReceiver } from "./link-receiver";
-import { stepReceiver } from "./receiver-step";
+import { stepReceiver, viewerStartBuffer } from "./receiver-step";
 import { isTypeSupported, MseSink } from "./mse-sink";
 import type { EpochReceiver, SegInfo } from "./receiver";
+import { ReceiverDrains } from "./receiver-drains";
 import { buildStatus, helloMessage } from "./status";
 import { canResumeStreaming } from "./streaming-position";
 import {
@@ -61,6 +62,7 @@ export class ViewerLinkSession {
   private sinkReady = false;
   private sync: SyncDriver | null = null;
   private receiver: EpochReceiver | null = null;
+  private readonly drains = new ReceiverDrains();
   private epoch = 0;
   private reqId = 0;
   private readyTries = 0;
@@ -102,6 +104,7 @@ export class ViewerLinkSession {
     this.detachSwarm = bindSwarm(env.swarm, {
       send: (m) => this.send(m),
       receiver: () => this.receiver,
+      drains: this.drains,
       offset: () => this.clockSync.estimate(clock())?.offset ?? 0,
       rows: () => this.rows,
       segments: () => this.segs,
@@ -138,6 +141,11 @@ export class ViewerLinkSession {
             ? this.receiver.target(header, (id) => id <= this.reqId)
             : { status: "stale" },
         onProgress: (header) => this.receiver?.progress(header.reqId),
+        onDrained: (id) => this.drains.acknowledge(id, "host"),
+        onClose: () => {
+          if (this.receiver) void this.newEpoch();
+          this.drains.close("host");
+        },
         onPiece: (header, data) => this.deliver(header, data),
         onViolation: (reason) => this.goLive(reason),
       });
@@ -208,6 +216,7 @@ export class ViewerLinkSession {
     if (m.tier === "live") return this.goLive(m.reason ?? "host");
     if (!m.video) return this.goLive("config");
     this.teardownMedia();
+    if (this.config?.config !== m.config) this.leadBytes = LEAD_BYTES_DEFAULT;
     this.config = m;
     this.env.swarm?.configure(m.config, m.bitrate ?? 0);
     this.state = null;
@@ -332,6 +341,8 @@ export class ViewerLinkSession {
     this.receiver = createLinkReceiver({
       position: m,
       mediaBps: config.bitrate,
+      drains: this.drains,
+      closeHostData: () => this.control.closeData(),
       sink,
       rows: this.rows,
       segments: this.segs,
@@ -419,11 +430,17 @@ export class ViewerLinkSession {
     const entryTime = receiver
       ? effectiveEntryTime(this.rows, receiver.entry, config.start)
       : 0;
+    const start = viewerStartBuffer(
+      this.rows,
+      receiver,
+      config.bitrate ?? 0,
+      this.leadBytes,
+      end,
+    );
     const result = sync.tick({
       state: this.state,
       offset: estimate?.offset ?? null,
       localClock: clock(),
-      // 入口資料到齊後在這個 epoch 內一直有效（之後清已播緩衝會裁掉入口段）。
       hasEntryData: entryReady(this.entryLatch, receiver, sink, entryTime),
       entryTime,
       hasBuffer: (at, seconds) => {
@@ -437,7 +454,9 @@ export class ViewerLinkSession {
       frame: config.frame ?? 1 / 30,
       lastFrame: config.lastFrame ?? end - (config.frame ?? 1 / 30),
       epochKey: `${config.config}:${this.epoch}`,
+      startBuffer: start.seconds,
     });
+    if (start.blocked(result.waitRange)) return this.fail("quota");
     this.lastDiag = logSync(this.lastDiag, result, this.epoch, now(), {
       t: this.env.video()?.currentTime ?? 0,
       receiver,
@@ -484,7 +503,7 @@ export class ViewerLinkSession {
     }
   }
 
-  /** member:status 用（附錄 B §9）：最近的偏差與累計收到的位元組。 */
+  /** member:status 用（附錄 B §9）。 */
   stats(): { driftMs: number | null; receivedBytes: number } {
     return {
       driftMs: this.lastDriftMs,

@@ -133,7 +133,7 @@ describe("PlaybackMachine (appendix C §2)", () => {
     ]);
   });
 
-  it("4. hostPaused: pause; jump to E when off by > 50 ms and E is buffered; never holds", () => {
+  it("4. hostPaused: pause and jump only when the new target has enough buffer", () => {
     const m = new PlaybackMachine();
     expect(
       m.evaluate(input({ hostPlaying: false, display: 50.03 })).commands,
@@ -152,7 +152,7 @@ describe("PlaybackMachine (appendix C §2)", () => {
           hasBuffer: () => false,
         }),
       ).waitRange,
-    ).toEqual({ from: 50, to: 50.5 });
+    ).toEqual({ from: 50, to: 54 });
     expect(
       m2.evaluate(
         input({
@@ -165,15 +165,80 @@ describe("PlaybackMachine (appendix C §2)", () => {
     ).toEqual([]);
   });
 
-  it("5. waitData when the 0.5 s needed from E is missing", () => {
+  it("5. waitData until the 4 s start buffer is there; while playing only 0.5 s; after a stall 4 s again", () => {
     const m = new PlaybackMachine();
-    const d = m.evaluate(input({ hasBuffer: (_at, s) => s < 0.5 }));
-    expect(d).toEqual({
+    const upTo = (seconds: number) =>
+      input({ hasBuffer: (_at, s) => s <= seconds });
+    // 起播門檻 4 秒（使用者決定 2026-12-02）。
+    expect(m.evaluate(upTo(3.9))).toEqual({
       state: "waitData",
       commands: [{ type: "pause" }],
       report: "buffering",
-      waitRange: { from: 50, to: 50.5 },
+      waitRange: { from: 50, to: 54 },
     });
+    expect(m.evaluate(upTo(4)).state).not.toBe("waitData");
+    // 播放中只要 0.5 秒。
+    expect(m.evaluate(upTo(0.5)).state).not.toBe("waitData");
+    expect(m.evaluate(upTo(0.4)).waitRange).toEqual({ from: 50, to: 50.5 });
+    // 缺資料暫停後要重新攢到 4 秒。
+    expect(m.evaluate(upTo(1)).state).toBe("waitData");
+    expect(m.evaluate(upTo(4)).state).not.toBe("waitData");
+    // 換定位世代也要重新攢。
+    expect(
+      m.evaluate({ ...upTo(1), epochKey: "1:2", seekKey: "1:2:0" }).state,
+    ).toBe("waitData");
+  });
+
+  it("gates a same-epoch host seek on the local start threshold", () => {
+    const m = new PlaybackMachine();
+    expect(m.evaluate(input()).state).toBe("play");
+    const jumped = input({
+      display: 45,
+      seekId: 1,
+      seekKey: "1:1:1",
+      startBuffer: () => 1.9,
+      hostPlaying: false,
+      paused: true,
+      hasBuffer: (_at, seconds) => seconds <= 1.8,
+    });
+    expect(m.evaluate(jumped).waitRange).toEqual({ from: 50, to: 51.9 });
+    expect(
+      m.evaluate({ ...jumped, hasBuffer: (_at, seconds) => seconds <= 1.9 })
+        .commands,
+    ).toEqual([{ type: "seek", to: 50 }]);
+  });
+
+  it("6. requires the 4 s start buffer at the seek target before an unprimed epoch seeks", () => {
+    const m = new PlaybackMachine();
+    // 先在舊 epoch 記錄 seekLead = 0.55 s。
+    m.evaluate(input({ display: 40 }));
+    m.seeked(10_500, "1:1:0");
+    // 新 epoch 還沒開播：E = 50 有 4 秒（到 54.0），但 S = 50.55 往後只有 3.45 秒（不足 4 秒）。
+    const d = m.evaluate(
+      input({
+        now: 12_000,
+        expected: 50,
+        display: 40,
+        epochKey: "1:2",
+        seekKey: "1:2:0",
+        hasBuffer: (at, s) => at + s <= 54.0,
+      }),
+    );
+    expect(d.state).toBe("waitData");
+    expect(d.waitRange?.from).toBeCloseTo(50.55, 9);
+    expect(d.waitRange?.to).toBeCloseTo(54.55, 9);
+    // 緩衝補到 54.6 後才跳轉。
+    const ready = m.evaluate(
+      input({
+        now: 12_100,
+        expected: 50,
+        display: 40,
+        epochKey: "1:2",
+        seekKey: "1:2:0",
+        hasBuffer: (at, s) => at + s <= 54.6,
+      }),
+    );
+    expect(ready.state).toBe("seek");
   });
 
   it("6. seeks when behind ≥ 300 ms or ahead ≥ 3 s, at most once per second", () => {
