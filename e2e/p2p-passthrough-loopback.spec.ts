@@ -190,9 +190,10 @@ async function expectSeekFrameSynced(page: Page, target: number) {
     })
     .not.toBeNull();
   const landed = (await page.evaluate(() => window.pt.seekFrame()))!;
-  expect(landed.ahead).toBeGreaterThanOrEqual(
-    Math.min(4, landed.end - landed.mediaTime) - 0.5,
-  );
+  expect(
+    landed.ahead,
+    `跳轉至 ${target} 秒的首格 ${JSON.stringify(landed)}`,
+  ).toBeGreaterThanOrEqual(Math.min(4, landed.end - landed.mediaTime) - 0.5);
   // 2. 確認畫面持續前進並維持同步（不是停在單一影格上）。
   await expect
     .poll(

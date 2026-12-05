@@ -12,6 +12,7 @@ import { halveLeadBytes } from "./peer-session-rules";
 export class PeerPace {
   private _mode: PaceMode = "fill";
   private _leadBytes = LEAD_BYTES_DEFAULT;
+  private config: number | undefined;
   private quotas = 0;
   private need: StatusMessage["need"];
 
@@ -28,7 +29,9 @@ export class PeerPace {
   }
 
   /** 換 config（換片或改層）：`quota` 計數與 `LEAD_BYTES` 兩端統一重設為 80 MiB。 */
-  resetConfig() {
+  configure(config: number) {
+    if (config === this.config) return;
+    this.config = config;
     this.quotas = 0;
     this.need = undefined;
     this._leadBytes = LEAD_BYTES_DEFAULT;

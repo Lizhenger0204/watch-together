@@ -77,4 +77,20 @@ describe("HostPeerSession demote", () => {
     h.send({ type: "quota", config: 2, epoch: 3 });
     expect(h.tiers).toEqual(["live:quota"]);
   });
+
+  it("keeps quota failures when retrying the same config", async () => {
+    const { h, original } = await serving(() => null);
+    h.send({ type: "ready", config: 1, epoch: 1 });
+    h.send({ type: "quota", config: 1, epoch: 1 });
+    h.send({ type: "ready", config: 1, epoch: 2 });
+    h.send({ type: "quota", config: 1, epoch: 2 });
+    h.session.fallback("budget");
+    h.received.length = 0;
+    h.session.retry(original);
+    h.send({ type: "probeResult", config: 1, video: true, audio: true });
+    await until(h.received, "segtable");
+    h.send({ type: "ready", config: 1, epoch: 1 });
+    h.send({ type: "quota", config: 1, epoch: 1 });
+    expect(h.tiers.at(-1)).toBe("live:quota");
+  });
 });

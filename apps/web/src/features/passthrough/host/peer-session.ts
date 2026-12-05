@@ -167,8 +167,6 @@ export class HostPeerSession {
     this.position = null;
     this.announcer.clear();
     this.aligned = false;
-    // 換 config：quota 次數（附錄 F §2「同一 config 第 3 次」）、LEAD_BYTES 與能力判斷重新來過。
-    this.paceTracker.resetConfig();
     this.capable = false;
   }
 
@@ -384,6 +382,7 @@ export class HostPeerSession {
     const { store } = source;
     const init = await Promise.all(store.tracks().map((t) => store.init(t)));
     if (this.source !== source || this.phase !== "path") return;
+    this.paceTracker.configure(source.config);
     for (const message of configMessages(source, this.chunk, init))
       this.send(message);
     this.phase = "ready";

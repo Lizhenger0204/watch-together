@@ -216,6 +216,7 @@ export class ViewerLinkSession {
     if (m.tier === "live") return this.goLive(m.reason ?? "host");
     if (!m.video) return this.goLive("config");
     this.teardownMedia();
+    if (this.config?.config !== m.config) this.leadBytes = LEAD_BYTES_DEFAULT;
     this.config = m;
     this.env.swarm?.configure(m.config, m.bitrate ?? 0);
     this.state = null;
