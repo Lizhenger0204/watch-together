@@ -252,46 +252,61 @@ describe("BUG-012：房間畫質低於片源時絕不送原片", () => {
     }
   });
 
-  it("試轉期間已在第一層的人先改第三層（transcode-pending），試轉失敗後原因更新", async () => {
-    let release!: () => void;
-    const gate = new Promise<void>((r) => (release = r));
-    const host = new PassthroughHost(
-      undefined,
-      () => fakeStore({ trialSpeed: 0.5, gate }).store,
-    );
-    try {
-      host.setUploadBps(1000e6);
-      host.setRoomTarget(ORIGINAL);
-      await host.setFile(fixture("hevc-aac.mkv"));
-      const { h, config } = await joinViewer(host);
-      expect(config).toMatchObject({ tier: "passthrough" });
-      h.send({ type: "ready", config: config.config, epoch: 1 });
-      await waitFor(h.received, "position");
-      // 房主把畫質調低（BUG-011／BUG-012 的情境）：試轉一開始就停止原片。
-      const from = h.received.length;
-      host.setRoomTarget(BELOW);
-      const pending = await waitFor(h.received, "config", from);
-      expect(pending).toMatchObject({
-        tier: "live",
-        reason: "transcode-pending",
-      });
-      expect(host.getView().reasons.viewer).toBe("transcode-pending");
-      release();
-      const after = await waitFor(
-        h.received,
-        "config",
-        h.received.indexOf(pending) + 1,
+  it.each([false, true])(
+    "調低畫質時正在換片分析（%s）：試轉開始與失敗時更新第三層原因",
+    async (switchingFile) => {
+      let release!: () => void;
+      const gate = new Promise<void>((r) => (release = r));
+      const host = new PassthroughHost(
+        undefined,
+        () => fakeStore({ trialSpeed: 0.5, gate }).store,
       );
-      expect(after).toMatchObject({
-        tier: "live",
-        reason: "transcode-trial-slow",
-      });
-      expect(host.getView().reasons.viewer).toBe("transcode-trial-slow");
-      expect(probedOriginal(h.received, from)).toBe(false);
-    } finally {
-      host.destroy();
-    }
-  });
+      try {
+        host.setUploadBps(1000e6);
+        host.setRoomTarget(ORIGINAL);
+        await host.setFile(fixture("hevc-aac.mkv"));
+        const { h, config } = await joinViewer(host);
+        expect(config).toMatchObject({ tier: "passthrough" });
+        h.send({ type: "ready", config: config.config, epoch: 1 });
+        await waitFor(h.received, "position");
+        // 房主把畫質調低（BUG-011／BUG-012 的情境）：試轉一開始就停止原片。
+        const from = h.received.length;
+        const switching = switchingFile
+          ? host.setFile(fixture("hevc-aac.mkv"))
+          : null;
+        host.setRoomTarget(BELOW);
+        if (switching) {
+          expect(host.getView().reasons.viewer).toBe("room-quality");
+          await switching;
+        }
+        const pending = await waitFor(
+          h.received,
+          "config",
+          from,
+          (message) => message.reason === "transcode-pending",
+        );
+        expect(pending).toMatchObject({
+          tier: "live",
+          reason: "transcode-pending",
+        });
+        expect(host.getView().reasons.viewer).toBe("transcode-pending");
+        release();
+        const after = await waitFor(
+          h.received,
+          "config",
+          h.received.indexOf(pending) + 1,
+        );
+        expect(after).toMatchObject({
+          tier: "live",
+          reason: "transcode-trial-slow",
+        });
+        expect(host.getView().reasons.viewer).toBe("transcode-trial-slow");
+        expect(probedOriginal(h.received, from)).toBe(false);
+      } finally {
+        host.destroy();
+      }
+    },
+  );
 
   it("試轉期間已在第一層的人，試轉成功後改走第二層", async () => {
     let release!: () => void;

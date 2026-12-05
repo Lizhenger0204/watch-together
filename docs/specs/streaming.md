@@ -166,7 +166,6 @@ Windows、多位收看者、實際送滿 8 Mbps、分頁在背景時的表現列
 - **縮放與降級策略**（`videoEncodingPolicy(sourceHeight, targetHeight)`，ADR 0004 D3）：
   - `scaleResolutionDownBy = max(1, 片源高度 / 目標高度)`；`targetHeight` 為 null（原片）或片源高度未知時為 1。4K 片源選 1080P 以下時一定要縮放，否則會以 4K 編碼。
   - **實際送出高度**（`sentVideoHeight`）= `min(片源高度, 目標高度)`，原片時為片源高度。**> 1080 時 `degradationPreference = 'maintain-resolution'`**（頻寬或 CPU 不夠時掉幀，不降解析度，收看端從第一格起就是所選解析度），≤ 1080 維持 `'maintain-framerate'`。換片、補回 video track 或 `setQuality` 時都依當下的片源高度重算。
-  - **BUG-012**：P2P 開啟原片直送時，即時轉播也使用 `maintain-resolution`，避免 1080P 因編碼器降級變成 720P。
   - 實測：`maintain-framerate` 下選 4K，Chrome 的頻寬估計約 30 秒才爬到 30 Mbps，這段期間只送 1440P；頻寬不足時會一直停在 1440P，和面板顯示不一致（ADR 0004 實測 2）。
 - `videoTrack.contentHint = 'motion'`。
 - Codec 偏好：**H.264 優先**（收看端 Android 硬體解碼最普遍），其次 VP8。用 `RTCRtpTransceiver.setCodecPreferences` 設定。高畫質也不改用 VP9／AV1（Chrome 為軟體編碼，CPU 是硬體 H.264 的 3～5 倍）或 H.265（收看端不一定能解）。

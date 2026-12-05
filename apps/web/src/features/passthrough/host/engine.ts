@@ -256,8 +256,17 @@ export class PassthroughHost {
       }
     const preferred = this.preferred();
     if (!preferred && (this.view.analyzing || this.transcode.pending)) {
-      if (this.transcode.pending)
-        for (const session of this.sessions.values()) session.drainData();
+      if (this.transcode.pending) {
+        for (const session of this.sessions.values()) {
+          session.drainData();
+          if (
+            session.tier === "live" &&
+            this.view.reasons[session.link.memberId] ===
+              ROOM_QUALITY_FALLBACK_REASON
+          )
+            session.retry(null, "transcode-pending");
+        }
+      }
       return;
     }
     const reason = this.liveReason();

@@ -95,6 +95,7 @@
 - **不可重現**：已公布的段被清出快取後若又被要，房主回 `nack` 並開新的 config（第二層的收看者重新握手），不再當成協定錯誤。編碼器輸出的 `decoderConfig`（SPS／PPS）改變時同樣開新 config，舊的 init 與段不再使用。
 - `config.tier = 'transcode'`；`member:status.tier = 'transcode'`；房主成員列表顯示「轉碼」，收看端右上角顯示「轉碼」。
 - **尚未實作**：Windows 硬體在高 QP 時改試軟體編碼（附錄 A §7 的建議）。
+- **即時轉播解析度**（補充 [streaming.md](streaming.md) §2）：P2P 開啟原片直送時，第三層使用 `maintain-resolution`，避免 1080P 降成 720P。
 
 ## 9. 經 TURN（中繼）的上限與提示（T-148，ADR 0007 附錄 H）
 
