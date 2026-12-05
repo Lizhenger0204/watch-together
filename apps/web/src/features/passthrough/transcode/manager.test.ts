@@ -86,24 +86,74 @@ describe("TranscodeManager", () => {
     expect(slow.issue?.detail).toContain("dec=hardware enc=software");
 
     const encoder = await run(() =>
-      fake(() => Promise.reject(new TranscodeError("encoder", "NotSupported"))),
+      fake(() =>
+        Promise.reject(new TranscodeError("encoder", "NotSupportedError")),
+      ),
     );
     expect(encoder.issue?.reason).toBe("transcode-encoder");
-    expect(encoder.issue?.detail).toContain("NotSupported");
+    expect(encoder.issue?.detail).toContain("err=NotSupportedError");
 
     const decoder = await run(() => {
-      throw new TranscodeError("decoder", "沒有 VideoDecoder");
+      throw new TranscodeError("decoder", "missing-api");
     });
     expect(decoder.issue?.reason).toBe("transcode-decoder");
+    expect(decoder.issue?.detail).toContain("err=missing-api");
 
     const other = await run(() => {
-      throw new Error("OffscreenCanvas is not defined");
+      throw new ReferenceError("OffscreenCanvas is not defined");
     });
     expect(other.issue?.reason).toBe("transcode-unavailable");
+    expect(other.issue?.detail).toContain("err=ReferenceError");
+
+    // 診斷不帶錯誤訊息原文（可能含檔名等自由字串），只帶固定代碼。
+    const leaky = await run(() =>
+      fake(() =>
+        Promise.reject(new Error("D:\\電影\\私人片.mkv: decode failed")),
+      ),
+    );
+    expect(leaky.issue?.reason).toBe("transcode-error");
+    expect(leaky.issue?.detail).toContain("err=Error");
+    expect(leaky.issue?.detail).not.toMatch(/私人片|mkv|decode failed/);
+
+    const named = await run(() =>
+      fake(() =>
+        Promise.reject(
+          Object.assign(new Error("private file"), { name: "PrivateMovie" }),
+        ),
+      ),
+    );
+    expect(named.issue?.detail).toContain("err=Error");
+    expect(named.issue?.detail).not.toContain("PrivateMovie");
 
     const ok = await run(() => fake(async () => 3));
     expect(ok.issue).toBeNull();
     expect(ok.source?.tier).toBe("transcode");
+  });
+
+  it("uses 1.2× as the exact trial threshold (E2E only checks the outcome)", async () => {
+    const m = await model("h264-2160p-aac.mp4");
+    const run = async (speed: number) => {
+      const manager = new TranscodeManager(
+        () => 9,
+        () =>
+          ({
+            mime: 'video/mp4; codecs="avc1.64002a"',
+            trial: async () => speed,
+            close() {},
+            diagnostics: null,
+          }) as unknown as TranscodeStore,
+      );
+      manager.setTarget({ targetHeight: 1080, maxBitrate: 8_000_000 });
+      manager.setSource(m, new SegmentStore(m));
+      await vi.waitFor(() => expect(manager.pending).toBe(false));
+      return manager;
+    };
+    const below = await run(1.1999);
+    expect(below.issue?.reason).toBe("transcode-trial-slow");
+    expect(below.source).toBeNull();
+    const at = await run(1.2);
+    expect(at.issue).toBeNull();
+    expect(at.source?.tier).toBe("transcode");
   });
 
   it("times out a trial after 15 seconds", async () => {

@@ -4,6 +4,7 @@
  * 房間層在「原片直送（實驗）」開啟時，把 `hook` 交給 `createHostTransport({ passthrough })`；
  * 關閉時不交（傳輸層行為完全不變）。每次換片配發新的 `config`。
  */
+import { ROOM_QUALITY_FALLBACK_REASON } from "@project/shared";
 import type { SignalAck } from "../../../lib/signal";
 import { resolvePassthroughSource } from "../../source/passthrough-source";
 import type { HostPassthroughHook, HostPeerLink } from "../../transport";
@@ -32,7 +33,7 @@ import { HostStateTracker } from "./host-state";
 import { HostPeerSession, type PeerSource } from "./peer-session";
 import { SegmentStore } from "./segment-store";
 import { openSource } from "./source-model";
-import type { RoomTarget } from "./source-quality";
+import { sameRoomTarget, type RoomTarget } from "./source-quality";
 
 export type { MemberTier, PassthroughHostView } from "./engine-view";
 
@@ -54,6 +55,7 @@ export class PassthroughHost {
   private roomTarget: RoomTarget | null = null;
   /** 改畫質、改上傳或換片後，允許先前落到第三層的可恢復連線重新選層。 */
   private pendingRetryLive = false;
+  private applyingRoomTarget = false;
   private rebalancing = false;
   /** 第二層（ADR 0007 D6）：一種畫質只轉一份。 */
   private transcode: TranscodeManager;
@@ -116,10 +118,7 @@ export class PassthroughHost {
   /** 房間畫質（已解析的編碼目標）；低於片源時先試第二層（D8），變更時讓可恢復的第三層重選。 */
   setRoomTarget(target: RoomTarget) {
     const changed =
-      !this.roomTarget ||
-      this.roomTarget.targetHeight !== target.targetHeight ||
-      this.roomTarget.maxBitrate !== target.maxBitrate ||
-      Boolean(this.roomTarget.sourceBitrate) !== Boolean(target.sourceBitrate);
+      !this.roomTarget || !sameRoomTarget(this.roomTarget, target);
     this.roomTarget = target;
     this.liveBitrate = target.maxBitrate;
     this.liveHeight = target.targetHeight;
@@ -127,12 +126,21 @@ export class PassthroughHost {
     if (changed) {
       this.rejectedOriginal = new WeakMap();
       this.pendingRetryLive = true;
+      // 先得知新畫質是否開始試轉。舊資料頻道關掉以前，先擱置同步觸發的重選層與預算分配。
+      this.applyingRoomTarget = true;
+      try {
+        this.transcode.setTarget(target);
+        const reason = this.transcode.pending
+          ? "transcode-pending"
+          : ROOM_QUALITY_FALLBACK_REASON;
+        for (const session of this.sessions.values())
+          session.applyRoomTarget(target, reason);
+      } finally {
+        this.applyingRoomTarget = false;
+      }
+      this.applySource();
     }
-    this.transcode.setTarget(target);
-    if (!this.transcode.pending) {
-      if (changed) this.applySource();
-      this.rebalance();
-    }
+    if (!this.transcode.pending) this.rebalance();
   }
 
   /**
@@ -223,12 +231,9 @@ export class PassthroughHost {
       if (this.tracker) this.tracker.config = this.config;
       this.update({ analyzing: false, audioNotice: opened.model.audioNotice });
       this.applySource();
-    } catch (error) {
+    } catch {
       if (token !== this.fileToken) return;
-      const reason =
-        error instanceof Error
-          ? `source-error: ${error.message}`.slice(0, 64)
-          : "source-error";
+      const reason = "source-error";
       ptLog("host source error", reason);
       this.source = null;
       this.transcode.setSource(null, null);
@@ -238,6 +243,7 @@ export class PassthroughHost {
   }
 
   private applySource() {
+    if (this.applyingRoomTarget) return;
     const transcoded = this.transcode.source;
     const issue = this.transcode.issue;
     if (this.view.transcodeIssue !== issue)
@@ -250,7 +256,17 @@ export class PassthroughHost {
       }
     const preferred = this.preferred();
     if (!preferred && (this.view.analyzing || this.transcode.pending)) {
-      this.stopOriginalWhileTrial();
+      if (this.transcode.pending) {
+        for (const session of this.sessions.values()) {
+          session.drainData();
+          if (
+            session.tier === "live" &&
+            this.view.reasons[session.link.memberId] ===
+              ROOM_QUALITY_FALLBACK_REASON
+          )
+            session.retry(null, "transcode-pending");
+        }
+      }
       return;
     }
     const reason = this.liveReason();
@@ -277,20 +293,6 @@ export class PassthroughHost {
         continue;
       }
       if (current !== preferred) session.setSource(preferred, reason);
-    }
-  }
-
-  /**
-   * BUG-012：房間畫質低於片源而第二層還在試轉時，正在收原片的人先改第三層（`transcode-pending`），
-   * 試轉結束後照 `pendingRetryLive` 重選；還在握手的人由 `budget()` 擋在送出之前。
-   */
-  private stopOriginalWhileTrial() {
-    if (!this.transcode.pending || !this.transcode.required()) return;
-    for (const session of this.sessions.values()) {
-      if (session.tier !== "passthrough") continue;
-      if (session.currentSource?.tier !== "passthrough") continue;
-      this.pendingRetryLive = true;
-      session.fallback("transcode-pending");
     }
   }
 
@@ -344,14 +346,8 @@ export class PassthroughHost {
       this.source?.model ??
       (this.view.analyzing ? session.currentSource?.model : undefined);
     if (!model) return null;
-    // BUG-012：畫質低於片源而第二層試轉中，還沒開始送原片的人先等（不送 config、不開始送），
-    // 試轉結束後 applySource 換成第二層或第三層。
-    if (
-      this.transcode.pending &&
-      this.transcode.required() &&
-      session.currentSource?.tier === "passthrough"
-    )
-      return "wait";
+    // BUG-012：新畫質正在試轉時，阻止握手中的人開始接收舊畫質。
+    if (this.transcode.pending && this.transcode.required()) return "wait";
     // 開啟散布且這一群排得出轉送時，依附錄 D §8 配速；否則照附錄 C §5。
     const shared = this.swarm.rate(session, catchingUp);
     if (shared !== undefined) return shared;
@@ -372,7 +368,13 @@ export class PassthroughHost {
   }
 
   private rebalance() {
-    if (this.rebalancing || !this.source || this.view.analyzing) return;
+    if (
+      this.applyingRoomTarget ||
+      this.rebalancing ||
+      !this.source ||
+      this.view.analyzing
+    )
+      return;
     this.rebalancing = true;
     try {
       for (const session of this.sessions.values()) session.applyBudget();

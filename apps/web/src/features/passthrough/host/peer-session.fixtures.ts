@@ -126,12 +126,12 @@ export function harness(
   };
 }
 
-export const hello: ViewerMessage = {
+export const hello = {
   type: "hello",
   version: 1,
   chunk: 65536,
   caps: { mse: "mse", h264: true, platform: "test" },
-};
+} satisfies ViewerMessage;
 // crypto.subtle 與 Blob 讀取走真的事件迴圈：讓 setImmediate 跑幾輪再推進假計時器。
 export const flush = async () => {
   for (let i = 0; i < 20; i++) {
@@ -148,4 +148,16 @@ export async function until(
   for (let i = 0; i < 50 && !received.some((m) => m.type === type); i++)
     await flush();
   expect(received.some((m) => m.type === type)).toBe(true);
+}
+
+/** 第一個分框抵達後把房主的資料頻道擋在背壓，直到測試排空。 */
+export function holdAfterFirstFrame(channel: FakeRtcDataChannel) {
+  const viewer = channel.peer!;
+  const deliver = viewer.onmessage!;
+  viewer.onmessage = (event) => {
+    viewer.onmessage = deliver;
+    channel.bufferedAmount = 512 * 1024;
+    deliver(event);
+  };
+  return () => channel.drain();
 }

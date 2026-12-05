@@ -80,3 +80,18 @@ printf "file 'vbr-hi.mp4'\nfile 'vbr-lo.mp4'\n%.0s" 1 2 3 4 5 > vbr-list.txt
 $FF -f concat -safe 0 -i vbr-list.txt -f lavfi -i 'sine=f=440:sample_rate=48000' -t 40 -map 0:v -map 1:a \
   -c:v copy -c:a aac -b:a 24k -movflags +faststart h264-vbr-40s-aac.mp4
 rm -f vbr-hi.mp4 vbr-lo.mp4 vbr-list.txt
+
+# BUG-012：直播中改畫質的驗收素材，保留 2 秒 GOP，避免試轉時碰到片尾。
+$FF -stream_loop 4 -i h264-2160p-8s-aac.mp4 -c copy -movflags +faststart h264-2160p-40s-aac.mp4
+$FF -f lavfi -i 'color=c=0x244060:size=1920x1080:rate=60:duration=36' $(tone 36) \
+  -vf 'drawbox=x=200:y=200:w=360:h=160:color=white:t=fill' -pix_fmt yuv420p \
+  -c:v libx264 -preset veryfast -threads 4 -g 120 -keyint_min 120 -sc_threshold 0 -bf 0 -crf 32 \
+  -c:a aac -b:a 48k -movflags +faststart h264-1080p60-36s-aac.mp4
+
+# BUG-012：MKV 的毫秒 PTS 搭配奈秒 DefaultDuration，用於嚴格幀率比較。
+for fps_fixture in '60p1:601/10' '23p976:24000/1001' '60:60'; do
+  $FF -f lavfi -i "color=size=160x90:rate=${fps_fixture#*:}:duration=3" \
+    -c:v libx264 -pix_fmt yuv420p -bf 0 -g 48 -sc_threshold 0 "h264-fps-${fps_fixture%:*}.mkv"
+done
+$FF -f lavfi -i 'color=size=160x90:rate=601/10' -frames:v 31 \
+  -c:v libx264 -pix_fmt yuv420p -bf 0 -g 48 -sc_threshold 0 h264-fps-60p1-short.mkv

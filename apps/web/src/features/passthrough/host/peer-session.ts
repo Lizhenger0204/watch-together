@@ -6,7 +6,7 @@
  * `status`／`ping`、經 TURN，都改第三層：清掉媒體暫停旗標（RTP 恢復）並送 `config { tier: 'live' }`。
  */
 import { ptLog } from "../protocol/debug";
-import type { HostPeerLink, RtcDataChannel } from "../../transport";
+import type { HostPeerLink } from "../../transport";
 import {
   localChunkLimit,
   negotiatedChunk,
@@ -19,12 +19,13 @@ import {
   type ViewerMessage,
 } from "../protocol/messages";
 import { MAX_CHANNEL_RATE_BPS, type PaceMode } from "../budget/pace";
-import { DataSender } from "./sender";
-import { AnnounceQueue, announceAround, announceRange } from "./announce";
+import { HostPeerData } from "./peer-data";
+import { AnnounceQueue } from "./announce";
 import { configMessages } from "./config-message";
 import { HostControlChannel } from "./peer-control";
 import { PeerPace } from "./peer-pace";
 import { buildSendRequest, planPosition } from "./peer-request";
+import type { RoomTarget } from "./source-quality";
 import type { PeerEnv, PeerSource } from "./peer-session-types";
 export type { PeerEnv, PeerSource } from "./peer-session-types";
 import {
@@ -44,8 +45,7 @@ export class HostPeerSession {
   private chunk = 0;
   private timer: unknown = null;
   private silenceTimer: unknown = null;
-  private sender: DataSender | null = null;
-  private data: RtcDataChannel | null = null;
+  private readonly data: HostPeerData;
   private epoch = -1;
   private position: Extract<HostMessage, { type: "position" }> | null = null;
   private readonly announcer: AnnounceQueue;
@@ -62,6 +62,9 @@ export class HostPeerSession {
     readonly link: HostPeerLink,
     private readonly env: PeerEnv,
   ) {
+    this.data = new HostPeerData(link, env, (data, chunk) =>
+      env.onAudit?.(this, data, chunk),
+    );
     this.announcer = new AnnounceQueue({
       source: () => this.source,
       active: () => this.phase === "serving" || this.phase === "ready",
@@ -71,12 +74,7 @@ export class HostPeerSession {
         else this.send(seg);
       },
       yieldTick: () => this.env.clock.sleep(0),
-      onError: (index, error) =>
-        ptLog(
-          "host packageSeg failed",
-          index,
-          error instanceof Error ? error.message : String(error),
-        ),
+      onError: (index) => ptLog("segment-package-error", index),
     });
     this.control = new HostControlChannel(link.control, {
       onOpen: () => {
@@ -104,6 +102,10 @@ export class HostPeerSession {
 
   get currentSource(): PeerSource | null | undefined {
     return this.source;
+  }
+
+  private get sender() {
+    return this.data.sender;
   }
 
   get currentEpoch() {
@@ -161,8 +163,16 @@ export class HostPeerSession {
     this.probe();
   }
 
+  applyRoomTarget(target: RoomTarget, reason: string) {
+    if (this.data.exceeds(target)) this.fallback(reason);
+  }
+
+  drainData() {
+    this.data.drain();
+  }
+
   private resetForProbe() {
-    this.sender?.cancelWhere(() => true);
+    this.drainData();
     this.epoch = -1;
     this.position = null;
     this.announcer.clear();
@@ -185,7 +195,7 @@ export class HostPeerSession {
     this.env.clearTimeout(this.timer);
     this.env.clearTimeout(this.silenceTimer);
     this.unsubscribePath();
-    this.sender?.stop();
+    this.data.close();
   }
 
   // ── 控制頻道
@@ -304,7 +314,12 @@ export class HostPeerSession {
           })
         )
           this.arm(HOST_TIMEOUTS.position, "position");
-        this.announce(m.presentedTime);
+        if (this.source && this.epoch >= 0)
+          this.announcer.around(
+            this.source,
+            m.presentedTime,
+            this.position?.entry ?? 0,
+          );
         return;
       }
       case "quota":
@@ -380,8 +395,11 @@ export class HostPeerSession {
   private async sendConfig() {
     const source = this.source!;
     const { store } = source;
-    const init = await Promise.all(store.tracks().map((t) => store.init(t)));
+    const init = await Promise.all(
+      store.tracks().map((t) => store.init(t)),
+    ).catch(() => null);
     if (this.source !== source || this.phase !== "path") return;
+    if (!init) return this.demote("package-init");
     this.paceTracker.configure(source.config);
     for (const message of configMessages(source, this.chunk, init))
       this.send(message);
@@ -472,27 +490,9 @@ export class HostPeerSession {
     const { entry, until, waitMs } = planned;
     this.epoch = epoch;
     this.aligned = false;
-    if (!this.data || this.data.readyState === "closed") {
-      this.data = this.link.openData();
-      this.data.onmessage = ({ data }) =>
-        this.env.onAudit?.(this, data, this.chunk);
-      this.sender?.stop();
-      this.sender = null;
-    }
-    if (!this.sender) {
-      this.sender = new DataSender(
-        this.data,
-        this.chunk,
-        this.env.clock,
-        this.env.paceSwarm,
-        this.link.control,
-      );
-      this.sender.setPauseFilter((r) => this.permitsSegment(r.index));
-    }
-    this.sender!.cancelWhere(() => true);
-    this.sender!.capBps = cap;
-    this.sender!.setMode("fill");
-    this.sender!.setGate(this.gateOpen());
+    this.data.start(source, this.chunk, cap, this.gateOpen(), (request) =>
+      this.permitsSegment(request.index),
+    );
     this.position = {
       type: "position",
       config,
@@ -505,7 +505,7 @@ export class HostPeerSession {
     const state = this.env.state();
     if (state) this.sendState(state);
     this.send(this.position);
-    this.announceFrom(entry, until);
+    this.announcer.from(source, entry, until);
     this.arm(HOST_TIMEOUTS.position + waitMs, "position");
     if (refill) this.env.onChange?.();
     if (this.phase === "ready") {
@@ -516,29 +516,11 @@ export class HostPeerSession {
     this.heard();
   }
 
-  private announceFrom(entry: number, until: number) {
-    // 冷跳轉時收看端還沒送出新位置的 req：先讓第二層的預轉改從新入口往後排。
-    this.source!.store.focus?.(entry);
-    const rows = this.source!.model.plan.rows;
-    for (const k of announceRange(rows, entry, until)) this.announceIndex(k);
-  }
-
-  private announce(presented: number) {
-    const source = this.source;
-    if (!source || this.epoch < 0) return;
-    const { rows } = source.model.plan;
-    const entry = this.position?.entry ?? 0;
-    for (const k of announceAround(rows, source.bitrate, presented, entry))
-      this.announceIndex(k);
-  }
-
-  private announceIndex(index: number) {
-    this.announcer.enqueue(index);
-  }
-
   private onReq(m: Extract<ViewerMessage, { type: "req" }>) {
     if (m.reqId <= this.maxReqId) return this.fallback("protocol");
     this.maxReqId = m.reqId;
+    // 收尾時略過舊請求。新 config 的 start() 會重設 draining，讓新請求正常送出。
+    if (this.data.draining) return;
     const checked = buildSendRequest(m, {
       source: this.source,
       sender: this.sender,
@@ -581,8 +563,7 @@ export class HostPeerSession {
       this.permanentLive = true;
     this.disarm();
     this.env.clearTimeout(this.silenceTimer);
-    this.sender?.stop();
-    this.sender = null;
+    this.data.close();
     void this.link.setMediaPaused(false).catch(() => {});
     this.send({
       type: "config",

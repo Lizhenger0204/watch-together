@@ -8,10 +8,15 @@
 import type { PeerSource } from "../host/peer-session";
 import type { SegmentStore } from "../host/segment-store";
 import type { SourceModel } from "../host/source-model";
-import { belowSource, type RoomTarget } from "../host/source-quality";
+import {
+  belowSource,
+  frameRateLimit,
+  sameRoomTarget,
+  type RoomTarget,
+} from "../host/source-quality";
 import { ptLog } from "../protocol/debug";
 import { SegFlag } from "../segment/segtable";
-import { errorText, failureReason } from "./codec-setup";
+import { errorCode, failureReason } from "./codec-setup";
 import type { TranscodeTarget } from "./slot-encoder";
 import { TRANSCODE, TranscodeStore } from "./transcode-store";
 
@@ -77,13 +82,7 @@ export class TranscodeManager {
   }
 
   setTarget(target: RoomTarget) {
-    if (
-      this.target &&
-      this.target.targetHeight === target.targetHeight &&
-      this.target.maxBitrate === target.maxBitrate &&
-      Boolean(this.target.sourceBitrate) === Boolean(target.sourceBitrate)
-    )
-      return;
+    if (this.target && sameRoomTarget(this.target, target)) return;
     this.target = target;
     this.restart();
   }
@@ -119,6 +118,7 @@ export class TranscodeManager {
     return {
       height: Math.min(target.targetHeight ?? height, height),
       bitrate: target.maxBitrate,
+      maxFramerate: frameRateLimit(model, target),
     };
   }
 
@@ -148,8 +148,11 @@ export class TranscodeManager {
     else this.onChange?.();
   }
 
-  /** 診斷字串：片源 codec、尺寸、加速方式、試轉倍速與錯誤訊息（不含檔名或使用者資料）。 */
-  private describe(store: TranscodeStore | null, message?: string) {
+  /**
+   * 診斷字串：片源 codec、尺寸、加速方式、試轉倍速與錯誤代碼（`errorCode`）。
+   * 只放固定格式的欄位，不放錯誤訊息原文、檔名或使用者資料。
+   */
+  private describe(store: TranscodeStore | null, code?: string) {
     const m = this.model;
     const codec = m ? (/codecs="([^"]+)"/.exec(m.video.mime)?.[1] ?? "?") : "?";
     const entry = m?.video.entry;
@@ -159,13 +162,13 @@ export class TranscodeManager {
     const parts = [`${codec} ${from}→${d ? `${d.width}x${d.height}` : "?"}`];
     if (d) parts.push(`dec=${d.decoder ?? "?"} enc=${d.encoder ?? "?"}`);
     if (this.speed !== null) parts.push(`speed=${this.speed.toFixed(2)}x`);
-    if (message) parts.push(message);
+    if (code) parts.push(`err=${code}`);
     return parts.join(" ").slice(0, 200);
   }
 
-  private fail(reason: string, store: TranscodeStore | null, message?: string) {
+  private fail(reason: string, store: TranscodeStore | null, code?: string) {
     this.clearTrialTimer();
-    this.failure = { reason, detail: this.describe(store, message) };
+    this.failure = { reason, detail: this.describe(store, code) };
     ptLog("transcode issue", reason, this.failure.detail);
     this.source = null;
     this.store?.close();
@@ -190,7 +193,7 @@ export class TranscodeManager {
       this.fail(
         reason === "transcode-error" ? "transcode-unavailable" : reason,
         null,
-        errorText(error),
+        errorCode(error),
       );
       this.onChange?.();
       return;
@@ -200,6 +203,11 @@ export class TranscodeManager {
       if (token !== this.token) return;
       this.fail("transcode-slow", store);
       this.onSlow?.();
+      this.onChange?.();
+    };
+    store.onEncodeError = (error) => {
+      if (token !== this.token || this.store !== store || !this.source) return;
+      this.fail(failureReason(error), store, errorCode(error));
       this.onChange?.();
     };
     store.onRegenerate = () => {
@@ -233,6 +241,13 @@ export class TranscodeManager {
           // 第二層每個時段開頭都會強制編關鍵影格（passthrough.md §8），因此每一列都是可切入的入口段。
           const transcodeModel: SourceModel = {
             ...model,
+            video: {
+              ...model.video,
+              frameRate: encodeTarget.maxFramerate ?? model.video.frameRate,
+              frameSeconds: encodeTarget.maxFramerate
+                ? 1 / encodeTarget.maxFramerate
+                : model.video.frameSeconds,
+            },
             plan: {
               ...model.plan,
               rows: model.plan.rows.map(([start, end, flags]) => [
@@ -261,7 +276,7 @@ export class TranscodeManager {
       },
       (error: unknown) => {
         if (token !== this.token || !this.pending) return;
-        this.fail(failureReason(error), store, errorText(error));
+        this.fail(failureReason(error), store, errorCode(error));
         done();
       },
     );

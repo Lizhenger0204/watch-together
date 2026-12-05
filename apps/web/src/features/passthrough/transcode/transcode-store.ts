@@ -15,6 +15,7 @@ import type { SourceModel } from "../host/source-model";
 import { PIECE_BYTES } from "../protocol/constants";
 import { pieceHashes } from "../segment/package";
 import {
+  EncoderClosedError,
   SlotEncoder,
   type EncodedSlot,
   type TranscodeTarget,
@@ -76,6 +77,7 @@ export class TranscodeStore {
   /** 最近的（媒體秒數, 耗時毫秒, 完成時刻）。 */
   private history: { media: number; elapsed: number; at: number }[] = [];
   private slowSince: number | null = null;
+  onEncodeError: ((error: unknown) => void) | null = null;
   onRegenerate: (() => void) | null = null;
   onTooSlow: (() => void) | null = null;
 
@@ -130,6 +132,7 @@ export class TranscodeStore {
   }
 
   init(track: 0 | 1): Promise<PackagedSegment> {
+    if (this.closed) return Promise.reject(new EncoderClosedError());
     if (track === 1) return this.original.init(1);
     if (this.initSegmentCache) return Promise.resolve(this.initSegmentCache);
     this.initPending ??= this.buildInit().finally(() => {
@@ -140,6 +143,7 @@ export class TranscodeStore {
 
   private async buildInit(): Promise<PackagedSegment> {
     if (!this.encoder.config) await this.segment(0, 0);
+    this.ensureOpen();
     const config = this.encoder.config!;
     const bytes = initSegment(
       {
@@ -151,10 +155,9 @@ export class TranscodeStore {
       },
       TRANSCODE.timescale,
     );
-    this.initSegmentCache = {
-      bytes,
-      pieces: await pieceHashes(bytes, PIECE_BYTES),
-    };
+    const pieces = await pieceHashes(bytes, PIECE_BYTES);
+    this.ensureOpen();
+    this.initSegmentCache = { bytes, pieces };
     return this.initSegmentCache;
   }
 
@@ -164,6 +167,7 @@ export class TranscodeStore {
     index: number,
     opts?: { prefetch?: boolean },
   ): Promise<PackagedSegment> {
+    if (this.closed) return Promise.reject(new EncoderClosedError());
     if (track === 1) return this.original.segment(1, index);
     const prefetch = opts?.prefetch === true;
     if (!prefetch) this.focusIndex = index;
@@ -178,7 +182,6 @@ export class TranscodeStore {
       if (!prefetch) existing.prefetch = false;
       return existing.promise;
     }
-    if (this.closed) return Promise.reject(new Error("轉碼已關閉"));
     let start!: Job["start"];
     let cancel!: Job["cancel"];
     const promise = new Promise<PackagedSegment>((resolve, reject) => {
@@ -245,7 +248,9 @@ export class TranscodeStore {
     job.running = true;
     void job
       .start()
-      .catch(() => {})
+      .catch((error: unknown) => {
+        if (!this.closed) this.onEncodeError?.(error);
+      })
       .finally(() => {
         this.jobs.delete(job.index);
         this.running = false;
@@ -256,6 +261,7 @@ export class TranscodeStore {
   private async encodeSlot(index: number): Promise<PackagedSegment> {
     const rows = this.model.plan.rows;
     const slot = await this.encoder.encode(index);
+    this.ensureOpen();
     if (this.encoder.takeConfigChange()) {
       // 編碼器換了 SPS／PPS（重開編碼器等）：舊的 init 與段不能混用，開新 config（ADR D6、附錄 B §5）。
       this.initSegmentCache = null;
@@ -263,7 +269,6 @@ export class TranscodeStore {
       this.cachedBytes = 0;
       if (this.announced.size > 0) this.regenerate();
     }
-    this.observe(rows[index]![1] - rows[index]![0], slot.elapsedMs);
     const samples = slotSamples(slot, rows[index]![1]);
     if (samples.length === 0) throw new Error("這個時段沒有轉出畫面");
     const bytes = mediaSegment(
@@ -272,6 +277,9 @@ export class TranscodeStore {
       this.model.timeline.offset * TRANSCODE.timescale,
     );
     const packaged = { bytes, pieces: await pieceHashes(bytes, PIECE_BYTES) };
+    this.ensureOpen();
+    this.observe(rows[index]![1] - rows[index]![0], slot.elapsedMs);
+    this.ensureOpen();
     this.cache.set(index, packaged);
     this.announced.add(index);
     this.cachedBytes += bytes.byteLength;
@@ -319,10 +327,13 @@ export class TranscodeStore {
     if (now - this.slowSince >= TRANSCODE.slowWindowMs) this.onTooSlow?.();
   }
 
+  private ensureOpen() {
+    if (this.closed) throw new EncoderClosedError();
+  }
+
   close() {
     this.closed = true;
-    for (const job of this.jobs.values())
-      if (!job.running) job.cancel(new Error("轉碼已關閉"));
+    for (const job of this.jobs.values()) job.cancel(new EncoderClosedError());
     this.jobs.clear();
     this.encoder.close();
     this.cache.clear();

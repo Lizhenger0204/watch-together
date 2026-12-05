@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { deferred } from "../../transport/p2p/test-fixtures";
 import { SegmentStore } from "../host/segment-store";
 import { openSource } from "../host/source-model";
 import type { EncodedSlot, SlotEncoder } from "./slot-encoder";
@@ -80,6 +81,20 @@ async function store(
 }
 
 describe("TranscodeStore", () => {
+  it("取消試轉後，遲到的影格不會寫回快取或再開始下一段", async () => {
+    const gate = deferred<void>();
+    const { s, encoded } = await store([500], { gate: () => gate.promise });
+    const trial = s.trial();
+    const rejected = expect(trial).rejects.toThrow("transcode-closed");
+    expect(encoded).toEqual([0]);
+    s.close();
+    await rejected;
+    gate.resolve();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(s.size(0, 0)).toBe(0);
+    expect(encoded).toEqual([0]);
+  });
+
   it("reports trial speed over at least 3 s of media and packages deterministic segments with announced sizes", async () => {
     const { s } = await store([500]); // 每段 2 s 媒體、0.5 s 轉碼 ⇒ 4 倍速
     expect(await s.trial()).toBeCloseTo(4, 5);
@@ -88,6 +103,13 @@ describe("TranscodeStore", () => {
     expect(s.mime).toBe('video/mp4; codecs="avc1.640028"');
     const init = await s.init(0);
     expect(init.bytes.byteLength).toBeGreaterThan(0);
+  });
+
+  it("skips the warm-up slot and measures the trial speed on a controllable clock", async () => {
+    // 第一段（暖機，含編解碼器初始化）花 30 s 不計；之後每段 2 s 媒體花 1680 ms ⇒ 約 1.19 倍。
+    const { s } = await store([30_000, 1680]);
+    expect(await s.trial()).toBeCloseTo(2 / 1.68, 5);
+    expect(await (await store([30_000, 1666])).s.trial()).toBeGreaterThan(1.2);
   });
 
   it("flags too-slow transcoding after 10 s below 1.1× and asks for a new config when an announced segment must be re-encoded", async () => {

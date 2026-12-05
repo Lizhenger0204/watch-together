@@ -9,7 +9,7 @@ import type { PeerSource } from "./peer-session-types";
 type Seg = Extract<HostMessage, { type: "seg" }>;
 
 /** 定位時：從入口公布到 `until + 4 秒`（至少入口那一段）。 */
-export function announceRange(
+function announceRange(
   rows: readonly SegRow[],
   entry: number,
   until: number,
@@ -26,7 +26,7 @@ export function announceRange(
  * 依收看端畫面時間：公布到「畫面時間 + LEAD_S + 4 秒」。不早於本 epoch 的入口
  * （之前的段不會被要，第二層也不該拿去轉碼），也不早於畫面時間 − 10 秒。
  */
-export function announceAround(
+function announceAround(
   rows: readonly SegRow[],
   bitrate: number,
   presented: number,
@@ -78,13 +78,30 @@ export class AnnounceQueue {
       active(): boolean;
       deliver(seg: Seg): void;
       yieldTick(): Promise<void>;
-      onError(index: number, error: unknown): void;
+      onError(index: number): void;
     },
   ) {}
 
   clear() {
     this.seen.clear();
     this.queue = [];
+  }
+
+  from(source: PeerSource, entry: number, until: number) {
+    // 冷跳轉時先讓第二層的預轉改從新入口往後排，無須等新的 req。
+    source.store.focus?.(entry);
+    for (const index of announceRange(source.model.plan.rows, entry, until))
+      this.enqueue(index);
+  }
+
+  around(source: PeerSource, presented: number, entry: number) {
+    for (const index of announceAround(
+      source.model.plan.rows,
+      source.bitrate,
+      presented,
+      entry,
+    ))
+      this.enqueue(index);
   }
 
   enqueue(index: number) {
@@ -106,11 +123,13 @@ export class AnnounceQueue {
         const index = this.queue.shift()!;
         try {
           const seg = await packageSeg(source, index);
-          if (this.env.source() !== source || !this.env.active()) return;
-          this.env.deliver(seg);
-        } catch (error: unknown) {
-          this.env.onError(index, error);
-          if (this.env.source() === source) this.seen.delete(index);
+          if (this.env.source() === source && this.env.active())
+            this.env.deliver(seg);
+        } catch {
+          if (this.env.source() === source && this.env.active()) {
+            this.env.onError(index);
+            this.seen.delete(index);
+          }
         }
         if (this.queue.length > 0) await this.env.yieldTick();
       }

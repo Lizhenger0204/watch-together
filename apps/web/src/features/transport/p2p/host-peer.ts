@@ -281,6 +281,7 @@ export class HostPeer {
             ? relayEncodingTarget(this.source.quality)
             : this.source.quality,
           sender.track?.getSettings().height ?? 0,
+          !!this.options.passthrough,
         );
       }
     } catch {

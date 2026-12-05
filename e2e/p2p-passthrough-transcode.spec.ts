@@ -1,13 +1,9 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { expect, type Page } from "@playwright/test";
-import { observePeers } from "./p2p-media";
-import {
-  enablePtDebug,
-  expectSynced,
-  hostRoom,
-  joinAndWatch,
-} from "./passthrough-room";
+import { expectPlaying, observePeers } from "./p2p-media";
+import { expectSynced, hostRoom, joinAndWatch } from "./passthrough-room";
+import { setRoomQuality } from "./passthrough-traffic";
 import { test } from "./room-pages";
 
 // T-144（ADR 0007 D6）：第二層轉碼在真 Chrome 上的 WebCodecs 管線（不經 ICE）：
@@ -76,7 +72,6 @@ test("4K 片源轉成 1080P：試轉倍速、MSE 播放高度 1080、時段都�
         await append(ab, (await original.segment(1, i)).bytes);
     }
     await video.play().catch(() => {});
-    await new Promise((r) => setTimeout(r, 1500));
     return {
       speed,
       height: video.videoHeight,
@@ -85,17 +80,14 @@ test("4K 片源轉成 1080P：試轉倍速、MSE 播放高度 1080、時段都�
         vb.buffered.start(i),
         vb.buffered.end(i),
       ]),
-      currentTime: video.currentTime,
       expectedEnd: model.plan.rows[n - 1]![1],
-      frames: video.getVideoPlaybackQuality().totalVideoFrames,
       mime: store.mime,
     };
   }, bytes);
-  console.log(JSON.stringify(result));
   expect(result).not.toHaveProperty("error");
   expect(result.height).toBe(1080);
   expect(result.speed).toBeGreaterThan(1.2);
-  expect(result.currentTime).toBeGreaterThan(0.5);
+  await expectPlaying(page);
   expect(result.buffered).toHaveLength(1);
   expect(result.buffered?.[0]?.[1]).toBeCloseTo(result.expectedEnd!, 2);
 });
@@ -114,7 +106,9 @@ test("P2P：4K 片源、房間畫質 1080P → 收看端走第二層轉碼（vid
   test.setTimeout(120_000);
   const [host, viewer] = await Promise.all([newRoomPage(), newRoomPage()]);
   await Promise.all([host, viewer].map(observePeers));
-  await enablePtDebug({ host, viewer });
+  await host.addInitScript(() =>
+    Object.assign(globalThis, { __PT_DEBUG__: true }),
+  );
   const trial = host.waitForEvent("console", {
     predicate: (message) => message.text().startsWith("[pt] transcode trial "),
   });
@@ -123,14 +117,26 @@ test("P2P：4K 片源、房間畫質 1080P → 收看端走第二層轉碼（vid
     "passthrough/h264-2160p-8s-aac",
     async () => {
       // 選片即開始試轉。先等試轉完成，避免同時播放 4K 預覽影響驗收機的編解碼速度。
-      const speed = Number((await trial).text().split(" ").at(-1));
-      expect(speed).toBeGreaterThanOrEqual(1.2);
+      // 倍速只印到小數點後兩位，不拿來比門檻（精確門檻見 manager.test.ts）；結果用下面的層級與畫面驗收。
+      await setRoomQuality(host, {
+        height: "1080P",
+        bitrate: "8 Mbps",
+        fps: "30 FPS",
+      });
+      await trial;
+      await expect(host.getByTestId("passthrough-transcode-issue")).toHaveCount(
+        0,
+      );
     },
   );
   await joinAndWatch(viewer, invite, "朋友甲");
+  await expect(viewer.getByTestId("viewer-tier")).toHaveText("轉碼", {
+    timeout: 20_000,
+  });
   await expect
     .poll(() => viewerHeight(viewer), { timeout: 20_000 })
     .toMatchObject({ mse: true, height: 1080 });
+  await expectPlaying(viewer);
   await expect(host.getByText(/轉碼・/)).toBeVisible({ timeout: 15_000 });
   await expectSynced(host, viewer, 15_000);
 });

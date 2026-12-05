@@ -33,6 +33,7 @@ import {
   readMoov,
   type Mp4TrackTable,
 } from "../timeline/mp4-reader";
+import { sourceFrameRate } from "./source-cadence";
 import type { TimedSample } from "../timeline/types";
 
 export interface SourceTrack {
@@ -50,6 +51,8 @@ export interface SourceModel {
   video: SourceTrack & {
     entries: number[];
     frameSeconds: number;
+    /** 可信幀率、量化誤差下的上界，或未知時的 Infinity。 */
+    frameRate: number;
     lastFrameSeconds: number;
   };
   audio: SourceTrack | null;
@@ -93,10 +96,11 @@ function finish(
   timeline: Timeline,
   video: Omit<
     SourceModel["video"],
-    "samples" | "entries" | "frameSeconds" | "lastFrameSeconds"
+    "samples" | "entries" | "frameSeconds" | "frameRate" | "lastFrameSeconds"
   >,
   audio: Omit<SourceTrack, "samples"> | null,
   audioNotice: string | null,
+  mkv?: MkvTrackScan,
 ): SourceModelResult {
   const plan = planSegments(timeline.video, timeline.audio);
   if (!plan.ok) return plan;
@@ -126,6 +130,7 @@ function finish(
         samples: timeline.video.samples,
         entries: timeline.video.entries,
         frameSeconds,
+        frameRate: sourceFrameRate(timeline.video, mkv),
         lastFrameSeconds,
       },
       audio:
@@ -135,7 +140,7 @@ function finish(
       audioNotice,
       timeline,
       plan: plan.plan,
-      bitrate: Math.round(
+      bitrate: Math.ceil(
         ((selectedBytes > 0 ? selectedBytes : size) * 8) / seconds,
       ),
     },
@@ -487,6 +492,7 @@ async function openMkv(blob: Blob): Promise<SourceModelResult> {
         }
       : null,
     audioTrackCount > 0 && !audio ? "audio-codec" : null,
+    vScan,
   );
 }
 
@@ -499,13 +505,7 @@ export async function openSource(blob: Blob): Promise<SourceModelResult> {
       head[2] === 0xdf &&
       head[3] === 0xa3;
     return ebml ? await openMkv(blob) : await openMp4(blob);
-  } catch (error) {
-    return {
-      ok: false,
-      reason:
-        error instanceof Error
-          ? `demux: ${error.message}`.slice(0, 64)
-          : "demux",
-    };
+  } catch {
+    return { ok: false, reason: "demux" };
   }
 }

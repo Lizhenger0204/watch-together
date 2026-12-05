@@ -30,7 +30,7 @@ describe("openSource", () => {
         0.001,
         model.timeline.interval.end - model.timeline.interval.start,
       );
-      expect(model.bitrate).toBe(Math.round((selectedBytes * 8) / seconds));
+      expect(model.bitrate).toBe(Math.ceil((selectedBytes * 8) / seconds));
       const first = model.plan.video[0]!;
       const data = await model.video.readSlice(first.first, first.count);
       expect(data.map((d) => d.byteLength)).toEqual(

@@ -3,16 +3,23 @@
  * 房主端與收看端共用，確保兩端看到的降層說明一致。
  */
 
+import { ROOM_QUALITY_FALLBACK_REASON } from "@project/shared";
+
 const EXACT_FALLBACK_LABELS: Readonly<Record<string, string>> = {
   "no-source": "片源不支援原片直送",
   budget: "房主上傳頻寬預算不足",
   codec: "收看端不支援片源編碼",
+  "package-init": "房主無法封裝初始化片段",
   relay: "經中繼伺服器連線",
   entry: "找不到合適的關鍵影格",
+  [ROOM_QUALITY_FALLBACK_REASON]: "舊片段超過房間畫質",
   "transcode-slow": "播放中轉碼變慢",
   "transcode-trial-slow": "轉碼試轉速度不足",
   "transcode-timeout": "轉碼試轉逾時",
   "transcode-decoder": "房主電腦無法解碼片源來轉碼",
+  "transcode-decoder-no-output": "房主的解碼器沒有輸出畫面",
+  "transcode-decoder-incomplete": "房主的解碼器只輸出部分畫面",
+  "transcode-framerate": "此片源的片段無法套用房間 FPS",
   "transcode-encoder": "房主電腦的 H.264 編碼器無法使用",
   "transcode-error": "轉碼過程出錯",
   "transcode-pending": "轉碼準備中",
@@ -76,7 +83,12 @@ export function sourceIssueLabel(reason: string): string {
   if (reason === "cts-offset-range") return "影格時間偏移超出範圍";
   if (reason.startsWith("mkv") || reason.startsWith("mp4"))
     return "時間軸驗證沒通過";
-  if (reason.startsWith("demux:") || reason.startsWith("source-error:"))
+  if (
+    reason === "demux" ||
+    reason === "source-error" ||
+    reason.startsWith("demux:") ||
+    reason.startsWith("source-error:")
+  )
     return "容器解析失敗";
   return "無法分析這個片源";
 }
