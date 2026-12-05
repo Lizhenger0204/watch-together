@@ -25,6 +25,7 @@ import type {
   RequestSource,
   SegInfo,
 } from "../viewer/receiver";
+import type { ReceiverDrains } from "../viewer/receiver-drains";
 import { SwarmCache } from "./cache";
 import type { SwarmLink } from "./peer";
 import { SwarmUpload } from "./upload";
@@ -33,6 +34,7 @@ import { SwarmViewerPeers, type SwarmClientMessage } from "./viewer-peers";
 type Binding = {
   send(message: ViewerMessage): void;
   receiver(): EpochReceiver | null;
+  drains: ReceiverDrains;
   hostClock(): number;
   offset(): number;
   rows(): readonly SegRow[];
@@ -525,8 +527,7 @@ export class ViewerSwarm {
     };
     link.data.onmessage = ({ data }) => {
       const drained = parseMessage(drainedSchema, data);
-      if (drained)
-        return this.binding?.receiver()?.drained(drained.reqId, peer);
+      if (drained) return this.binding?.drains.acknowledge(drained.reqId, peer);
       if (!(data instanceof ArrayBuffer)) return link.data.close();
       const result = assembler.push(data);
       if (result.type === "violation") link.data.close();
@@ -548,7 +549,8 @@ export class ViewerSwarm {
     if (this.channels.get(peer)?.pairId === pairId) {
       this.channels.delete(peer);
       this.upload.detach(peer);
-      this.binding?.receiver()?.closeSource(peer);
+      this.binding?.drains.close(peer);
+      this.binding?.receiver()?.retireSource(peer, false);
     }
     this.binding?.send({ type: "peerClosed", peer, pairId });
   }

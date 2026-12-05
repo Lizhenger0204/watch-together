@@ -2,6 +2,7 @@ import { expect, it } from "vitest";
 import { PIECE_BYTES } from "../protocol/constants";
 import { FrameKind } from "../protocol/frame";
 import { EpochReceiver } from "./receiver";
+import { ReceiverDrains } from "./receiver-drains";
 
 it("keeps urgent requests in flight when managed streaming pauses", () => {
   const requested: number[] = [];
@@ -227,13 +228,19 @@ it.each([
   [
     "between the watermarks: defers the second neighbour above b_k of this quiet slot",
     1_500_000,
-    12,
+    10,
+    1,
+  ],
+  [
+    "near the low watermark: still defers the second neighbour above b_k",
+    1_500_000,
+    10.5,
     1,
   ],
   [
     "below the low watermark: fast fill admits both (cap 100 Mbps)",
     1_500_000,
-    3,
+    9.99,
     2,
   ],
 ])(
@@ -277,64 +284,68 @@ it.each([
   },
 );
 
-it("updates single and combined edge limits and waits for a canceled source to drain", () => {
+it("applies single and combined edge limits and waits for old sources across epochs", () => {
   const sent: string[] = [];
   const canceled: [number, boolean | undefined][] = [];
+  const drains = new ReceiverDrains();
   const size = 2 * PIECE_BYTES;
   let id = 0;
   let replace = false;
-  const receiver = new EpochReceiver(
-    3,
-    0,
-    1,
-    [0],
-    [[0, (size * 8) / 20_000_000, 3]],
-    new Map([[0, new Map([[0, { size, pieces: ["a", "b"] }]])]]),
-    new Map(),
-    true,
-    {
-      now: () => 0,
-      mediaBps: 40_000_000,
-      sourceCount: () => 3,
-      willDrain: () => true,
-      routes: () =>
-        replace
-          ? [{ from: "host", pieces: [0, 2] }]
-          : [
-              {
-                from: "a",
-                pieces: [0, 1],
-                grantId: 1,
-                edgeRateBps: 45_000_000,
-              },
-              {
-                from: "b",
-                pieces: [1, 2],
-                grantId: 2,
-                edgeRateBps: 45_000_000,
-              },
-            ],
-      sendReq: ({ source }) => sent.push(source?.from ?? "host"),
-      sendCancel: (id, _source, drain) => canceled.push([id, drain]),
-      verify: async () => true,
-      append: async () => {},
-    },
-    () => ++id,
-  );
-  const plan = () =>
+  const makeReceiver = (epoch: number) =>
+    new EpochReceiver(
+      epoch,
+      0,
+      1,
+      [0],
+      [[0, (size * 8) / 20_000_000, 3]],
+      new Map([[0, new Map([[0, { size, pieces: ["a", "b"] }]])]]),
+      new Map(),
+      true,
+      {
+        now: () => 0,
+        mediaBps: 40_000_000,
+        sourceCount: () => 3,
+        willDrain: () => true,
+        drains,
+        routes: () =>
+          replace
+            ? [{ from: "host", pieces: [0, 2] }]
+            : [
+                {
+                  from: "a",
+                  pieces: [0, 1],
+                  grantId: 1,
+                  edgeRateBps: 45_000_000,
+                },
+                {
+                  from: "b",
+                  pieces: [1, 2],
+                  grantId: 2,
+                  edgeRateBps: 45_000_000,
+                },
+              ],
+        sendReq: ({ source }) => sent.push(source?.from ?? "host"),
+        sendCancel: (id, _source, drain) => canceled.push([id, drain]),
+        verify: async () => true,
+        append: async () => {},
+      },
+      () => ++id,
+    );
+  const receiver = makeReceiver(3);
+  const plan = (receiver: EpochReceiver) =>
     receiver.plan({
       aheadBytes: 0,
       aheadSeconds: 10,
       lead: { from: 0, seconds: 16, bytes: 80 * 1024 * 1024 },
       urgent: { from: 0, to: 1 },
     });
-  plan();
+  plan(receiver);
   expect(sent).toEqual([]);
   receiver.updateEdgeRates([
     { from: "a", edgeRateBps: 10_000_000 },
     { from: "b", edgeRateBps: 10_000_000 },
   ]);
-  plan();
+  plan(receiver);
   expect(sent).toEqual(["a", "b"]);
 
   replace = true;
@@ -344,11 +355,12 @@ it("updates single and combined edge limits and waits for a canceled source to d
     [1, true],
     [2, true],
   ]);
-  receiver.drained(1, "b");
-  receiver.drained(2, "b");
-  plan();
+  const next = makeReceiver(4);
+  drains.acknowledge(1, "b");
+  drains.acknowledge(2, "b");
+  plan(next);
   expect(sent).toEqual(["a", "b"]);
-  receiver.drained(1, "a");
-  plan();
+  drains.acknowledge(1, "a");
+  plan(next);
   expect(sent).toEqual(["a", "b", "host"]);
 });

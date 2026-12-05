@@ -12,13 +12,13 @@ import type { WaitDriver } from "./wait-driver";
 
 export function stepReceiver(input: {
   receiver: EpochReceiver;
-  sink: MseSink;
+  sink: Pick<MseSink, "endOfStream" | "trim" | "aheadSeconds" | "buffered">;
   result: SyncResult;
   entryTime: number;
   end: number;
   bitrate: number;
   leadBytes: number;
-  wait: WaitDriver;
+  wait: Pick<WaitDriver, "urgent">;
   currentTime: number;
 }) {
   const { receiver, sink, result, entryTime, end, bitrate, leadBytes } = input;
@@ -26,7 +26,7 @@ export function stepReceiver(input: {
   const E = result.expected ?? entryTime;
   const started = result.aligned;
   if (started) void sink.trim(Math.min(input.currentTime, E) - 10);
-  const ahead = sink.aheadSeconds(E);
+  const ahead = result.expected === null ? 0 : sink.aheadSeconds(E);
   const high = leadSeconds(leadBytes, bitrate);
   // 同 epoch 內房主跳轉尚未對齊新落點時，L 不受跳轉前舊 display + 3 卡住。
   const L =
@@ -35,19 +35,22 @@ export function stepReceiver(input: {
       : Math.max(entryTime, E);
   // 狀態機等待的範圍（waitData／跳轉落點）；定位中（尚未對齊）涵蓋 [entry, until) 與狀態機起播範圍。
   const roomWait = input.wait.urgent(end, receiver.nextUnappendedTime);
-  const needed = roomWait ?? result.waitRange;
   const urgent =
     roomWait ??
     (started
       ? (result.waitRange ?? { from: E, to: E + 0.5 })
       : {
           from: entryTime,
-          to: Math.max(
-            receiver.until,
-            result.waitRange?.to ?? 0,
-            entryTime + 0.5,
+          to: Math.min(
+            end,
+            Math.max(
+              receiver.until,
+              result.waitRange?.to ?? 0,
+              entryTime + 0.5,
+            ),
           ),
         });
+  const needed = roomWait ?? (result.waitRange && urgent);
   receiver.plan({
     aheadBytes: receiver.aheadBytes(E, (track) => sink.buffered(track)),
     aheadSeconds: ahead,

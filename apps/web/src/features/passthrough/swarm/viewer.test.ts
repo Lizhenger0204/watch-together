@@ -2,6 +2,7 @@ import { expect, it, vi } from "vitest";
 import { PIECE_BYTES } from "../protocol/constants";
 import { encodeFrame, FrameKind } from "../protocol/frame";
 import type { EpochReceiver, SegInfo } from "../viewer/receiver";
+import { ReceiverDrains } from "../viewer/receiver-drains";
 import { ViewerSwarm } from "./viewer";
 
 // 收看端只照有效的收看者指派要；來源不能用（連線不在、指派過期、已封鎖）的塊改向房主要（附錄 F §2）。
@@ -19,6 +20,7 @@ it("falls back to the host for pieces whose viewer source cannot be used", () =>
   swarm.attach({
     send: (m) => sent.push(m),
     receiver: () => null,
+    drains: new ReceiverDrains(),
     piece: () => {},
     hostClock: () => 1_000,
     offset: () => 0,
@@ -70,6 +72,7 @@ it("hands complete neighbour pieces to the session without closing the link", ()
       ({
         target: () => ({ status: "active", pieceSize: 4 }),
       }) as unknown as EpochReceiver,
+    drains: new ReceiverDrains(),
     piece: (header) => delivered.push(header.piece),
     hostClock: () => 1_000,
     offset: () => 0,
@@ -121,6 +124,7 @@ it("applies rate updates only to the current config and epoch", () => {
   swarm.attach({
     send: () => {},
     receiver: () => ({ epoch: 2, updateEdgeRates }) as unknown as EpochReceiver,
+    drains: new ReceiverDrains(),
     piece: () => {},
     hostClock: () => 1_000,
     offset: () => 0,

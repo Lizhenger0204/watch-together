@@ -22,6 +22,7 @@ import {
 import { MAX_CHANNEL_RATE_BPS, paceMode, slotBitrate } from "../budget/pace";
 import type { SegRow } from "../segment/segtable";
 import { bufferedTrackBytes, requiredBytes } from "./receiver-buffer";
+import { ReceiverDrains } from "./receiver-drains";
 
 export interface SegInfo {
   size: number;
@@ -66,6 +67,7 @@ export interface ReceiverEnv {
   }): void;
   sendCancel(reqId: number, source?: RequestSource, drain?: boolean): void;
   willDrain?(): boolean;
+  drains?: ReceiverDrains;
   closeData?(from: string): void;
   routes?(track: TrackId, index: number): readonly RequestSource[] | null;
   sourceCount?(): number;
@@ -94,7 +96,7 @@ export interface ReceiverEnv {
 
 export class EpochReceiver {
   private pending = new Map<number, Pending>();
-  private draining = new Map<number, { from: string; deadline: number }>();
+  private readonly drains: ReceiverDrains;
   private edgeRates = new Map<string, number>();
   private mode: ReturnType<typeof paceMode> = "fill";
   need: (MediaRange & { initBytes: number }) | null = null;
@@ -125,6 +127,7 @@ export class EpochReceiver {
     private readonly env: ReceiverEnv,
     private nextReqId: () => number,
   ) {
+    this.drains = env.drains ?? new ReceiverDrains();
     this.nextToAppend = { 0: entry, 1: entry };
     for (const t of tracks) this.initDone.set(t, initAppended);
   }
@@ -219,10 +222,6 @@ export class EpochReceiver {
     for (const edge of edges) this.edgeRates.set(edge.from, edge.edgeRateBps);
   }
 
-  drained(reqId: number, from: string) {
-    if (this.draining.get(reqId)?.from === from) this.draining.delete(reqId);
-  }
-
   plan(input: {
     aheadBytes: number;
     aheadSeconds?: number;
@@ -231,6 +230,7 @@ export class EpochReceiver {
     urgent: { from: number; to: number } | null;
   }) {
     if (this.failed) return;
+    this.drains.expire(this.env.now(), this.env.closeData);
     const initPending = {
       0: { bytes: 0, requested: false },
       1: { bytes: 0, requested: false },
@@ -317,8 +317,7 @@ export class EpochReceiver {
     const media = this.env.mediaBps;
     if (!(media && media > 0)) return true;
     // 原來源排空前仍可能送出已開始的小塊，暫緩其他來源。
-    for (const draining of this.draining.values())
-      if (draining.from !== from) return false;
+    if (this.drains.blocks(from)) return false;
     const rates = new Map<string, number>();
     const cap = (peer: string, grant?: number) =>
       Math.min(grant ?? Infinity, this.edgeRates.get(peer) ?? Infinity);
@@ -394,12 +393,6 @@ export class EpochReceiver {
   /** 逾時（附錄 F §2）：取消並重新要，向房主補急件或回報預讀改派。 */
   checkTimeouts() {
     const now = this.env.now();
-    for (const drain of this.draining.values()) {
-      if (now > drain.deadline) {
-        drain.deadline = Infinity;
-        this.env.closeData?.(drain.from);
-      }
-    }
     for (const p of [...this.pending.values()]) {
       const limits = p.urgent
         ? REQUEST_TIMEOUT_MS.urgent
@@ -419,12 +412,6 @@ export class EpochReceiver {
   nack(reqId: number) {
     const p = this.pending.get(reqId);
     if (p) this.retry(p, false, "nack");
-  }
-
-  closeSource(from: string) {
-    for (const [id, drain] of this.draining)
-      if (drain.from === from) this.draining.delete(id);
-    this.retireSource(from, false);
   }
 
   retireSource(from: string, notify = true) {
@@ -465,10 +452,11 @@ export class EpochReceiver {
     if (notify) {
       const drain = !!this.env.willDrain?.();
       if (drain)
-        this.draining.set(p.reqId, {
-          from: p.source?.from ?? "host",
-          deadline: this.env.now() + REQUEST_TIMEOUT_MS.prefetch.stall,
-        });
+        this.drains.add(
+          p.reqId,
+          p.source?.from ?? "host",
+          this.env.now() + REQUEST_TIMEOUT_MS.prefetch.stall,
+        );
       this.env.sendCancel(p.reqId, p.source, drain);
     }
   }

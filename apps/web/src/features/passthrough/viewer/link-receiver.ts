@@ -7,6 +7,7 @@ import type { SegRow } from "../segment/segtable";
 import type { ViewerSwarm } from "../swarm/viewer";
 import { MseSink, QuotaError } from "./mse-sink";
 import { EpochReceiver, type SegInfo } from "./receiver";
+import type { ReceiverDrains } from "./receiver-drains";
 
 export function sendAudit(
   channels: Iterable<RtcDataChannel>,
@@ -24,6 +25,7 @@ export function bindSwarm(
   s: {
     send(message: ViewerMessage): void;
     receiver(): EpochReceiver | null;
+    drains: ReceiverDrains;
     /** 房主時鐘 − 本機時鐘（毫秒）。 */
     offset(): number;
     rows(): readonly SegRow[];
@@ -37,6 +39,7 @@ export function bindSwarm(
   return swarm?.attach({
     send: s.send,
     receiver: s.receiver,
+    drains: s.drains,
     hostClock: () => performance.timeOrigin + performance.now() + s.offset(),
     offset: s.offset,
     rows: s.rows,
@@ -50,6 +53,7 @@ export function bindSwarm(
 export function createLinkReceiver(input: {
   position: Extract<HostMessage, { type: "position" }>;
   mediaBps?: number;
+  drains: ReceiverDrains;
   closeHostData?(): void;
   sink: MseSink;
   rows: readonly SegRow[];
@@ -78,6 +82,7 @@ export function createLinkReceiver(input: {
     {
       now: () => performance.now(),
       mediaBps: input.mediaBps,
+      drains: input.drains,
       willDrain: () => !!swarm?.getView().enabled,
       closeData: (from) => {
         if (from === "host") input.closeHostData?.();

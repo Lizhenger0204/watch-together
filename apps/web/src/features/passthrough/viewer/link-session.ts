@@ -20,6 +20,7 @@ import { bindSwarm, createLinkReceiver } from "./link-receiver";
 import { stepReceiver, viewerStartBuffer } from "./receiver-step";
 import { isTypeSupported, MseSink } from "./mse-sink";
 import type { EpochReceiver, SegInfo } from "./receiver";
+import { ReceiverDrains } from "./receiver-drains";
 import { buildStatus, helloMessage } from "./status";
 import { canResumeStreaming } from "./streaming-position";
 import {
@@ -61,6 +62,7 @@ export class ViewerLinkSession {
   private sinkReady = false;
   private sync: SyncDriver | null = null;
   private receiver: EpochReceiver | null = null;
+  private readonly drains = new ReceiverDrains();
   private epoch = 0;
   private reqId = 0;
   private readyTries = 0;
@@ -77,7 +79,6 @@ export class ViewerLinkSession {
   private lastEpochAt = 0;
   private epochSeekId: number | null = null;
   private lastDriftMs: number | null = null;
-  /** 最近一次 status 的超前量（秒），給跨來源閘門判斷快速補（附錄 D §4）。 */
   private lastDiag = "";
   private wait = new WaitDriver(
     () => this.state,
@@ -103,6 +104,7 @@ export class ViewerLinkSession {
     this.detachSwarm = bindSwarm(env.swarm, {
       send: (m) => this.send(m),
       receiver: () => this.receiver,
+      drains: this.drains,
       offset: () => this.clockSync.estimate(clock())?.offset ?? 0,
       rows: () => this.rows,
       segments: () => this.segs,
@@ -139,9 +141,10 @@ export class ViewerLinkSession {
             ? this.receiver.target(header, (id) => id <= this.reqId)
             : { status: "stale" },
         onProgress: (header) => this.receiver?.progress(header.reqId),
-        onDrained: (id) => this.receiver?.drained(id, "host"),
+        onDrained: (id) => this.drains.acknowledge(id, "host"),
         onClose: () => {
           if (this.receiver) void this.newEpoch();
+          this.drains.close("host");
         },
         onPiece: (header, data) => this.deliver(header, data),
         onViolation: (reason) => this.goLive(reason),
@@ -337,6 +340,7 @@ export class ViewerLinkSession {
     this.receiver = createLinkReceiver({
       position: m,
       mediaBps: config.bitrate,
+      drains: this.drains,
       closeHostData: () => this.control.closeData(),
       sink,
       rows: this.rows,

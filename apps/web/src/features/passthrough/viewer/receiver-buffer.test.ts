@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import { MiB } from "../protocol/constants";
 import { EpochReceiver, type SegInfo } from "./receiver";
-import { viewerStartBuffer } from "./receiver-step";
+import { stepReceiver, viewerStartBuffer } from "./receiver-step";
 import type { SegRow } from "../segment/segtable";
 
 it("tests the real fragments across the first second, without extrapolating a short VBR peak", () => {
@@ -133,4 +133,59 @@ it("plans only the missing playback fragment after crossing the quota-reduced hi
   expect(requested).toEqual([]);
   receiver.plan({ ...plan, needed: plan.urgent });
   expect(requested).toEqual([1]);
+});
+
+it("reports the positioning range as urgent when playback is waiting at the upper watermark", () => {
+  const rows: SegRow[] = [
+    [0, 2, 1],
+    [2, 4, 0],
+    [4, 6, 0],
+  ];
+  const receiver = new EpochReceiver(
+    2,
+    0,
+    5,
+    [0],
+    rows,
+    new Map(),
+    new Map(),
+    true,
+    {
+      now: () => 0,
+      mediaBps: 60_000_000,
+      sendReq: () => {},
+      sendCancel: () => {},
+      verify: async () => true,
+      append: async () => {},
+    },
+    () => 0,
+  );
+  stepReceiver({
+    receiver,
+    sink: {
+      endOfStream: async () => {},
+      trim: async () => {},
+      aheadSeconds: () => 3,
+      buffered: () => [],
+    },
+    result: {
+      expected: 0.5,
+      display: 0,
+      report: "buffering",
+      driftMs: null,
+      lagMs: null,
+      aligned: false,
+      seekAligned: false,
+      playing: false,
+      state: "waitData",
+      waitRange: { from: 0.5, to: 4.5 },
+    },
+    entryTime: 0,
+    end: 6,
+    bitrate: 60_000_000,
+    leadBytes: 20 * MiB,
+    wait: { urgent: () => null },
+    currentTime: 0,
+  });
+  expect(receiver.need).toEqual({ from: 0, to: 5, initBytes: 0 });
 });
