@@ -10,6 +10,8 @@
 - REST 錯誤格式：`{ error: { code: ErrorCode, message: string } }`。`message` 給人看，程式判斷只看 `code`。
 - `ErrorCode`：`BAD_REQUEST`、`UNAUTHORIZED`、`FORBIDDEN`、`ROOM_NOT_FOUND`、`ROOM_FULL`、`RATE_LIMITED`、`STREAM_NOT_LIVE`、`RELAY_UNAVAILABLE`、`INTERNAL`。
 
+- 原片直送的 `pt-ctl` 第三層原因依 [passthrough.md §8](passthrough.md#8-第二層只轉碼畫面t-144adr-0007-d6)。舊資料頻道超過房間畫質且當下無試轉時使用 `room-quality`（shared 的 `ROOM_QUALITY_FALLBACK_REASON`）。
+
 ## REST（apps/signal）
 
 | 方法 | 路徑 | 認證 | 請求 | 回應 |
