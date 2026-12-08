@@ -9,7 +9,11 @@
  *   （本文可能還在讀）就立刻送冪等的 DELETE。`start()` 在停止時立刻結束，不等已關閉連線上的原生操作。
  * - `removePeer` 在轉發模式是 no-op：收看者各自向 SFU 拉流，房主端沒有逐人的連線。
  */
-import type { EncodingTarget } from "@project/shared";
+import {
+  minBitrateForHeight,
+  sentVideoHeight,
+  type EncodingTarget,
+} from "@project/shared";
 import type { CreateHostTransport, HostTransportState } from "../index";
 import {
   applyAudioEncoding,
@@ -23,7 +27,7 @@ import {
   isIceConnected,
   selectNegotiatedVideoCodec,
   setVideoContentHint,
-  withoutAudioTransportCc,
+  tuneHostAnswerSdp,
   TransportError,
   type RtcPeerConnection,
   type RtcRtpSender,
@@ -289,10 +293,18 @@ export const createRelayHostTransport: CreateHostTransport = (options) => {
       if (signal.aborted) return abandon(current);
       ensureNotFailed(current);
 
-      // 頻寬調整只套在房主本機的 answer（§2「頻寬估計」）。
+      // 頻寬調整只套在房主本機的 answer（§2「頻寬估計」「第三層保底位元率下限」）。
+      const sourceHeight =
+        current.senders?.video.track?.getSettings().height ?? 0;
+      const sentHeight = sentVideoHeight(sourceHeight, quality.targetHeight);
+      const minBitrateBps =
+        sentHeight > 0 ? minBitrateForHeight(sentHeight) : quality.minBitrate;
       await pc.setRemoteDescription({
         type: "answer",
-        sdp: withoutAudioTransportCc(answer),
+        sdp: tuneHostAnswerSdp(answer, {
+          minBitrateBps,
+          maxBitrateBps: quality.maxBitrate,
+        }),
       });
       if (signal.aborted) return abandon(current);
       ensureNotFailed(current);

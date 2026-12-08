@@ -99,16 +99,16 @@ export function PassthroughSwitch({
           onChange={(event) => onChange(event.currentTarget.checked)}
         />
       </label>
-      {on && analyzing && <Notice>正在分析片源…</Notice>}
-      {on && sourceIssue && (
+      {analyzing && <Notice>正在分析片源…</Notice>}
+      {sourceIssue && (
         <Notice tone="warning">
           <span data-testid="passthrough-source-issue">
-            這個片源無法原片直送（{sourceIssueLabel(sourceIssue)}
+            這個片源無法使用原片直送／轉碼（{sourceIssueLabel(sourceIssue)}
             ），全部收看者改用即時轉播（代碼：{sourceIssue}）。
           </span>
         </Notice>
       )}
-      {on && fallbackNotices.length > 0 && (
+      {fallbackNotices.length > 0 && (
         <Notice tone="warning">
           <span data-testid="passthrough-fallback-notice">
             已改用即時轉播：
@@ -118,7 +118,7 @@ export function PassthroughSwitch({
           </span>
         </Notice>
       )}
-      {on && transcodeIssue && (
+      {transcodeIssue && (
         <Notice tone="warning">
           <span data-testid="passthrough-transcode-issue">
             轉碼無法使用（{fallbackReasonLabel(transcodeIssue.reason)}
@@ -129,35 +129,33 @@ export function PassthroughSwitch({
           </span>
         </Notice>
       )}
-      {on && audioNotice && (
+      {audioNotice && (
         <Notice tone="warning">
           音軌格式不支援原片直送，收看者只會收到影像；建議換音軌或轉檔。
         </Notice>
       )}
-      {on && (
-        <label className="flex items-center justify-between gap-3 text-sm text-zinc-800">
-          <span>
-            我的上傳頻寬
-            <span className="block text-xs text-zinc-500">
-              放不下原片的人改用即時轉播
-            </span>
+      <label className="flex items-center justify-between gap-3 text-sm text-zinc-800">
+        <span>
+          我的上傳頻寬
+          <span className="block text-xs text-zinc-500">
+            依上傳預算自動限制畫質上限與分配層級
           </span>
-          <select
-            className="rounded border border-zinc-300 px-2 py-1 text-sm"
-            value={Math.round(uploadBps / 1e6)}
-            data-testid="passthrough-upload"
-            onChange={(event) =>
-              onUploadChange(Number(event.currentTarget.value) * 1e6)
-            }
-          >
-            {PASSTHROUGH_UPLOAD_OPTIONS.map((mbps) => (
-              <option key={mbps} value={mbps}>
-                {mbps} Mbps
-              </option>
-            ))}
-          </select>
-        </label>
-      )}
+        </span>
+        <select
+          className="rounded border border-zinc-300 px-2 py-1 text-sm"
+          value={Math.round(uploadBps / 1e6)}
+          data-testid="passthrough-upload"
+          onChange={(event) =>
+            onUploadChange(Number(event.currentTarget.value) * 1e6)
+          }
+        >
+          {PASSTHROUGH_UPLOAD_OPTIONS.map((mbps) => (
+            <option key={mbps} value={mbps}>
+              {mbps} Mbps
+            </option>
+          ))}
+        </select>
+      </label>
       {on && (
         <label className="flex cursor-pointer items-center justify-between gap-3 text-sm text-zinc-800">
           <span>

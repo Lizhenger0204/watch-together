@@ -1,5 +1,7 @@
 import {
+  minBitrateForHeight,
   relayEncodingTarget,
+  sentVideoHeight,
   type EncodingTarget,
   type MemberState,
   type SignalData,
@@ -18,7 +20,7 @@ import {
   PT_CONTROL_LABEL,
   PT_DATA_LABEL,
   restoreH264BaselineAnswer,
-  withoutAudioTransportCc,
+  tuneHostAnswerSdp,
   TransportError,
   type RtcPeerConnection,
   type RtcRtpSender,
@@ -363,8 +365,18 @@ export class HostPeer {
         data.sdp,
         this.mappedVideoPt.get(round) ?? null,
       );
-      // 房主本機的頻寬調整（streaming.md §2「頻寬估計」）。
-      const answerSdp = withoutAudioTransportCc(restored);
+      // 房主本機的頻寬調整（streaming.md §2「頻寬估計」「第三層保底位元率下限」）。
+      const target = this.relayed
+        ? relayEncodingTarget(this.source.quality)
+        : this.source.quality;
+      const sourceHeight = this.senders?.video.track?.getSettings().height ?? 0;
+      const sentHeight = sentVideoHeight(sourceHeight, target.targetHeight);
+      const minBitrateBps =
+        sentHeight > 0 ? minBitrateForHeight(sentHeight) : target.minBitrate;
+      const answerSdp = tuneHostAnswerSdp(restored, {
+        minBitrateBps,
+        maxBitrateBps: target.maxBitrate,
+      });
       await pc.setRemoteDescription({ type: "answer", sdp: answerSdp });
       if (!round.active) return;
       round.remoteDescriptionApplied(answerSdp);

@@ -1,14 +1,21 @@
 /**
- * 第二層轉碼（ADR 0007 D6）：依片段表一個時段一個時段轉碼影像。
+ * 第二層轉碼（ADR 0007 D6、T-151）：依片段表一個時段一個時段轉碼影像。
  *
  * 管線：原片封包 → `VideoDecoder`（先硬體，codec-setup.ts）→ `OffscreenCanvas` 縮放（兼 10-bit 轉 8-bit）→
- * `VideoEncoder`（H.264、`latencyMode: 'quality'`、`bitrateMode: 'variable'`、`avc: { format: 'avc' }`）。
+ * `VideoEncoder`（H.264、`latencyMode: 'quality'`、`avc: { format: 'avc' }`；`bitrateMode: 'quantizer'`
+ * 每格指定畫質等級的 QP，不支援時用 `variable`，見 codec-setup.ts）。
  * 時間戳沿用來源（輸出時間軸）。每個時段的第一格強制關鍵影格，所以轉碼後的時段邊界與原片片段表
  * 相同，音訊直接沿用原片的段。
  *
+ * 位元率保護（passthrough-transcode.md「自動安全上限」，rate-guard.ts）：`quantizer` 模式下最近幾段平均超過安全上限
+ * 就調高 QP，回落後逐步調回；任一段封裝後超過 4 MiB（附錄 F §3）就調高 QP（或降低 VBR 目標）重轉該段。
+ *
  * 解碼器只能從入口開始：要的時段不是「下一個」時就從它所在或之前的入口重新開始，前面的輸出丟掉。
  */
+import type { TranscodeQualityLevel } from "@project/shared";
+import { mediaSegmentBytes } from "../fmp4/segment";
 import type { SourceModel } from "../host/source-model";
+import { MAX_SEGMENT_BYTES } from "../protocol/constants";
 import { ptLog } from "../protocol/debug";
 import { frameBudgets } from "./frame-budget";
 import { SegFlag } from "../segment/segtable";
@@ -18,11 +25,21 @@ import {
   pickDecoders,
   pickEncoders,
   TranscodeError,
+  type BitrateControl,
+  type EncoderCandidate,
 } from "./codec-setup";
+import { RateGuard } from "./rate-guard";
 
 export interface TranscodeTarget {
   height: number;
+  /** 轉碼畫質等級（T-151）。 */
+  level: TranscodeQualityLevel;
+  /** `quantizer` 模式每格的目標 QP（`QUALITY_LEVEL_QP[level]`）。 */
+  qp: number;
+  /** `variable` 退路的參考位元率（bps，影像；實際用 `min(bitrate, maxVideoBitrate)`）。 */
   bitrate: number;
+  /** 自動安全上限（bps，影像）。 */
+  maxVideoBitrate: number;
   maxFramerate?: number | null;
 }
 
@@ -121,8 +138,9 @@ export class SlotEncoder {
   /** 輸出的 `decoderConfig` 與之前的不同（例如重開編碼器後 SPS／PPS 變了）。 */
   private configChanged = false;
   private decoderConfigs: VideoDecoderConfig[] = [];
-  /** 支援的編碼設定（硬體在前）；用第一個，途中出錯就丟掉換下一個。 */
-  private encoderConfigs: VideoEncoderConfig[] = [];
+  /** 支援的編碼候選（見 codec-setup.ts 的順序）；用第一個，途中出錯就丟掉換下一個。 */
+  private encoderCandidates: EncoderCandidate[] = [];
+  private readonly rate: RateGuard;
   private prepared: Promise<void> | null = null;
   config: EncoderOutputConfig | null = null;
   readonly width: number;
@@ -133,6 +151,11 @@ export class SlotEncoder {
     private readonly target: TranscodeTarget,
     private readonly codecs: Codecs = browserCodecs(),
   ) {
+    this.rate = new RateGuard(
+      target.qp,
+      target.bitrate,
+      target.maxVideoBitrate,
+    );
     this.budgets = target.maxFramerate
       ? frameBudgets(model.plan.rows, target.maxFramerate)
       : null;
@@ -207,8 +230,13 @@ export class SlotEncoder {
       error: (e) =>
         (this.failure = new TranscodeError("encoder", errorCode(e))),
     });
+    const candidate = this.encoderCandidates[0]!;
     try {
-      this.encoder.configure(this.encoderConfigs[0]!);
+      this.encoder.configure(
+        candidate.mode === "variable"
+          ? { ...candidate.config, bitrate: this.rate.vbrBitrate }
+          : candidate.config,
+      );
     } catch (e) {
       throw new TranscodeError("encoder", errorCode(e));
     }
@@ -224,31 +252,49 @@ export class SlotEncoder {
         description: entry.config,
       });
       this.ensureOpen();
-      const encoderConfigs = await pickEncoders(this.codecs.VideoEncoder, {
-        codec: encoderCodec(this.width, this.height),
-        width: this.width,
-        height: this.height,
-        bitrate: this.target.bitrate,
-        ...(this.target.maxFramerate
-          ? { framerate: this.target.maxFramerate }
-          : {}),
-        bitrateMode: "variable",
-        latencyMode: "quality",
-        avc: { format: "avc" },
-      });
+      const encoderCandidates = await pickEncoders(
+        this.codecs.VideoEncoder,
+        {
+          codec: encoderCodec(this.width, this.height),
+          width: this.width,
+          height: this.height,
+          ...(this.target.maxFramerate
+            ? { framerate: this.target.maxFramerate }
+            : {}),
+          latencyMode: "quality",
+          avc: { format: "avc" },
+        },
+        this.rate.vbrBitrate,
+      );
       this.ensureOpen();
       this.decoderConfigs = decoderConfigs;
-      this.encoderConfigs = encoderConfigs;
+      this.encoderCandidates = encoderCandidates;
     })();
     return this.prepared;
   }
 
-  /** 實際使用的加速方式（`hardware`／`software`／`any`；還沒挑時 null），診斷用。 */
-  get acceleration() {
+  /** 實際使用的加速方式（`hardware`／`software`／`any`；還沒挑時 null）與位元率控制，診斷用。 */
+  get acceleration(): {
+    decoder: ReturnType<typeof accelName>;
+    encoder: ReturnType<typeof accelName>;
+    mode: BitrateControl | null;
+    qp: number | null;
+  } {
+    const candidate = this.encoderCandidates[0];
     return {
       decoder: accelName(this.decoderConfigs[0]?.hardwareAcceleration),
-      encoder: accelName(this.encoderConfigs[0]?.hardwareAcceleration),
+      encoder: accelName(candidate?.config.hardwareAcceleration),
+      mode: candidate?.mode ?? null,
+      qp: candidate?.mode === "quantizer" ? this.rate.qp : null,
     };
+  }
+
+  /**
+   * 房主改上傳頻寬時更新安全上限（不重開）：`quantizer` 從下一段起照新上限調 QP；
+   * `variable` 的目標位元率在下次重開編碼器（跳轉或換候選）時生效。
+   */
+  setMaxVideoBitrate(bps: number) {
+    this.rate.setMaxVideoBitrate(bps);
   }
 
   /** 解碼器得從 `index` 所在或之前的入口開始。 */
@@ -293,7 +339,7 @@ export class SlotEncoder {
     let retriedDecoder = false;
     for (;;) {
       try {
-        const frames = await this.encodeSlot(index);
+        const frames = await this.encodeWithinLimit(index);
         return { frames, elapsedMs: this.codecs.now() - started };
       } catch (error) {
         this.ensureOpen();
@@ -309,8 +355,8 @@ export class SlotEncoder {
             this.nextSlot = -1;
             continue;
           }
-          if (cause.kind === "encoder" && this.encoderConfigs.length > 1) {
-            this.encoderConfigs.shift();
+          if (cause.kind === "encoder" && this.encoderCandidates.length > 1) {
+            this.encoderCandidates.shift();
             this.nextSlot = -1;
             continue;
           }
@@ -318,6 +364,29 @@ export class SlotEncoder {
         }
         throw new TranscodeError("error", errorCode(cause));
       }
+    }
+  }
+
+  /**
+   * 轉一段並守住位元率：封裝後超過 4 MiB 就調高 QP（`variable` 降低目標）從入口重轉；
+   * `quantizer` 模式再依最近幾段平均調整之後的 QP。
+   */
+  private async encodeWithinLimit(index: number) {
+    const row = this.model.plan.rows[index]!;
+    for (let attempt = 0; ; attempt++) {
+      const frames = await this.encodeSlot(index);
+      const payload = frames.reduce((sum, f) => sum + f.data.byteLength, 0);
+      const quantizer = this.encoderCandidates[0]?.mode === "quantizer";
+      if (mediaSegmentBytes(frames.length, payload) <= MAX_SEGMENT_BYTES) {
+        const seconds = Math.max(row[1] - row[0], 1e-3);
+        this.rate.observe((payload * 8) / seconds, quantizer);
+        return frames;
+      }
+      const before = quantizer ? this.rate.qp : this.rate.vbrBitrate;
+      if (!this.rate.shrinkAfterOversize(attempt, quantizer))
+        throw new TranscodeError("error", "segment-too-large");
+      ptLog("transcode oversize", index, payload, before);
+      this.nextSlot = -1;
     }
   }
 
@@ -364,6 +433,7 @@ export class SlotEncoder {
     budget = frames.length,
   ) {
     const count = Math.min(budget, frames.length);
+    const quantizer = this.encoderCandidates[0]?.mode === "quantizer";
     try {
       for (let i = 0; i < count; i++) {
         const frame = frames[Math.floor((i * frames.length) / count)]!;
@@ -373,7 +443,12 @@ export class SlotEncoder {
           duration: frame.duration ?? undefined,
         });
         try {
-          encoder.encode(scaled, { keyFrame: i === 0 });
+          encoder.encode(
+            scaled,
+            quantizer
+              ? { keyFrame: i === 0, avc: { quantizer: this.rate.qp } }
+              : { keyFrame: i === 0 },
+          );
         } finally {
           scaled.close();
         }

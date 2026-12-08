@@ -19,42 +19,42 @@ import {
 // 畫質連續調整（streaming.md §2）：房主「最後的選擇」優先，房間的廣播延遲、
 // 被拒或逾時都要能回到正確的畫質，不靠重開面板。
 
-const at = (bitrate: Quality["bitrate"]): Quality => ({
+const at = (level: Quality["level"]): Quality => ({
   ...Q.standard,
-  bitrate,
+  level,
 });
-const update = (bitrate: Quality["bitrate"]) =>
-  `room:update quality=1080/${bitrate}/30`;
+const update = (level: Quality["level"]) =>
+  `room:update quality=1080/${level}/30`;
 
 afterEach(() => vi.useRealTimers());
 
 describe("房主的畫質請求", () => {
-  test("8→10→15→8、房間廣播都還沒回來：最後的 8 一定送出，畫面一直顯示最後的選擇，最後套用 8", async () => {
+  test("standard→high→ultra→standard、房間廣播都還沒回來：最後的 standard 一定送出，畫面一直顯示最後的選擇，最後套用 standard", async () => {
     const t = setup();
     await t.goLive();
     t.log.length = 0;
 
-    t.session.setQuality(at(10_000_000));
-    t.session.setQuality(at(15_000_000));
-    // 房間（廣播）仍是 8 Mbps：原版與「廣播的舊值」比較而被當成沒變更。
-    t.session.setQuality(at(8_000_000));
+    t.session.setQuality(at("high"));
+    t.session.setQuality(at("ultra"));
+    // 房間（廣播）仍是 standard：原版與「廣播的舊值」比較而被當成沒變更。
+    t.session.setQuality(at("standard"));
     expect(t.log).toEqual([
-      update(10_000_000),
-      update(15_000_000),
-      update(8_000_000),
+      update("high"),
+      update("ultra"),
+      update("standard"),
     ]);
-    expect(t.session.getView().pendingQuality).toEqual(at(8_000_000));
+    expect(t.session.getView().pendingQuality).toEqual(at("standard"));
 
     // 三筆都被接受，廣播依序延遲到達：中間的舊廣播不會把畫面拉回去。
-    await t.client.ackFirst(update(10_000_000));
-    await t.client.ackFirst(update(15_000_000));
-    await t.client.ackFirst(update(8_000_000));
-    expect(t.session.getView().pendingQuality).toEqual(at(8_000_000));
-    t.client.emit(roomUpdated("p2p", at(10_000_000)));
-    expect(t.session.getView().pendingQuality).toEqual(at(8_000_000));
-    t.client.emit(roomUpdated("p2p", at(15_000_000)));
-    expect(t.session.getView().pendingQuality).toEqual(at(8_000_000));
-    t.client.emit(roomUpdated("p2p", at(8_000_000)));
+    await t.client.ackFirst(update("high"));
+    await t.client.ackFirst(update("ultra"));
+    await t.client.ackFirst(update("standard"));
+    expect(t.session.getView().pendingQuality).toEqual(at("standard"));
+    t.client.emit(roomUpdated("p2p", at("high")));
+    expect(t.session.getView().pendingQuality).toEqual(at("standard"));
+    t.client.emit(roomUpdated("p2p", at("ultra")));
+    expect(t.session.getView().pendingQuality).toEqual(at("standard"));
+    t.client.emit(roomUpdated("p2p", at("standard")));
     expect(t.session.getView().pendingQuality).toBeNull();
     expect(t.log.at(-1)).toBe("setQuality 1080/8000000/30");
   });
@@ -65,38 +65,38 @@ describe("房主的畫質請求", () => {
     t.session.setQuality(Q.smooth);
     t.client.emit(roomUpdated("p2p", Q.smooth));
     expect(t.session.getView().pendingQuality).toEqual(Q.smooth);
-    await t.client.ack("room:update quality=720/8000000/30");
+    await t.client.ack("room:update quality=720/standard/30");
     expect(t.session.getView().pendingQuality).toBeNull();
   });
 
   test("鎖房等無關的 room:updated 不算畫質確認：先收過一次也不會讓之後的請求提前清掉", async () => {
     const t = setup();
     await t.goLive();
-    // 鎖房的廣播先到（畫質仍是房間的 8 Mbps）。
+    // 鎖房的廣播先到（畫質仍是房間的 standard）。
     t.client.emit(roomUpdated("p2p", Q.standard));
-    t.session.setQuality(at(10_000_000));
-    await t.client.ack(update(10_000_000));
+    t.session.setQuality(at("high"));
+    await t.client.ack(update("high"));
     // 畫質廣播還沒到：畫面仍顯示最後的選擇，第二條滑桿才不會拿舊值送出。
-    expect(t.session.getView().pendingQuality).toEqual(at(10_000_000));
+    expect(t.session.getView().pendingQuality).toEqual(at("high"));
     // 又來一個不帶畫質變化的廣播（例如重新產生邀請碼）：同樣不清掉。
     t.client.emit(roomUpdated("p2p", Q.standard));
-    expect(t.session.getView().pendingQuality).toEqual(at(10_000_000));
-    t.client.emit(roomUpdated("p2p", at(10_000_000)));
+    expect(t.session.getView().pendingQuality).toEqual(at("high"));
+    t.client.emit(roomUpdated("p2p", at("high")));
     expect(t.session.getView().pendingQuality).toBeNull();
   });
 
   test("連續調整時夾雜無關廣播：只有排在隊首的畫質廣播才出列，最後一筆到了才清掉", async () => {
     const t = setup();
     await t.goLive();
-    t.session.setQuality(at(10_000_000));
-    t.session.setQuality(at(15_000_000));
-    await t.client.ackFirst(update(10_000_000));
-    await t.client.ackFirst(update(15_000_000));
-    // 房主在兩次調整之間鎖房：廣播帶著當下的畫質（10 Mbps），不是隊首（先 10 後 15）時被忽略。
-    t.client.emit(roomUpdated("p2p", at(10_000_000)));
-    t.client.emit(roomUpdated("p2p", at(10_000_000)));
-    expect(t.session.getView().pendingQuality).toEqual(at(15_000_000));
-    t.client.emit(roomUpdated("p2p", at(15_000_000)));
+    t.session.setQuality(at("high"));
+    t.session.setQuality(at("ultra"));
+    await t.client.ackFirst(update("high"));
+    await t.client.ackFirst(update("ultra"));
+    // 房主在兩次調整之間鎖房：廣播帶著當下的畫質（high），不是隊首（先 high 後 ultra）時被忽略。
+    t.client.emit(roomUpdated("p2p", at("high")));
+    t.client.emit(roomUpdated("p2p", at("high")));
+    expect(t.session.getView().pendingQuality).toEqual(at("ultra"));
+    t.client.emit(roomUpdated("p2p", at("ultra")));
     expect(t.session.getView().pendingQuality).toBeNull();
   });
 
@@ -106,7 +106,7 @@ describe("房主的畫質請求", () => {
     t.session.setQuality(Q.smooth);
     expect(t.session.getView().pendingQuality).toEqual(Q.smooth);
     await t.client.ack(
-      "room:update quality=720/8000000/30",
+      "room:update quality=720/standard/30",
       new ApiError("FORBIDDEN"),
     );
     expect(t.session.getView().pendingQuality).toBeNull();
@@ -121,22 +121,22 @@ describe("房主的畫質請求", () => {
     await t.goLive();
     t.session.setQuality(Q.smooth);
     await t.client.ack(
-      "room:update quality=720/8000000/30",
+      "room:update quality=720/standard/30",
       new SignalTimeoutError(),
     );
     expect(t.session.getView().pendingQuality).toBeNull();
     t.log.length = 0;
     t.client.emit(roomUpdated("p2p", Q.smooth));
-    expect(t.log).toEqual(["setQuality 720/8000000/30"]);
+    expect(t.log).toEqual(["setQuality 720/4000000/30"]);
   });
 
   test("較早的請求被拒絕，不影響仍在等待的最後選擇，也不顯示錯誤", async () => {
     const t = setup();
     await t.goLive();
-    t.session.setQuality(at(10_000_000));
-    t.session.setQuality(at(15_000_000));
-    await t.client.ackFirst(update(10_000_000), new ApiError("FORBIDDEN"));
-    expect(t.session.getView().pendingQuality).toEqual(at(15_000_000));
+    t.session.setQuality(at("high"));
+    t.session.setQuality(at("ultra"));
+    await t.client.ackFirst(update("high"), new ApiError("FORBIDDEN"));
+    expect(t.session.getView().pendingQuality).toEqual(at("ultra"));
     expect(t.session.getView().error).toBeNull();
   });
 
@@ -145,7 +145,7 @@ describe("房主的畫質請求", () => {
     await t.goLive();
     t.session.setQuality(Q.smooth);
     await t.client.ack(
-      "room:update quality=720/8000000/30",
+      "room:update quality=720/standard/30",
       new SignalDisconnectedError(),
     );
     expect(t.session.getView().pendingQuality).toBeNull();
@@ -159,7 +159,7 @@ describe("房主的畫質請求", () => {
     t.connect(snapshot());
     expect(t.session.getView().pendingQuality).toBeNull();
     await t.client.ack(
-      "room:update quality=720/8000000/30",
+      "room:update quality=720/standard/30",
       new ApiError("FORBIDDEN"),
     );
     expect(t.session.getView().error).toBeNull();
@@ -170,7 +170,7 @@ describe("房主的畫質請求", () => {
     const t = setup();
     await t.goLive();
     t.session.setQuality(Q.smooth);
-    await t.client.ack("room:update quality=720/8000000/30");
+    await t.client.ack("room:update quality=720/standard/30");
     expect(t.session.getView().pendingQuality).toEqual(Q.smooth);
     vi.advanceTimersByTime(QUALITY_BROADCAST_GRACE_MS);
     expect(t.session.getView().pendingQuality).toBeNull();
@@ -189,7 +189,7 @@ describe("房主編碼健康度（streaming.md §2「編碼跟不上」）", () 
     const transport = await t.goLive(readySource(stream));
     // 切到原片 FPS（maxFramerate = null，依片源 60 FPS → 70% 為 42 FPS）
     t.client.emit(
-      roomUpdated("p2p", { height: 2160, bitrate: 25_000_000, fps: "source" }),
+      roomUpdated("p2p", { height: 2160, level: "high", fps: "source" }),
     );
 
     transport.emitStats({
@@ -278,9 +278,7 @@ describe("房主編碼健康度（streaming.md §2「編碼跟不上」）", () 
       fakeTrack("audio", "a1"),
     );
     const transport = await t.goLive(readySource(stream));
-    t.client.emit(
-      roomUpdated("p2p", { height: 2160, bitrate: 25_000_000, fps: 60 }),
-    );
+    t.client.emit(roomUpdated("p2p", { height: 2160, level: "high", fps: 60 }));
 
     // 連續超過 10 秒送 24 FPS（若錯拿 60 當目標，24 < 42 會誤報）
     for (
@@ -313,5 +311,32 @@ describe("房主編碼健康度（streaming.md §2「編碼跟不上」）", () 
       qualityLimitationReason: "none",
     });
     expect(t.session.getView().encoderLagging).toBe(true);
+  });
+});
+
+describe("T-151／T-152：即時送出位元率與原片直送開關", () => {
+  test("P2P 模式下即使原片直送開關關閉，仍交出 passthrough hook，房間畫質帶 allowOriginal: false", async () => {
+    const t = setup();
+    const targetSpy = vi.spyOn(t.session.passthrough, "setRoomTarget");
+    expect(t.session.getView().passthrough).toBe(false);
+    const transport = await t.goLive();
+    // 開關關閉時仍交出 hook（第二層經 DataChannel 運作），只是不允許送原片。
+    expect(transport.options.passthrough).toBeDefined();
+    expect(targetSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({ allowOriginal: false, level: "standard" }),
+    );
+  });
+
+  test("即時送出位元率：從第三層 outbound-rtp 統計更新 actualSendBps，停播後清除", async () => {
+    const t = setup();
+    const transport = await t.goLive();
+    expect(t.session.getView().actualSendBps).toBeNull();
+    transport.emitStats({ memberId: "v1", bitrateKbps: 6_500 });
+    expect(t.session.getView().actualSendBps).toBe(6_500_000);
+    transport.emitStats({ memberId: "v2", bitrateKbps: 8_200 });
+    expect(t.session.getView().actualSendBps).toBe(8_200_000);
+    t.session.setIntent(false);
+    await t.client.ack("stream:status off");
+    expect(t.session.getView().actualSendBps).toBeNull();
   });
 });

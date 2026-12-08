@@ -62,7 +62,12 @@ describe("HostPeerSession (appendix B §4, F §2, H)", () => {
     const host = new PassthroughHost();
     try {
       host.setUploadBps(1000e6);
-      host.setRoomTarget({ targetHeight: 1080, maxBitrate: 25_000_000 });
+      host.setRoomTarget({
+        targetHeight: 1080,
+        maxBitrate: 25_000_000,
+        level: "source",
+        allowOriginal: true,
+      });
       await host.setFile(fixture("h264-2160p-aac.mp4"));
       const h = harness();
       host.hook.onPeerLink(h.link);

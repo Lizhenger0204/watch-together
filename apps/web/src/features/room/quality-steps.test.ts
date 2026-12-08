@@ -12,23 +12,26 @@ import {
   withStep,
 } from "./quality-steps";
 
-describe("畫質滑桿（streaming.md §2）", () => {
-  test("刻度與目前值的文字（含 1440／2160／原片與 25／40 Mbps）", () => {
+describe("畫質滑桿（streaming.md §2、T-151）", () => {
+  test("刻度與目前值的文字（解析度、畫質等級與 FPS）", () => {
     expect(stepLabel("height", 900)).toBe("900P");
     expect(stepLabel("height", 1440)).toBe("1440P");
     expect(stepLabel("height", 2160)).toBe("2160P");
     expect(stepLabel("height", "source")).toBe("原片");
-    expect(stepLabel("bitrate", 15_000_000)).toBe("15M");
-    expect(stepLabel("bitrate", 25_000_000)).toBe("25M");
-    expect(stepLabel("bitrate", 40_000_000)).toBe("40M");
-    expect(stepLabel("bitrate", "source")).toBe("原片");
+    expect(stepLabel("level", "low")).toBe("最低");
+    expect(stepLabel("level", "standard")).toBe("標準");
+    expect(stepLabel("level", "high")).toBe("高");
+    expect(stepLabel("level", "ultra")).toBe("超高");
+    expect(stepLabel("level", "source")).toBe("原片");
     expect(stepLabel("fps", 24)).toBe("24");
-    expect(stepValueText("bitrate", 10_000_000, null)).toBe("10 Mbps");
-    expect(stepValueText("bitrate", 25_000_000, null)).toBe("25 Mbps");
-    expect(stepValueText("bitrate", "source", 23_400_000)).toBe(
+    expect(stepValueText("level", "low", null)).toBe("最低");
+    expect(stepValueText("level", "standard", null)).toBe("標準");
+    expect(stepValueText("level", "high", null)).toBe("高");
+    expect(stepValueText("level", "ultra", null)).toBe("超高畫質");
+    expect(stepValueText("level", "source", 23_400_000)).toBe(
       "原片（約 23.4 Mbps）",
     );
-    expect(stepValueText("bitrate", "source", null)).toBe("原片");
+    expect(stepValueText("level", "source", null)).toBe("原片");
     expect(stepValueText("fps", 60, null)).toBe("60 FPS");
     expect(stepValueText("height", "source", null, 1608)).toBe("原片（1608P）");
     expect(stepValueText("height", "source", null, 2160)).toBe("原片（2160P）");
@@ -51,7 +54,7 @@ describe("畫質滑桿（streaming.md §2）", () => {
     // 480P 片源：所有數字檔停用，但「原片」仍可選
     expect(isStepSelectable("height", 0, 480)).toBe(false);
     expect(isStepSelectable("height", 5, 480)).toBe(true);
-    expect(isStepSelectable("bitrate", 5, 480)).toBe(true);
+    expect(isStepSelectable("level", 4, 480)).toBe(true);
     expect(isStepSelectable("fps", 3, 480)).toBe(true);
   });
 
@@ -61,18 +64,14 @@ describe("畫質滑桿（streaming.md §2）", () => {
     expect(stepIndex("height", { ...DEFAULT_QUALITY, height: "source" })).toBe(
       5,
     );
-    expect(stepIndex("bitrate", DEFAULT_QUALITY)).toBe(0);
-    expect(
-      stepIndex("bitrate", { ...DEFAULT_QUALITY, bitrate: 25_000_000 }),
-    ).toBe(3);
-    expect(
-      stepIndex("bitrate", { ...DEFAULT_QUALITY, bitrate: "source" }),
-    ).toBe(5);
+    expect(stepIndex("level", DEFAULT_QUALITY)).toBe(1);
+    expect(stepIndex("level", { ...DEFAULT_QUALITY, level: "ultra" })).toBe(3);
+    expect(stepIndex("level", { ...DEFAULT_QUALITY, level: "source" })).toBe(4);
     expect(stepIndex("fps", { ...DEFAULT_QUALITY, fps: "source" })).toBe(3);
   });
 
   test("原片位元率顯示與實際送出的上限一致（最高 50 Mbps）", () => {
-    expect(stepValueText("bitrate", "source", 120_000_000)).toBe(
+    expect(stepValueText("level", "source", 120_000_000)).toBe(
       "原片（約 50 Mbps）",
     );
   });
@@ -132,14 +131,14 @@ describe("畫質滑桿（streaming.md §2）", () => {
     expect(withStep(atSource, "height", 4, 1608).height).toBe(1440);
   });
 
-  test("移動位元率與解析度滑桿得到新畫質", () => {
-    expect(withStep(DEFAULT_QUALITY, "bitrate", 3, null)).toEqual({
+  test("移動畫質等級與解析度滑桿得到新畫質", () => {
+    expect(withStep(DEFAULT_QUALITY, "level", 3, null)).toEqual({
       ...DEFAULT_QUALITY,
-      bitrate: 25_000_000,
+      level: "ultra",
     });
-    expect(withStep(DEFAULT_QUALITY, "bitrate", 5, null)).toEqual({
+    expect(withStep(DEFAULT_QUALITY, "level", 4, null)).toEqual({
       ...DEFAULT_QUALITY,
-      bitrate: "source",
+      level: "source",
     });
     expect(withStep(DEFAULT_QUALITY, "height", 2, 900)).toEqual({
       ...DEFAULT_QUALITY,
@@ -177,7 +176,7 @@ describe("畫質滑桿（streaming.md §2）", () => {
     ).toBe("原片");
   });
 
-  test("高畫質靜態提示與位元率提示（streaming.md §2）", () => {
+  test("高畫質靜態提示與畫質等級提示（streaming.md §2）", () => {
     const src4k = { height: 2160, bitrate: 30_000_000 };
     const src1080 = { height: 1080, bitrate: 10_000_000 };
 
@@ -185,31 +184,31 @@ describe("畫質滑桿（streaming.md §2）", () => {
     expect(highResolutionHints(DEFAULT_QUALITY, src4k, "p2p", 3)).toEqual({
       showStaticHint: false,
       warnStaticHint: false,
-      showBitrateHint: false,
+      showQualityHint: false,
     });
 
-    // 1440P：顯示靜態提示、不顯示 4K 位元率提示；P2P ≥ 2 人用警告樣式，轉發不用
+    // 1440P：顯示靜態提示、不顯示 4K 畫質提示；P2P ≥ 2 人用警告樣式，轉發不用
     const q1440 = { ...DEFAULT_QUALITY, height: 1440 } as const;
     expect(highResolutionHints(q1440, src4k, "p2p", 1)).toEqual({
       showStaticHint: true,
       warnStaticHint: false,
-      showBitrateHint: false,
+      showQualityHint: false,
     });
     expect(highResolutionHints(q1440, src4k, "p2p", 2)).toEqual({
       showStaticHint: true,
       warnStaticHint: true,
-      showBitrateHint: false,
+      showQualityHint: false,
     });
     expect(highResolutionHints(q1440, src4k, "relay", 5)).toEqual({
       showStaticHint: true,
       warnStaticHint: false,
-      showBitrateHint: false,
+      showQualityHint: false,
     });
 
-    // 2160P：< 25 Mbps 顯示位元率提示，≥ 25 Mbps 不顯示
+    // 2160P：畫質等級為「最低」時顯示提示，「標準」以上不顯示
     expect(
       highResolutionHints(
-        { height: 2160, bitrate: 15_000_000, fps: 30 },
+        { height: 2160, level: "low", fps: 30 },
         src4k,
         "p2p",
         1,
@@ -217,11 +216,11 @@ describe("畫質滑桿（streaming.md §2）", () => {
     ).toEqual({
       showStaticHint: true,
       warnStaticHint: false,
-      showBitrateHint: true,
+      showQualityHint: true,
     });
     expect(
       highResolutionHints(
-        { height: 2160, bitrate: 25_000_000, fps: 30 },
+        { height: 2160, level: "standard", fps: 30 },
         src4k,
         "p2p",
         1,
@@ -229,13 +228,13 @@ describe("畫質滑桿（streaming.md §2）", () => {
     ).toEqual({
       showStaticHint: true,
       warnStaticHint: false,
-      showBitrateHint: false,
+      showQualityHint: false,
     });
 
     // 1080P 片源設定 2160P：實際送出高度只有 1080，不顯示高畫質提示
     expect(
       highResolutionHints(
-        { height: 2160, bitrate: 8_000_000, fps: 30 },
+        { height: 2160, level: "low", fps: 30 },
         src1080,
         "p2p",
         3,
@@ -243,13 +242,13 @@ describe("畫質滑桿（streaming.md §2）", () => {
     ).toEqual({
       showStaticHint: false,
       warnStaticHint: false,
-      showBitrateHint: false,
+      showQualityHint: false,
     });
 
-    // 寬銀幕 1608P + 原片解析度 + 原片位元率 18 Mbps：超過 1440 且 < 25M
+    // 寬銀幕 1608P + 原片解析度 + 最低畫質等級：超過 1440 且 level === "low"
     expect(
       highResolutionHints(
-        { height: "source", bitrate: "source", fps: 30 },
+        { height: "source", level: "low", fps: 30 },
         { height: 1608, bitrate: 18_000_000 },
         "p2p",
         2,
@@ -257,7 +256,7 @@ describe("畫質滑桿（streaming.md §2）", () => {
     ).toEqual({
       showStaticHint: true,
       warnStaticHint: true,
-      showBitrateHint: true,
+      showQualityHint: true,
     });
   });
 });

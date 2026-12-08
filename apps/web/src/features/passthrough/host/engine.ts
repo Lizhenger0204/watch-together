@@ -1,8 +1,8 @@
 /**
  * 房主端原片直送引擎：把傳輸層的 link、片源與房主 `<video>` 接起來（docs/specs/passthrough.md）。
  *
- * 房間層在「原片直送（實驗）」開啟時，把 `hook` 交給 `createHostTransport({ passthrough })`；
- * 關閉時不交（傳輸層行為完全不變）。每次換片配發新的 `config`。
+ * P2P 時房間層一律把 `hook` 交給 `createHostTransport({ passthrough })`（T-152）：「原片直送」開關
+ * 關閉時只是不送原片（`RoomTarget.allowOriginal`），照樣走第二層。每次換片配發新的 `config`。
  */
 import { ROOM_QUALITY_FALLBACK_REASON } from "@project/shared";
 import type { SignalAck } from "../../../lib/signal";
@@ -108,6 +108,7 @@ export class PassthroughHost {
       createTranscodeStore,
     );
     this.transcode.onChange = () => this.applySource();
+    this.transcode.onBitrate = () => this.refreshActualBitrate();
     // 播放中變慢：第二層的人一律改第三層（BUG-012：畫質低於片源時不改送原片）。
     this.transcode.onSlow = () => {
       for (const s of this.sessions.values())
@@ -115,7 +116,10 @@ export class PassthroughHost {
     };
   }
 
-  /** 房間畫質（已解析的編碼目標）；低於片源時先試第二層（D8），變更時讓可恢復的第三層重選。 */
+  /**
+   * 房間畫質（解析度、FPS、畫質等級）與原片直送開關（T-152）；低於片源或不允許原片時先試第二層（D8），
+   * 變更時讓可恢復的第三層重選。
+   */
   setRoomTarget(target: RoomTarget) {
     const changed =
       !this.roomTarget || !sameRoomTarget(this.roomTarget, target);
@@ -315,6 +319,22 @@ export class PassthroughHost {
     else delete reasons[memberId];
     this.update({ tiers: { ...this.view.tiers, [memberId]: tier }, reasons });
     this.refreshRelay();
+    this.refreshActualBitrate();
+  }
+
+  /**
+   * 房主即時顯示的實際位元率（T-151）：有人在第二層時取最近轉出時段的實測值（影像＋音訊），
+   * 否則有人在第一層時取原片平均位元率；都沒有時 null（第三層由房間層取 outbound-rtp）。
+   */
+  private refreshActualBitrate() {
+    const tiers = Object.values(this.view.tiers);
+    const bps = tiers.includes("transcode")
+      ? this.transcode.actualBitrateBps
+      : tiers.includes("passthrough")
+        ? (this.source?.bitrate ?? null)
+        : null;
+    if (this.view.actualBitrateBps !== bps)
+      this.update({ actualBitrateBps: bps });
   }
 
   private refreshRelay() {
@@ -326,10 +346,11 @@ export class PassthroughHost {
     if (!relayLabelsEqual(this.view.relayed, relayed)) this.update({ relayed });
   }
 
-  /** 房主在畫質面板選的上傳頻寬；改了就重新選層與分配。 */
+  /** 房主在畫質面板選的上傳頻寬；改了就重新選層與分配，並更新第二層自動安全上限。 */
   setUploadBps(bps: number) {
     if (!(bps > 0) || bps === this.view.uploadBps) return;
     this.update({ uploadBps: bps });
+    this.transcode.setUploadBps(bps);
     this.rejectedOriginal = new WeakMap();
     this.pendingRetryLive = true;
     if (!this.view.analyzing && !this.transcode.pending) this.applySource();
@@ -440,6 +461,7 @@ export class PassthroughHost {
           this.update({ tiers: rest, reasons });
         }
         this.refreshRelay();
+        this.refreshActualBitrate();
       },
       { once: true },
     );

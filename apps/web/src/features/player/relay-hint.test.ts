@@ -3,9 +3,9 @@ import { expect, it } from "vitest";
 import { formatMbps, relayHintText } from "./relay-hint";
 
 // ADR 0007 附錄 H 的收看端提示（passthrough.md §9）。
-const quality = (bitrate: Quality["bitrate"]): Quality => ({
+const quality = (level: Quality["level"]): Quality => ({
   height: 1080,
-  bitrate,
+  level,
   fps: 30,
 });
 const PREFIX = "你的網路無法和房主直接連線，正透過中繼伺服器觀看，畫質改為";
@@ -29,11 +29,11 @@ it("uses the host's config for tier 2", () => {
 it("uses the frame height and the 8 Mbps-capped room target for tier 3", () => {
   const live = { tier: "live" } as const;
   expect(
-    relayHintText(live, { quality: quality(15_000_000), videoHeight: 1080 }),
+    relayHintText(live, { quality: quality("ultra"), videoHeight: 1080 }),
   ).toBe(`${PREFIX} 1080P・8 Mbps（即時轉播）。`);
   expect(
-    relayHintText(live, { quality: quality(8_000_000), videoHeight: 720 }),
-  ).toBe(`${PREFIX} 720P・8 Mbps（即時轉播）。`);
+    relayHintText(live, { quality: quality("standard"), videoHeight: 720 }),
+  ).toBe(`${PREFIX} 720P・4 Mbps（即時轉播）。`);
   // 房間畫質是「原片」：收看端拿不到片源位元率。
   expect(
     relayHintText(live, { quality: quality("source"), videoHeight: 0 }),

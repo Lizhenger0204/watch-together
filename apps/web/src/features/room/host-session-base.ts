@@ -11,6 +11,7 @@ import {
   swarmPreference,
 } from "../../lib/storage";
 import { PassthroughHost } from "../passthrough/host/engine";
+import type { RoomTarget } from "../passthrough/host/source-quality";
 import {
   type CreateHostTransport,
   type HostTransport,
@@ -65,13 +66,13 @@ export abstract class HostSessionBase {
   protected abstract transport: HostTransport | null;
   /** Safari 模式（streaming.md §2）：只在房主本機，建立傳輸時帶入，切換時套用到現有傳輸。 */
   protected safariMode = false;
+  protected passthroughOn = passthroughPreference.get();
   /** 原片直送引擎（docs/specs/passthrough.md）；房間頁把房主 `<video>` 與片源檔交給它。 */
   readonly passthrough = (() => {
     const engine = new PassthroughHost();
     engine.setUploadBps(passthroughUploadPreference.get() * 1e6);
     return engine;
   })();
-  protected passthroughOn = passthroughPreference.get();
 
   protected abstract publish(): void;
   protected abstract resetEncoderHealth(): void;
@@ -139,9 +140,25 @@ export abstract class HostSessionBase {
     this.passthrough.swarm.setOptedIn(on);
   }
 
+  /**
+   * 原片直送引擎的房間畫質（passthrough-transcode.md §1）：解析後的目標加上畫質等級與開關。
+   * 開關只能在沒有直播傳輸時切換，下一次建立傳輸時隨這裡生效。
+   */
+  protected roomTarget(target: EncodingTarget): RoomTarget {
+    return {
+      ...target,
+      level: this.quality.level,
+      allowOriginal: this.passthroughOn,
+    };
+  }
+
   /** 目前畫質檔位依片源解析出的編碼目標（streaming.md §2）。 */
   protected encodingTarget(): EncodingTarget {
-    return resolveQuality(this.quality, this.source.bitrate);
+    return resolveQuality(
+      this.quality,
+      this.source.bitrate,
+      this.source.height ?? null,
+    );
   }
 
   /**
@@ -226,17 +243,12 @@ export abstract class HostSessionBase {
       mode: this.mode,
       quality: (this.appliedTarget = this.encodingTarget()),
       safariMode: this.safariMode,
-      passthrough:
-        this.mode === "p2p" && this.passthroughOn
-          ? this.passthrough.hook
-          : undefined,
+      // T-152：P2P 模式一律建立 DataChannel，開關關閉時走第二層轉碼而不送原片。
+      passthrough: this.mode === "p2p" ? this.passthrough.hook : undefined,
       roomId: this.options.roomId,
       token: this.options.token,
     });
-    this.passthrough.setRoomTarget({
-      ...this.appliedTarget,
-      sourceBitrate: this.quality.bitrate === "source",
-    });
+    this.passthrough.setRoomTarget(this.roomTarget(this.appliedTarget));
     transport.onStats((stats) => {
       if (current()) this.handleStats(stats);
     });

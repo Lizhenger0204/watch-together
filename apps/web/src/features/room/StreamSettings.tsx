@@ -48,7 +48,7 @@ export function StreamSettings({
         {upload && (
           <Notice tone={upload.warn ? "warning" : "info"}>
             {viewers} 位收看者，預估上傳 {formatMbps(upload.total)}。
-            {upload.warn && "超過 60 Mbps，建議調低位元率或改用「轉發」模式。"}
+            {upload.warn && "超過 60 Mbps，建議調低畫質或改用「轉發」模式。"}
           </Notice>
         )}
         {passthrough && room.mode === "p2p" && (

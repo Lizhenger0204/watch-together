@@ -17,7 +17,7 @@ const snapshot = {
     roomId: "r",
     locked: false,
     mode: "p2p" as const,
-    quality: { height: 1080, bitrate: 8_000_000, fps: 30 } as const,
+    quality: { height: 1080, level: "standard", fps: 30 } as const,
     createdAt: 0,
     inviteCode: "AAAAAAAA",
     inviteCodeVersion: 0,
@@ -275,13 +275,13 @@ describe("roomReducer：連線品質與重新驗證", () => {
         type: "room:updated",
         room: {
           ...snapshot.room,
-          quality: { height: 720, bitrate: "source", fps: 60 },
+          quality: { height: 720, level: "source", fps: 60 },
           inviteCodeVersion: 1,
         },
       },
     });
     expect(view.room).toMatchObject({
-      quality: { height: 720, bitrate: "source", fps: 60 },
+      quality: { height: 720, level: "source", fps: 60 },
       inviteCode: "BBBBBBBB",
       inviteCodeVersion: 2,
     });

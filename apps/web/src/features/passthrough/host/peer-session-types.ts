@@ -1,3 +1,4 @@
+import type { TranscodeQualityLevel } from "@project/shared";
 import type {
   HostMessage,
   StateMessage,
@@ -20,6 +21,8 @@ export interface PeerSource {
   videoBitrate?: number;
   /** 第二層的轉碼目標高度（像素）；原片時省略，用片源高度。 */
   videoHeight?: number;
+  /** 第二層的轉碼畫質等級（T-151）；原片時省略（等同 `"source"`）。 */
+  videoLevel?: TranscodeQualityLevel;
 }
 
 export interface PeerEnv {

@@ -1,6 +1,7 @@
 import { expect, test, vi } from "vitest";
-import { withoutAudioTransportCc } from "../common/answer-tuning";
+import { tuneHostAnswerSdp } from "../common/answer-tuning";
 import { TWCC_ANSWER } from "../common/answer-tuning.fixtures";
+import { TARGETS } from "../common/encoding.fixtures";
 import type { FakeRtcPeerConnection } from "../common/rtc-fake";
 import type { HostTransportOptions } from "../index";
 import {
@@ -157,7 +158,12 @@ test("頻寬估計：房主本機套用的 WHIP answer 拿掉音訊的 transport
   });
   await flush();
   expect(started).toMatchObject({ done: true, error: undefined });
-  expect(pc.remoteDescription?.sdp).toBe(withoutAudioTransportCc(TWCC_ANSWER));
+  expect(pc.remoteDescription?.sdp).toBe(
+    tuneHostAnswerSdp(TWCC_ANSWER, {
+      minBitrateBps: TARGETS.standard.minBitrate,
+      maxBitrateBps: TARGETS.standard.maxBitrate,
+    }),
+  );
   expect(pc.remoteDescription?.sdp).toContain("a=rtcp-fb:102 transport-cc");
   expect(pc.remoteDescription?.sdp).not.toContain("a=rtcp-fb:111 transport-cc");
 });

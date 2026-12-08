@@ -160,5 +160,8 @@ it("does not alter native 42e01f when a viewer rejects the mapped PT and falls b
     sdp: fallbackAnswer,
   });
   await flush();
-  expect(pc.remoteDescription?.sdp).toBe(fallbackAnswer);
+  expect(pc.remoteDescription?.sdp).toContain(
+    "a=fmtp:108 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f",
+  );
+  expect(pc.remoteDescription?.sdp).not.toContain("profile-level-id=420028");
 });

@@ -23,6 +23,8 @@ export type HostSource = {
   title: string;
   /** 估計的原片位元率（bps，streaming.md §2「原片位元率」）；量不到為 null。 */
   bitrate: number | null;
+  /** 片源影像高度（像素，供原片解析度換算第三層位元率與下限用）；未知時為 null。 */
+  height?: number | null;
 };
 
 export type HostPhase =
@@ -52,6 +54,8 @@ export type HostSessionView = {
   safariMode: boolean;
   /** 原片直送（實驗，ADR 0007）：房主本機開關，預設關閉，只能在沒有直播傳輸時切換。 */
   passthrough: boolean;
+  /** 第三層直播的單路實際送出位元率（bps，由房主 outbound-rtp 取樣，T-151）；無資料時為 null。 */
+  actualSendBps: number | null;
 };
 
 /** 兩份畫面狀態的每個欄位都相同（欄位都是基本值或同一個物件參照）。 */

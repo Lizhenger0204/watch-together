@@ -2,8 +2,9 @@
  * 第二層轉碼的編解碼器設定選擇與錯誤分類（docs/specs/passthrough.md §8，BUG-012）。
  *
  * - 解碼：先問硬體，無輸出時優先改支援的軟體設定，再考慮不指定加速。
- * - 編碼：先問 `prefer-hardware`，不支援改 `prefer-software`（Windows 為 OpenH264）；
- *   硬體在途中出錯（例如 NVENC 工作階段用完）時，呼叫端改下一個候選重開。
+ * - 編碼（T-151，硬體優先、每格 QP 優先）：硬體 `quantizer` → 硬體 `variable` → 軟體 `quantizer` →
+ *   軟體 `variable`（Windows 軟體為 OpenH264），只留 `isConfigSupported` 接受的；
+ *   途中出錯（例如 NVENC 工作階段用完）時，呼叫端改下一個候選重開。
  * - 錯誤分成解碼器、編碼器與其他，讓房主與收看端看得出是哪一種情況。
  * - 診斷只帶允許清單中的固定代碼，
  *   不帶錯誤訊息原文：訊息可能含檔名或其他自由字串。
@@ -77,16 +78,51 @@ export async function pickDecoders(
   return choices;
 }
 
-/** 回傳所有支援的編碼設定（硬體在前）；呼叫端用第一個，途中出錯再換下一個。 */
+/** 位元率控制：`quantizer` 每格指定 QP（T-151），`variable` 是不支援 QP 時的退路。 */
+export type BitrateControl = "quantizer" | "variable";
+
+export interface EncoderCandidate {
+  mode: BitrateControl;
+  config: VideoEncoderConfig;
+}
+
+/**
+ * 回傳所有支援的編碼候選（見檔頭順序）；呼叫端用第一個，途中出錯再換下一個。
+ * `variable` 候選的 `bitrate` 是 VBR 目標；`quantizer` 候選不帶 `bitrate`。
+ */
 export async function pickEncoders(
   api: Probe<VideoEncoderConfig> | undefined,
-  base: VideoEncoderConfig,
-): Promise<VideoEncoderConfig[]> {
+  base: Omit<VideoEncoderConfig, "bitrate" | "bitrateMode">,
+  bitrate: number,
+): Promise<EncoderCandidate[]> {
   if (!api) throw new TranscodeError("encoder", "missing-api");
-  const choices = await supported(api, [
-    { ...base, hardwareAcceleration: "prefer-hardware" },
-    { ...base, hardwareAcceleration: "prefer-software" },
-  ]);
+  const candidates: EncoderCandidate[] = [];
+  for (const hardwareAcceleration of [
+    "prefer-hardware",
+    "prefer-software",
+  ] as const)
+    candidates.push(
+      {
+        mode: "quantizer",
+        config: { ...base, hardwareAcceleration, bitrateMode: "quantizer" },
+      },
+      {
+        mode: "variable",
+        config: {
+          ...base,
+          hardwareAcceleration,
+          bitrate,
+          bitrateMode: "variable",
+        },
+      },
+    );
+  const ok = new Set(
+    await supported(
+      api,
+      candidates.map((c) => c.config),
+    ),
+  );
+  const choices = candidates.filter((c) => ok.has(c.config));
   if (!choices[0]) throw new TranscodeError("encoder", "unsupported-config");
   return choices;
 }
@@ -98,6 +134,7 @@ const DIAGNOSTIC_CODES = new Set([
   "decoder-no-output",
   "decoder-incomplete",
   "slot-frame-budget",
+  "segment-too-large",
   "AbortError",
   "DataError",
   "EncodingError",

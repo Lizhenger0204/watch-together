@@ -60,6 +60,7 @@ function HostView({
       status: source.check.status,
       title: source.title,
       bitrate: source.info?.bitrate ?? null,
+      height: source.info?.height ?? null,
     }),
   );
   const { error, run } = useActionError();
@@ -72,15 +73,24 @@ function HostView({
   const { stream: sourceStream, title: sourceTitle, info: sourceInfo } = source;
   const sourceStatus = source.check.status;
   const sourceBitrate = sourceInfo?.bitrate ?? null;
-  // 換檔、檢查狀態、片名或片源位元率改變（含第一次通過檢查）。
+  const sourceHeight = sourceInfo?.height ?? null;
+  // 換檔、檢查狀態、片名或片源位元率／高度改變（含第一次通過檢查）。
   useEffect(() => {
     host.setSource({
       stream: sourceStream,
       status: sourceStatus,
       title: sourceTitle,
       bitrate: sourceBitrate,
+      height: sourceHeight,
     });
-  }, [host, sourceStream, sourceStatus, sourceTitle, sourceBitrate]);
+  }, [
+    host,
+    sourceStream,
+    sourceStatus,
+    sourceTitle,
+    sourceBitrate,
+    sourceHeight,
+  ]);
 
   const ready = sourceStatus === "ready";
   const online = view.connection.status === "open";
@@ -94,14 +104,19 @@ function HostView({
     host,
     source,
     session.passthrough,
+    view.room?.mode === "p2p",
     phase === "idle",
     view.members,
   );
   const busy =
     phase === "starting" || phase === "stopping" || phase === "switching";
-  const bitrate = view.room
-    ? resolveQuality(view.room.quality, sourceBitrate).maxBitrate
-    : 0;
+  const actualSendBps = passthrough.actualBitrateBps ?? session.actualSendBps;
+  const bitrate =
+    actualSendBps ??
+    (view.room
+      ? resolveQuality(view.room.quality, sourceBitrate, sourceHeight)
+          .maxBitrate
+      : 0);
   const upload = view.room
     ? uploadHint(view.room.mode, bitrate, viewers)
     : null;
@@ -145,6 +160,7 @@ function HostView({
                       viewers={viewers}
                       encoderLagging={session.encoderLagging}
                       safariMode={session.safariMode}
+                      actualBitrateBps={actualSendBps}
                       onChange={(quality) => host.setQuality(quality)}
                       onSafariModeChange={(on) => host.setSafariMode(on)}
                     />
@@ -201,7 +217,7 @@ function HostView({
             {showUploadWarn && upload && (
               <Notice tone="warning">
                 預估上傳 {formatMbps(upload.total)}，超過 60
-                Mbps，建議調低位元率或改用「轉發」模式。
+                Mbps，建議調低畫質或改用「轉發」模式。
               </Notice>
             )}
             {session.error && (

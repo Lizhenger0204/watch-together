@@ -18,6 +18,7 @@ useRtcFakes();
 
 const target = (maxBitrate: number): EncodingTarget => ({
   targetHeight: 1080,
+  minBitrate: 3_000_000,
   maxBitrate,
   maxFramerate: 30,
 });
