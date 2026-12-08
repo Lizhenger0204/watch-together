@@ -136,7 +136,9 @@ test("影音起訖差距 ≤ 1 秒（晚 50 ms、短 50 ms）走原片直送；�
     timeout: 20_000,
   });
   await expect(
-    host.getByText(/這個片源無法原片直送（影音長度或起點差距超過 1 秒）/),
+    host.getByText(
+      /這個片源無法使用原片直送／轉碼（影音長度或起點差距超過 1 秒）/,
+    ),
   ).toBeVisible({
     timeout: 15_000,
   });

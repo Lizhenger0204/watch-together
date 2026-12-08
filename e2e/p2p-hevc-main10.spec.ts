@@ -12,6 +12,7 @@ import {
   expectAudioPlaying,
   expectPeers,
   expectPlaying,
+  forceLiveTier,
   observePeers,
 } from "./p2p-media";
 import { startLive } from "./p2p-room";
@@ -27,6 +28,8 @@ test("HEVC Main 10 經 8-bit 轉換後 P2P 開播不崩潰，播完重播維持�
     hostCrashed = true;
   });
   await Promise.all([host, viewer].map(observePeers));
+  // 本檔驗第三層即時轉播的 track 交接（BUG-004）。
+  await forceLiveTier(host);
   await host.goto("/");
 
   const main10Path = await requireNativeHevc(
@@ -39,7 +42,9 @@ test("HEVC Main 10 經 8-bit 轉換後 P2P 開播不崩潰，播完重播維持�
     const invite = await createHostRoom(host);
 
     await host.getByLabel("選擇影片").setInputFiles(main10Path);
-    await expect(host.getByRole("status")).toHaveText("檢查通過，可以播放。");
+    await expect(
+      host.getByText("檢查通過，可以播放。", { exact: true }),
+    ).toBeVisible();
 
     await host.locator("video").evaluate((video: HTMLVideoElement) => {
       video.loop = true;
@@ -244,6 +249,7 @@ test("generator 首幀延後時，首幀出來前不顯示「檢查通過」且�
 }, testInfo) => {
   const [host, viewer] = await Promise.all([newRoomPage(), newRoomPage()]);
   await Promise.all([host, viewer].map(observePeers));
+  await forceLiveTier(host);
   await installFirstFrameGate(host);
   await host.goto("/");
 

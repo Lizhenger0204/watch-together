@@ -21,6 +21,9 @@ test("兩人點擊後收到影音，重播、換片與停播重開後仍可觀�
       element.loop = false;
     });
     await expect(video).toHaveJSProperty("ended", true, { timeout: 10_000 });
+    await video.evaluate((element: HTMLVideoElement) => {
+      element.loop = true;
+    });
     await host.getByRole("button", { name: "播放", exact: true }).click();
     await expectPlaying(...viewers);
     await expectPeers(host, 2, 2);

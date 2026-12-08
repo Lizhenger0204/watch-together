@@ -18,8 +18,8 @@ import { test } from "./room-pages";
 // 試轉 1.2 倍的精確門檻由 manager.test.ts／transcode-store.test.ts 用可控時鐘守住，這裡只驗結果。
 
 const ROOM_BITRATE = 8_000_000;
-const ROOM_1080P = { height: "1080P", bitrate: "8 Mbps", fps: "30 FPS" };
-const ROOM_ORIGINAL = { height: "原片", bitrate: "原片", fps: "原片" };
+const ROOM_1080P = { height: "1080P", level: "標準", fps: "30 FPS" };
+const ROOM_ORIGINAL = { height: "原片", level: "原片", fps: "原片" };
 
 async function pages(newRoomPage: () => Promise<Page>) {
   const [host, viewer] = await Promise.all([newRoomPage(), newRoomPage()]);
