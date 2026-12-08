@@ -123,9 +123,11 @@ WHIP 只需房間已切到 relay 即可發布。P2P 模式下，WHIP 的 409 訊
 ```ts
 type Mode = 'p2p' | 'relay';
 // streaming.md §2 的三條畫質滑桿檔位；'source' 代表沿用原片。三個欄位都必填，不可有其他欄位。
+// T-151：由指定位元率改為四級畫質等級（low 最低／standard 標準／high 高／ultra 超高畫質）加 'source'（原片）。
+type QualityLevel = 'low' | 'standard' | 'high' | 'ultra' | 'source';
 type Quality = {
   height: 720 | 900 | 1080 | 1440 | 2160 | 'source'; // 'source'：原片解析度，不縮放（T-137）
-  bitrate: 8_000_000 | 10_000_000 | 15_000_000 | 25_000_000 | 40_000_000 | 'source'; // bps
+  level: QualityLevel; // T-151：第二層對應 QP，第三層依解析度換算位元率
   fps: 24 | 30 | 60 | 'source';
 };
 type RoomInfo = {

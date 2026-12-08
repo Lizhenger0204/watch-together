@@ -23,11 +23,11 @@ describe("parseClientMessage：合法訊息", () => {
     { type: "room:update", locked: true },
     {
       type: "room:update",
-      quality: { height: 1080, bitrate: 15_000_000, fps: 60 },
+      quality: { height: 1080, level: "high", fps: 60 },
     },
     {
       type: "room:update",
-      quality: { height: 720, bitrate: "source", fps: "source" },
+      quality: { height: 720, level: "source", fps: "source" },
     },
     { type: "room:kick", reqId: "2", memberId: "m1" },
     { type: "stream:status", live: true, title: "電影" },
@@ -75,28 +75,35 @@ describe("parseClientMessage：不合法訊息", () => {
       "解析度不在檔位內",
       JSON.stringify({
         type: "room:update",
-        quality: { height: 1200, bitrate: 8_000_000, fps: 30 },
+        quality: { height: 1200, level: "standard", fps: 30 },
       }),
     ],
     [
-      "位元率不在檔位內",
+      "畫質等級不在檔位內",
       JSON.stringify({
         type: "room:update",
-        quality: { height: 1080, bitrate: 9_000_000, fps: 30 },
+        quality: { height: 1080, level: "extreme", fps: 30 },
+      }),
+    ],
+    [
+      "舊版位元率格式被拒絕",
+      JSON.stringify({
+        type: "room:update",
+        quality: { height: 1080, bitrate: 8_000_000, fps: 30 },
       }),
     ],
     [
       "畫質缺欄位",
       JSON.stringify({
         type: "room:update",
-        quality: { height: 1080, bitrate: 8_000_000 },
+        quality: { height: 1080, level: "standard" },
       }),
     ],
     [
       "畫質多出欄位",
       JSON.stringify({
         type: "room:update",
-        quality: { height: 1080, bitrate: 8_000_000, fps: 30, codec: "hevc" },
+        quality: { height: 1080, level: "standard", fps: 30, codec: "hevc" },
       }),
     ],
     [
@@ -169,7 +176,7 @@ describe("parseServerMessage", () => {
     roomId: "r1",
     locked: false,
     mode: "p2p",
-    quality: { height: 1080, bitrate: 8_000_000, fps: 30 },
+    quality: { height: 1080, level: "standard", fps: 30 },
     createdAt: 1,
   };
 
