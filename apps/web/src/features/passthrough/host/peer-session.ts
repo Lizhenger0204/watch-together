@@ -108,6 +108,11 @@ export class HostPeerSession {
     return this.data.sender;
   }
 
+  /** 目前的 `pt-data` 送出器（實際上傳量用，send-meter.ts）。 */
+  get dataSender() {
+    return this.data.sender;
+  }
+
   get currentEpoch() {
     return this.epoch;
   }
@@ -375,6 +380,14 @@ export class HostPeerSession {
     const path = this.link.path();
     this.sender?.setGate(this.gateOpen());
     if (path === "relay" && !this.transcodeOverRelay()) this.useRelay();
+  }
+
+  /** 第二層預估位元率在播放中更新後：經 TURN 的人超過 8 Mbps 就改第三層（附錄 H、T-151）。 */
+  recheckRelay() {
+    if (this.phase !== "ready" && this.phase !== "serving") return;
+    if (this.link.path() !== "relay" || this.transcodeOverRelay()) return;
+    this.sender?.setGate(false);
+    this.useRelay();
   }
 
   private transcodeOverRelay() {

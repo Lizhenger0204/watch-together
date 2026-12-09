@@ -327,14 +327,14 @@ describe("T-151／T-152：即時送出位元率與原片直送開關", () => {
     );
   });
 
-  test("即時送出位元率：從第三層 outbound-rtp 統計更新 actualSendBps，停播後清除", async () => {
+  test("第三層實際上傳：各收看者 outbound-rtp 加總成 actualSendBps，停播後清除", async () => {
     const t = setup();
     const transport = await t.goLive();
     expect(t.session.getView().actualSendBps).toBeNull();
     transport.emitStats({ memberId: "v1", bitrateKbps: 6_500 });
     expect(t.session.getView().actualSendBps).toBe(6_500_000);
     transport.emitStats({ memberId: "v2", bitrateKbps: 8_200 });
-    expect(t.session.getView().actualSendBps).toBe(8_200_000);
+    expect(t.session.getView().actualSendBps).toBe(14_700_000);
     t.session.setIntent(false);
     await t.client.ack("stream:status off");
     expect(t.session.getView().actualSendBps).toBeNull();

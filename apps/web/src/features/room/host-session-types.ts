@@ -54,7 +54,7 @@ export type HostSessionView = {
   safariMode: boolean;
   /** 原片直送（實驗，ADR 0007）：房主本機開關，預設關閉，只能在沒有直播傳輸時切換。 */
   passthrough: boolean;
-  /** 第三層直播的單路實際送出位元率（bps，由房主 outbound-rtp 取樣，T-151）；無資料時為 null。 */
+  /** 第三層直播各路 outbound-rtp 位元率加總（bps，全部收看者，T-151）；暫停時為 0，沒有 sender 時為 null。 */
   actualSendBps: number | null;
 };
 

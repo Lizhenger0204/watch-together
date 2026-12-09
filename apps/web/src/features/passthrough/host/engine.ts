@@ -32,6 +32,7 @@ import { HostWaitGlue } from "./engine-wait";
 import { HostStateTracker } from "./host-state";
 import { HostPeerSession, type PeerSource } from "./peer-session";
 import { SegmentStore } from "./segment-store";
+import { SendMeter } from "./send-meter";
 import { openSource } from "./source-model";
 import { sameRoomTarget, type RoomTarget } from "./source-quality";
 
@@ -61,6 +62,8 @@ export class PassthroughHost {
   private transcode: TranscodeManager;
   /** 這個片源上已試過原片並降到第二層的連線：第二層不能用時不回頭再試原片。 */
   private rejectedOriginal = new WeakMap<HostPeerSession, PeerSource>();
+  private readonly meter = new SendMeter();
+  private meterTimer: unknown = null;
   /** 等第二層試轉結果的收看者（試轉完成時 setSource，失敗時第三層）。 */
   private awaiting = new Set<HostPeerSession>();
   private listeners = new Set<() => void>();
@@ -108,7 +111,10 @@ export class PassthroughHost {
       createTranscodeStore,
     );
     this.transcode.onChange = () => this.applySource();
-    this.transcode.onBitrate = () => this.refreshActualBitrate();
+    this.transcode.onEstimate = () => {
+      for (const session of this.sessions.values()) session.recheckRelay();
+      this.rebalance();
+    };
     // 播放中變慢：第二層的人一律改第三層（BUG-012：畫質低於片源時不改送原片）。
     this.transcode.onSlow = () => {
       for (const s of this.sessions.values())
@@ -319,22 +325,22 @@ export class PassthroughHost {
     else delete reasons[memberId];
     this.update({ tiers: { ...this.view.tiers, [memberId]: tier }, reasons });
     this.refreshRelay();
-    this.refreshActualBitrate();
   }
 
-  /**
-   * 房主即時顯示的實際位元率（T-151）：有人在第二層時取最近轉出時段的實測值（影像＋音訊），
-   * 否則有人在第一層時取原片平均位元率；都沒有時 null（第三層由房間層取 outbound-rtp）。
-   */
-  private refreshActualBitrate() {
-    const tiers = Object.values(this.view.tiers);
-    const bps = tiers.includes("transcode")
-      ? this.transcode.actualBitrateBps
-      : tiers.includes("passthrough")
-        ? (this.source?.bitrate ?? null)
-        : null;
-    if (this.view.actualBitrateBps !== bps)
-      this.update({ actualBitrateBps: bps });
+  /** 有連線時每秒量一次第一、二層實際上傳（send-meter.ts）；沒有連線時停表並清掉。 */
+  private syncMeter() {
+    if (this.sessions.size > 0) {
+      this.meterTimer ??= this.env.setInterval(() => {
+        const senders = [...this.sessions.values()].map((s) => s.dataSender);
+        const bps = this.meter.sample(this.env.now(), senders);
+        if (this.view.sentBps !== bps) this.update({ sentBps: bps });
+      }, 1000);
+      return;
+    }
+    if (this.meterTimer !== null) this.env.clearInterval(this.meterTimer);
+    this.meterTimer = null;
+    this.meter.reset();
+    if (this.view.sentBps !== null) this.update({ sentBps: null });
   }
 
   private refreshRelay() {
@@ -439,6 +445,7 @@ export class PassthroughHost {
       },
     });
     this.sessions.set(link, session);
+    this.syncMeter();
     this.setTier(link.memberId, "pending");
     const preferred = this.preferred();
     if (preferred || (!this.view.analyzing && !this.transcode.pending))
@@ -461,7 +468,7 @@ export class PassthroughHost {
           this.update({ tiers: rest, reasons });
         }
         this.refreshRelay();
-        this.refreshActualBitrate();
+        this.syncMeter();
       },
       { once: true },
     );
@@ -486,6 +493,7 @@ export class PassthroughHost {
     this.tracker?.destroy();
     for (const session of this.sessions.values()) session.close();
     this.sessions.clear();
+    this.syncMeter();
     this.listeners.clear();
   }
 }

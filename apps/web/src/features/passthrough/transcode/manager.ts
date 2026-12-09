@@ -10,9 +10,7 @@ import {
   QUALITY_LEVEL_QP,
   RELAY_MAX_BITRATE,
   safeTranscodeVideoBps,
-  TRANSCODE_QUALITY_LEVELS,
   transcodeQualityLevel,
-  type TranscodeQualityLevel,
 } from "@project/shared";
 import type { PeerSource } from "../host/peer-session";
 import type { SegmentStore } from "../host/segment-store";
@@ -30,8 +28,8 @@ import type { TranscodeTarget } from "./slot-encoder";
 import { TRANSCODE, TranscodeStore } from "./transcode-store";
 
 /**
- * 全房可送原片而有人需要第二層時的降階目標：1080P、「高」畫質（房間等級較低時用房間等級），
- * 安全上限另受附錄 H 的 8 Mbps 約束（經 TURN 的人也能共用同一份）。
+ * 房間畫質是「原片」（可送原片）而有人需要第二層時的降階目標：1080P、「高」畫質，安全上限另受附錄 H 的
+ * 8 Mbps 約束（經 TURN 的人也能共用同一份）。
  */
 export const FALLBACK_TARGET = {
   height: 1080,
@@ -39,16 +37,8 @@ export const FALLBACK_TARGET = {
   maxVideoBitrate: RELAY_MAX_BITRATE,
 } as const;
 const TRIAL_TIMEOUT_MS = 15_000;
-
-function lowerLevel(
-  a: TranscodeQualityLevel,
-  b: TranscodeQualityLevel,
-): TranscodeQualityLevel {
-  return TRANSCODE_QUALITY_LEVELS.indexOf(a) <=
-    TRANSCODE_QUALITY_LEVELS.indexOf(b)
-    ? a
-    : b;
-}
+/** 播放中實測預估與目前值差超過這個比例才更新（避免每段都重新分配）。 */
+const ESTIMATE_STEP = 0.15;
 
 /** 第二層不能用的原因：`reason` 是原因碼，`detail` 是給房主回報用的診斷字串。 */
 export interface TranscodeIssue {
@@ -80,8 +70,8 @@ export class TranscodeManager {
   pending = false;
   onChange: (() => void) | null = null;
   onSlow: (() => void) | null = null;
-  /** 實際位元率（`actualBitrateBps`）更新。 */
-  onBitrate: (() => void) | null = null;
+  /** 播放中預估位元率（`source.bitrate`／`videoBitrate`）更新：要重新分配、重查 TURN 閘門。 */
+  onEstimate: (() => void) | null = null;
 
   constructor(
     private readonly nextConfig: () => number,
@@ -95,11 +85,6 @@ export class TranscodeManager {
     if (!!this.failure || !this.model || !this.target) return null;
     const target = this.encodeTarget();
     return this.mediaBitrate(Math.min(target.bitrate, target.maxVideoBitrate));
-  }
-
-  /** 最近轉出時段的實際影音位元率（bps，房主即時顯示）；還沒轉出時 null。 */
-  get actualBitrateBps(): number | null {
-    return this.source ? (this.store?.actualBitrate ?? null) : null;
   }
 
   required(): boolean {
@@ -123,6 +108,28 @@ export class TranscodeManager {
     this.uploadBps = bps;
     if (this.store && this.model && this.target)
       this.store.setMaxVideoBitrate(this.encodeTarget().maxVideoBitrate);
+    this.refreshEstimate();
+  }
+
+  /**
+   * 播放中依最近轉出幾段的實測更新預估（passthrough-transcode.md §5）：試轉只量片頭，之後畫面變難壓時
+   * 預留與 TURN 閘門要跟上。原地改同一個 `PeerSource`（config 不變，收看端不必重新握手），再通知引擎
+   * 重新分配；放不下的人由分配改第三層。配速照舊依每段實際大小（附錄 C §4），不受影響。
+   */
+  private refreshEstimate() {
+    const { source, store } = this;
+    if (!source || !store || !this.model || !this.target) return;
+    const current = source.videoBitrate ?? 0;
+    const next = trialVideoBitrate(
+      this.encodeTarget(),
+      store.measuredVideoBitrate,
+    );
+    if (current > 0 && Math.abs(next - current) / current < ESTIMATE_STEP)
+      return;
+    source.videoBitrate = next;
+    source.bitrate = this.mediaBitrate(next);
+    ptLog("transcode estimate", current, next);
+    this.onEstimate?.();
   }
 
   setTarget(target: RoomTarget) {
@@ -163,7 +170,7 @@ export class TranscodeManager {
       sourceHeight,
     );
     const level = fallback
-      ? lowerLevel(FALLBACK_TARGET.level, transcodeQualityLevel(target.level))
+      ? FALLBACK_TARGET.level
       : transcodeQualityLevel(target.level);
     const safe = safeTranscodeVideoBps(
       this.uploadBps,
@@ -267,7 +274,7 @@ export class TranscodeManager {
     }
     this.store = store;
     store.onBitrate = () => {
-      if (token === this.token && this.source) this.onBitrate?.();
+      if (token === this.token && this.source) this.refreshEstimate();
     };
     store.onTooSlow = () => {
       if (token !== this.token) return;
@@ -341,7 +348,6 @@ export class TranscodeManager {
             videoHeight: encodeTarget.height,
             videoLevel: encodeTarget.level,
           };
-          this.onBitrate?.();
         } else
           this.fail(
             store.mime ? "transcode-trial-slow" : "transcode-error",

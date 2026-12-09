@@ -24,7 +24,7 @@ export function StreamSettings({
   passthrough?: PassthroughSwitchProps;
   room: RoomInfo;
   viewers: number;
-  /** 每位收看者的實際位元率（bps，已依片源解析「原片」）。 */
+  /** 每位收看者的預估上傳（bps，`perViewerUploadEstimate`，不用量測值）。 */
   bitrate: number;
   /** 開播、停播、切換傳送方式或重新連線同步中：暫時不能改傳送方式。 */
   busy?: boolean;

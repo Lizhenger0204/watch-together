@@ -282,8 +282,8 @@ describe("TranscodeManager", () => {
         return store as unknown as TranscodeStore;
       },
     );
-    let updates = 0;
-    manager.onBitrate = () => updates++;
+    let estimates = 0;
+    manager.onEstimate = () => estimates++;
     manager.setUploadBps(20_000_000);
     manager.setTarget({
       targetHeight: null,
@@ -303,10 +303,9 @@ describe("TranscodeManager", () => {
     // 預估位元率：試轉實測 60 Mbps 被安全上限夾住。
     expect(manager.source?.videoBitrate).toBe(cap);
     expect(manager.source?.videoLevel).toBe("ultra");
-    expect(manager.actualBitrateBps).toBe(12_128_000);
-    const before = updates;
+    // 播放中實測變動不到 15%（仍被安全上限夾住）：預估不變、不重新分配。
     store.onBitrate?.();
-    expect(updates).toBe(before + 1);
+    expect(estimates).toBe(0);
     // 改上傳頻寬只更新上限，不重新試轉。
     manager.setUploadBps(100_000_000);
     expect(store.setMaxVideoBitrate).toHaveBeenCalledWith(expect.any(Number));
@@ -327,40 +326,5 @@ describe("TranscodeManager", () => {
     expect(
       trialVideoBitrate({ ...target, maxVideoBitrate: 6_000_000 }, null),
     ).toBe(6_000_000);
-  });
-
-  it("全房可送原片、個別收看者降到第二層時，降階目標不高於房間畫質等級", async () => {
-    const m = await model("h264-aac.mp4");
-    const targets: TranscodeTarget[] = [];
-    const manager = new TranscodeManager(
-      () => 9,
-      (_model, target) => {
-        targets.push(target);
-        return {
-          mime: 'video/mp4; codecs="avc1.64001f"',
-          trial: async () => 2.5,
-          close() {},
-          measuredVideoBitrate: null,
-          actualBitrate: null,
-          diagnostics: { width: 0, height: 0, mode: "quantizer", qp: 32 },
-          setMaxVideoBitrate: vi.fn(),
-          onTooSlow: null,
-          onRegenerate: null,
-          onBitrate: null,
-        } as unknown as TranscodeStore;
-      },
-    );
-    // 測試片位元率遠低於「最低」的參考位元率 ⇒ 全房照送原片（T-152 開關開啟維持現行行為）。
-    manager.setTarget({
-      targetHeight: null,
-      level: "low",
-      allowOriginal: true,
-      maxBitrate: 2_000_000,
-    });
-    manager.setSource(m, new SegmentStore(m));
-    expect(manager.required()).toBe(false);
-    manager.demand();
-    await vi.waitFor(() => expect(targets).toHaveLength(1));
-    expect(targets[0]).toMatchObject({ level: "low", qp: 32 });
   });
 });

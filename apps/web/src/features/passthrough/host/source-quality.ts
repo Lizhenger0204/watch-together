@@ -9,7 +9,7 @@ import type { SourceModel } from "./source-model";
 
 /**
  * 房間畫質（passthrough-transcode.md「選層」）：解析度、FPS 上限與畫質等級。
- * `maxBitrate` 是畫質等級在實際送出高度換算出的參考位元率（第三層上限），也用來判斷原片的位元率是否高於房間畫質。
+ * `maxBitrate` 是第三層換算出的上限，只給預算與第三層參考，不參與「是否低於原片」的判斷。
  */
 export type RoomTarget = Pick<EncodingTarget, "targetHeight" | "maxBitrate"> & {
   maxFramerate?: EncodingTarget["maxFramerate"];
@@ -40,17 +40,16 @@ export function frameRateLimit(model: SourceModel, target: RoomTarget) {
   return fps != null && model.video.frameRate > fps ? fps : null;
 }
 
-/** 某個送出版本的畫質：原片的等級是 `"source"`，第二層是轉碼等級；`bitrate` 是平均位元率。 */
+/** 某個送出版本的畫質：原片的等級是 `"source"`，第二層是轉碼等級。 */
 type DeliveredQuality = {
   height: number;
   frameRate: number;
   level: QualityLevel;
-  bitrate: number;
 };
 
 export function sourceQuality(
   model: SourceModel,
-  delivery?: Pick<PeerSource, "videoHeight" | "videoLevel" | "videoBitrate">,
+  delivery?: Pick<PeerSource, "videoHeight" | "videoLevel">,
 ): DeliveredQuality {
   const entry = model.video.entry;
   return {
@@ -58,28 +57,21 @@ export function sourceQuality(
       delivery?.videoHeight ?? (entry.kind === "video" ? entry.height : 0),
     frameRate: model.video.frameRate,
     level: delivery?.videoLevel ?? "source",
-    bitrate: delivery?.videoBitrate ?? model.bitrate,
   };
 }
 
 const levelRank = (level: QualityLevel) => QUALITY_LEVELS.indexOf(level);
 
 /**
- * 送出的版本是否超過房間畫質（BUG-012：解析度、FPS 或畫質任一項較高）。
- * 原片：不允許送原片（開關關閉）就算超過；房間等級不是「原片」時，平均位元率高於房間參考位元率才算超過
- * （T-152「開關開啟時維持現行行為」：原片不比房間畫質高就照送）。轉碼版本比畫質等級。
+ * 送出的版本是否超過房間畫質（BUG-012：解析度、FPS 或畫質等級任一項較高）。原片算最高一級「原片」：
+ * 只有開關開啟且房間等級是「原片」才合規（使用者 2026-12-09 決定）；開關關閉時房間的「原片」算「超高畫質」。
  */
 export function exceedsTarget(quality: DeliveredQuality, target: RoomTarget) {
-  if (target.targetHeight !== null && target.targetHeight < quality.height)
-    return true;
-  if (target.maxFramerate != null && target.maxFramerate < quality.frameRate)
-    return true;
-  if (quality.level === "source")
-    return (
-      !target.allowOriginal ||
-      (target.level !== "source" && target.maxBitrate < quality.bitrate)
-    );
-  return levelRank(effectiveLevel(target)) < levelRank(quality.level);
+  return (
+    (target.targetHeight !== null && target.targetHeight < quality.height) ||
+    (target.maxFramerate != null && target.maxFramerate < quality.frameRate) ||
+    levelRank(effectiveLevel(target)) < levelRank(quality.level)
+  );
 }
 
 /** 房間畫質低於原片（或不允許送原片）：絕不送原片，全房先試第二層。 */

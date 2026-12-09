@@ -169,16 +169,16 @@ describe("belowSource", () => {
   });
 
   it.each(["low", "standard", "high", "ultra"] as const)(
-    "畫質等級 %s：原片位元率高於房間參考位元率才低於原片（T-152 開關開啟維持現行行為）",
+    "畫質等級 %s 一律低於原片，即使原片位元率較低（使用者 2026-12-09 決定）",
     (level) => {
-      const room = {
-        targetHeight: null,
-        maxBitrate: 8_000_000,
-        level,
-        allowOriginal: true,
-      };
-      expect(belowSource(fakeModel(1080, 9_000_000), room)).toBe(true);
-      expect(belowSource(fakeModel(1080, 8_000_000), room)).toBe(false);
+      expect(
+        belowSource(fakeModel(1080, 2_000_000), {
+          targetHeight: null,
+          maxBitrate: 8_000_000,
+          level,
+          allowOriginal: true,
+        }),
+      ).toBe(true);
     },
   );
 
@@ -195,15 +195,10 @@ describe("belowSource", () => {
 });
 
 describe("exceedsTarget", () => {
-  const delivered = (
-    level: RoomTarget["level"],
-    height = 1080,
-    bitrate = 12_000_000,
-  ) => ({
+  const delivered = (level: RoomTarget["level"], height = 1080) => ({
     height,
     frameRate: 24,
     level,
-    bitrate,
   });
   const target = (
     level: RoomTarget["level"],
@@ -215,7 +210,7 @@ describe("exceedsTarget", () => {
     allowOriginal,
   });
 
-  it("轉碼等級高於房間等級時超規，等於或較低時合規（不看位元率）", () => {
+  it("轉碼等級高於房間等級時超規，等於或較低時合規", () => {
     expect(exceedsTarget(delivered("ultra"), target("standard"))).toBe(true);
     expect(exceedsTarget(delivered("standard"), target("standard"))).toBe(
       false,
@@ -223,18 +218,9 @@ describe("exceedsTarget", () => {
     expect(exceedsTarget(delivered("low"), target("high"))).toBe(false);
   });
 
-  it("原片：允許原片且房間等級為原片、或位元率不高於房間參考位元率時合規", () => {
+  it("原片只有在房間等級為原片且允許原片時合規", () => {
     expect(exceedsTarget(delivered("source"), target("source"))).toBe(false);
     expect(exceedsTarget(delivered("source"), target("ultra"))).toBe(true);
-    expect(
-      exceedsTarget(delivered("source", 1080, 8_000_000), target("standard")),
-    ).toBe(false);
-    expect(
-      exceedsTarget(
-        delivered("source", 1080, 2_000_000),
-        target("standard", false),
-      ),
-    ).toBe(true);
     expect(exceedsTarget(delivered("source"), target("source", false))).toBe(
       true,
     );

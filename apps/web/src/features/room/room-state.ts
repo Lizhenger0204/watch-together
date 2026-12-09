@@ -1,9 +1,11 @@
 import {
+  resolveQuality,
   type ChatMessage,
   type ClientMessageOf,
   type Member,
   type MemberStatus,
   type Mode,
+  type Quality,
   type RoomInfo,
   type ServerMessage,
   type ServerMessageOf,
@@ -203,8 +205,31 @@ export function forgetRoomIdentity(roomId: string, token: string | null) {
 }
 
 /**
+ * 開播前每位收看者的預估上傳（bps，streaming.md §2「P2P 總頻寬保護」）：依房間會選的層估計。
+ * 可送原片（開關開啟、等級與解析度都是原片或不低於片源）時是原片平均位元率；其餘是畫質等級換算的位元率
+ * （第二層參考值、第三層上限），開關關閉或解析度低於片源時「原片」等級以超高畫質換算。
+ */
+export function perViewerUploadEstimate(
+  quality: Quality,
+  passthroughOn: boolean,
+  sourceBitrate: number | null,
+  sourceHeight: number | null,
+): number {
+  const below =
+    quality.height !== "source" &&
+    sourceHeight !== null &&
+    quality.height < sourceHeight;
+  const level =
+    quality.level === "source" && (!passthroughOn || below)
+      ? "ultra"
+      : quality.level;
+  return resolveQuality({ ...quality, level }, sourceBitrate, sourceHeight)
+    .maxBitrate;
+}
+
+/**
  * P2P 模式下房主要上傳的總量（bps）與是否該提醒（streaming.md §2「P2P 總頻寬保護」）。
- * `bitrate` 是每人實際位元率（`resolveQuality(...).maxBitrate`）。
+ * `bitrate` 是每人預估（`perViewerUploadEstimate`）；開播前所有人偏好同一層，所以可以乘人數。
  * 轉發只上傳一份、沒有收看者時不需要提示，回 null。
  */
 export function uploadHint(mode: Mode, bitrate: number, viewers: number) {

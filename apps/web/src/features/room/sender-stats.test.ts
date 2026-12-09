@@ -19,24 +19,26 @@ function create() {
 }
 
 describe("SenderStats：房主即時顯示的實際送出位元率（T-151）", () => {
-  test("取各 sender 最近一次取樣的最大值，換成 bps；變了才通知", () => {
+  test("加總各 sender 最近一次取樣（全部收看者），換成 bps；變了才通知", () => {
     const { stats, changed } = create();
     expect(stats.sendBps).toBeNull();
     stats.observe("a", sample(4200), 30);
     stats.observe("b", sample(6100.4), 30);
-    expect(stats.sendBps).toBe(6_100_400);
+    expect(stats.sendBps).toBe(10_300_400);
     expect(changed).toHaveBeenCalledTimes(2);
-    stats.observe("a", sample(4300), 30);
+    stats.observe("b", sample(6100.4), 30);
     expect(changed).toHaveBeenCalledTimes(2);
   });
 
-  test("sender 送 0 或被移除就不再計入；全部沒有時為 null", () => {
+  test("sender 暫停時計 0（不是 null）；全部移除後才是 null", () => {
     const { stats } = create();
     stats.observe("a", sample(4000), 30);
     stats.observe("b", sample(8000), 30);
     stats.observe("b", sample(0), 30);
     expect(stats.sendBps).toBe(4_000_000);
     stats.removeSender("a");
+    expect(stats.sendBps).toBe(0);
+    stats.removeSender("b");
     expect(stats.sendBps).toBeNull();
   });
 

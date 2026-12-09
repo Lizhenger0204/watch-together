@@ -1,4 +1,3 @@
-import { resolveQuality } from "@project/shared";
 import { LogOut } from "lucide-react";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { Layout } from "../components/Layout";
@@ -24,6 +23,7 @@ import {
   forgetRoomIdentity,
   formatMbps,
   roomExit,
+  perViewerUploadEstimate,
   uploadHint,
 } from "../features/room/room-state";
 import { SwarmRelaySetting } from "../features/room/SwarmRelaySetting";
@@ -110,13 +110,19 @@ function HostView({
   );
   const busy =
     phase === "starting" || phase === "stopping" || phase === "switching";
-  const actualSendBps = passthrough.actualBitrateBps ?? session.actualSendBps;
-  const bitrate =
-    actualSendBps ??
-    (view.room
-      ? resolveQuality(view.room.quality, sourceBitrate, sourceHeight)
-          .maxBitrate
-      : 0);
+  // 實際上傳（全房）：第一、二層 pt-data 實送 + 第三層各路 outbound-rtp（streaming.md §2）。
+  const actualSendBps =
+    passthrough.sentBps === null && session.actualSendBps === null
+      ? null
+      : (passthrough.sentBps ?? 0) + (session.actualSendBps ?? 0);
+  const bitrate = view.room
+    ? perViewerUploadEstimate(
+        view.room.quality,
+        session.passthrough,
+        sourceBitrate,
+        sourceHeight,
+      )
+    : 0;
   const upload = view.room
     ? uploadHint(view.room.mode, bitrate, viewers)
     : null;
@@ -160,7 +166,7 @@ function HostView({
                       viewers={viewers}
                       encoderLagging={session.encoderLagging}
                       safariMode={session.safariMode}
-                      actualBitrateBps={actualSendBps}
+                      uploadBps={actualSendBps}
                       onChange={(quality) => host.setQuality(quality)}
                       onSafariModeChange={(on) => host.setSafariMode(on)}
                     />

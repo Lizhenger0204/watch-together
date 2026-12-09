@@ -28,8 +28,8 @@ export function usePassthroughHost(
 ): {
   switchProps: PassthroughSwitchProps;
   tierLabels: Record<string, string>;
-  /** 第一或第二層的實際位元率（bps，房主即時顯示，T-151）；沒有人在第一、二層時 null。 */
-  actualBitrateBps: number | null;
+  /** 第一、二層最近 3 秒實際交給 pt-data 的總位元率（bps，全部收看者）；沒有連線時 null。 */
+  sentBps: number | null;
 } {
   const engine = host.passthrough;
   const view = useSyncExternalStore(engine.subscribe, engine.getView);
@@ -107,5 +107,5 @@ export function usePassthroughHost(
     swarmOn,
     onSwarmChange: (on) => host.setSwarm(on),
   };
-  return { switchProps, tierLabels, actualBitrateBps: view.actualBitrateBps };
+  return { switchProps, tierLabels, sentBps: view.sentBps };
 }

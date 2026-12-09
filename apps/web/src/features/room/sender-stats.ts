@@ -4,12 +4,12 @@ import type { SessionTimers } from "./viewer-session";
 
 /**
  * 房主第三層各 video sender 的統計：「編碼跟不上」提示（EncoderHealthTracker，streaming.md §2）
- * 與即時顯示的實際送出位元率（T-151：取各 sender 最近一次取樣的最大值）。
+ * 與實際上傳（T-151：各 sender 最近一次取樣的 outbound-rtp 位元率加總，全部收看者）。
  */
 export class SenderStats {
   private readonly health: EncoderHealthTracker;
   private readonly kbps = new Map<string, number>();
-  /** 實際送出位元率（bps）；沒有 sender 在送時為 null。 */
+  /** 第三層實際上傳合計（bps）；暫停時為 0，沒有 sender 時為 null。 */
   sendBps: number | null = null;
 
   constructor(
@@ -34,8 +34,7 @@ export class SenderStats {
     >,
     targetFps: number | null,
   ): void {
-    if (stats.bitrateKbps > 0) this.kbps.set(senderId, stats.bitrateKbps);
-    else this.kbps.delete(senderId);
+    this.kbps.set(senderId, Math.max(0, stats.bitrateKbps));
     this.health.observe(senderId, stats, targetFps);
     this.refresh();
   }
@@ -59,9 +58,9 @@ export class SenderStats {
   }
 
   private refresh(): void {
-    let best = 0;
-    for (const kbps of this.kbps.values()) best = Math.max(best, kbps);
-    const next = best > 0 ? Math.round(best * 1000) : null;
+    let total = 0;
+    for (const kbps of this.kbps.values()) total += kbps;
+    const next = this.kbps.size > 0 ? Math.round(total * 1000) : null;
     if (this.sendBps === next) return;
     this.sendBps = next;
     this.hooks.changed();

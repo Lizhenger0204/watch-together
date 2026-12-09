@@ -22,7 +22,7 @@ const FIELDS: { field: QualityField; label: string }[] = [
 ];
 
 /**
- * 播放器控制列「畫質」彈出面板（房主，streaming.md §2、T-151）：三條分段滑桿、實際送出 Mbps 與高畫質提示。
+ * 播放器控制列「畫質」彈出面板（房主，streaming.md §2、T-151）：三條分段滑桿、實際上傳 Mbps 與高畫質提示。
  * 拖曳時只改畫面上的草稿，放開（或鍵盤調整後放開按鍵、失去焦點）才送出。
  * 送出後由房間層追蹤「最後的選擇」（`pending`），面板顯示它直到房間廣播追上為止；
  * 請求被拒或逾時時 `pending` 會清掉，面板自動回到房間真實的畫質，不需要重開面板。
@@ -35,7 +35,7 @@ export function QualityPanel({
   viewers,
   encoderLagging,
   safariMode,
-  actualBitrateBps = null,
+  uploadBps = null,
   onChange,
   onSafariModeChange,
 }: {
@@ -53,8 +53,8 @@ export function QualityPanel({
   encoderLagging: boolean;
   /** Safari 模式（streaming.md §2，只在房主本機生效）。 */
   safariMode: boolean;
-  /** 房主端即時實際送出的位元率（bps，T-151）；尚未開播或尚未產出時為 null。 */
-  actualBitrateBps?: number | null;
+  /** 全房最近幾秒實際上傳（bps，第一～三層合計，streaming.md §2）；沒有連線在送時為 null。 */
+  uploadBps?: number | null;
   onChange: (quality: Quality) => void;
   onSafariModeChange: (on: boolean) => void;
 }) {
@@ -152,11 +152,11 @@ export function QualityPanel({
         className="flex items-baseline justify-between rounded-sm border border-white/10 bg-white/5 px-2.5 py-1.5 text-xs text-white/75 tabular-nums"
         data-testid="actual-send-bitrate"
       >
-        <span>實際送出</span>
+        <span>實際上傳</span>
         <span className="font-medium text-white">
-          {actualBitrateBps !== null && actualBitrateBps > 0
-            ? formatMbps(actualBitrateBps)
-            : "依畫面與等級自動決定"}
+          {uploadBps !== null
+            ? formatMbps(uploadBps)
+            : "開播後依畫面與等級自動決定"}
         </span>
       </p>
       {hints.showQualityHint && (

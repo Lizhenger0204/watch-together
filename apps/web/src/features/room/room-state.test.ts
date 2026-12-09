@@ -7,6 +7,7 @@ import {
   initialRoomView,
   roomExit,
   roomReducer,
+  perViewerUploadEstimate,
   type RoomView,
   uploadHint,
 } from "./room-state";
@@ -439,6 +440,39 @@ describe("uploadHint（P2P 總頻寬保護，streaming.md §2）", () => {
   test("轉發模式或沒有收看者：不提示", () => {
     expect(uploadHint("relay", 15_000_000, 20)).toBeNull();
     expect(uploadHint("p2p", 15_000_000, 0)).toBeNull();
+  });
+  test("每人預估：可送原片時是原片位元率，否則是等級換算位元率（不用量測值）", () => {
+    const original = {
+      height: "source",
+      level: "source",
+      fps: "source",
+    } as const;
+    // 開關開啟、等級原片：送原片，估原片平均位元率。
+    expect(perViewerUploadEstimate(original, true, 15_000_000, 1080)).toBe(
+      15_000_000,
+    );
+    // 開關關閉：原片等級以超高畫質換算（1080P 20 Mbps）。
+    expect(perViewerUploadEstimate(original, false, 15_000_000, 1080)).toBe(
+      20_000_000,
+    );
+    // 解析度低於片源：原片等級也以超高畫質換算（720P 10 Mbps）。
+    expect(
+      perViewerUploadEstimate(
+        { ...original, height: 720 },
+        true,
+        15_000_000,
+        1080,
+      ),
+    ).toBe(10_000_000);
+    // 一般等級：依實際送出高度換算（1080P 標準 8 Mbps）。
+    expect(
+      perViewerUploadEstimate(
+        { height: 1080, level: "standard", fps: 30 },
+        true,
+        2_000_000,
+        1080,
+      ),
+    ).toBe(8_000_000);
   });
   test("formatMbps", () => {
     expect(formatMbps(18_000_000)).toBe("18 Mbps");
