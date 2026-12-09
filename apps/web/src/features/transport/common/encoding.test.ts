@@ -164,7 +164,12 @@ describe("applyVideoEncoding", () => {
     const sender = new FakeRtcRtpSender(null);
     await applyVideoEncoding(
       sender,
-      { targetHeight: 1080, maxBitrate: 8_000_000, maxFramerate: 30 },
+      {
+        targetHeight: 1080,
+        minBitrate: 3_000_000,
+        maxBitrate: 8_000_000,
+        maxFramerate: 30,
+      },
       2160,
     );
     expect(sender.lastParameters?.encodings[0]).toMatchObject({
@@ -180,7 +185,7 @@ describe("applyVideoEncoding", () => {
   it("scales 4K down to 720p by 3 and 900p by 2.4", async () => {
     const sender = new FakeRtcRtpSender(null);
     const at = (height: 720 | 900) =>
-      resolveQuality({ height, bitrate: 8_000_000, fps: 30 }, null);
+      resolveQuality({ height, level: "standard", fps: 30 }, null);
     await applyVideoEncoding(sender, at(720), 2160);
     expect(sender.lastParameters?.encodings[0]?.scaleResolutionDownBy).toBe(3);
     await applyVideoEncoding(sender, at(900), 2160);
@@ -193,7 +198,12 @@ describe("applyVideoEncoding", () => {
     const sender = new FakeRtcRtpSender(null);
     await applyVideoEncoding(
       sender,
-      { targetHeight: 1080, maxBitrate: 8_000_000, maxFramerate: 30 },
+      {
+        targetHeight: 1080,
+        minBitrate: 3_000_000,
+        maxBitrate: 8_000_000,
+        maxFramerate: 30,
+      },
       720,
     );
     expect(sender.lastParameters?.encodings[0]?.scaleResolutionDownBy).toBe(1);
@@ -205,7 +215,7 @@ describe("applyVideoEncoding", () => {
   it("keeps scale 1 for source resolution and switches degradationPreference above 1080", async () => {
     const sender = new FakeRtcRtpSender(null);
     const sourceTarget = resolveQuality(
-      { height: "source", bitrate: 25_000_000, fps: 30 },
+      { height: "source", level: "ultra", fps: 30 },
       null,
     );
 
@@ -233,7 +243,12 @@ describe("applyVideoEncoding", () => {
 
     await applyVideoEncoding(
       sender,
-      { targetHeight: 2160, maxBitrate: 25_000_000, maxFramerate: 30 },
+      {
+        targetHeight: 2160,
+        minBitrate: 9_000_000,
+        maxBitrate: 25_000_000,
+        maxFramerate: 30,
+      },
       2160,
     );
     expect(sender.lastParameters?.encodings[0]?.scaleResolutionDownBy).toBe(1);
@@ -243,7 +258,12 @@ describe("applyVideoEncoding", () => {
 
     await applyVideoEncoding(
       sender,
-      { targetHeight: 1440, maxBitrate: 15_000_000, maxFramerate: 30 },
+      {
+        targetHeight: 1440,
+        minBitrate: 6_000_000,
+        maxBitrate: 15_000_000,
+        maxFramerate: 30,
+      },
       2160,
     );
     expect(sender.lastParameters?.encodings[0]?.scaleResolutionDownBy).toBe(
@@ -256,7 +276,12 @@ describe("applyVideoEncoding", () => {
     // 4K 片源切回 1080P：縮放 2 倍、恢復 maintain-framerate
     await applyVideoEncoding(
       sender,
-      { targetHeight: 1080, maxBitrate: 8_000_000, maxFramerate: 30 },
+      {
+        targetHeight: 1080,
+        minBitrate: 3_000_000,
+        maxBitrate: 8_000_000,
+        maxFramerate: 30,
+      },
       2160,
     );
     expect(sender.lastParameters?.encodings[0]?.scaleResolutionDownBy).toBe(2);
@@ -267,7 +292,12 @@ describe("applyVideoEncoding", () => {
     // 1080P 片源設定 2160P：實際送出高度是 1080，維持 maintain-framerate
     await applyVideoEncoding(
       sender,
-      { targetHeight: 2160, maxBitrate: 25_000_000, maxFramerate: 30 },
+      {
+        targetHeight: 2160,
+        minBitrate: 9_000_000,
+        maxBitrate: 25_000_000,
+        maxFramerate: 30,
+      },
       1080,
     );
     expect(sender.lastParameters?.encodings[0]?.scaleResolutionDownBy).toBe(1);
@@ -280,12 +310,22 @@ describe("applyVideoEncoding", () => {
     const sender = new FakeRtcRtpSender(null);
     await applyVideoEncoding(
       sender,
-      { targetHeight: 1080, maxBitrate: 8_000_000, maxFramerate: 24 },
+      {
+        targetHeight: 1080,
+        minBitrate: 3_000_000,
+        maxBitrate: 8_000_000,
+        maxFramerate: 24,
+      },
       1080,
     );
     await applyVideoEncoding(
       sender,
-      { targetHeight: 1080, maxBitrate: 15_000_000, maxFramerate: null },
+      {
+        targetHeight: 1080,
+        minBitrate: 3_000_000,
+        maxBitrate: 15_000_000,
+        maxFramerate: null,
+      },
       1080,
     );
     const encoding = sender.lastParameters?.encodings[0];

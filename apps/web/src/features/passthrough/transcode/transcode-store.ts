@@ -4,7 +4,7 @@
  *
  * - 轉碼不保證可重現：已公布的段被清出快取後若又被要，重新轉碼會得到不同位元組，所以要開新的
  *   config（`onRegenerate`），收看端在下一次定位時切換。
- * - 試轉 3 秒，低於 1.2 倍速不啟用；播放中連續 10 秒低於 1.1 倍速，回報 `onTooSlow`。
+ * - 試轉 3 秒，低於 1.2 倍速不啟用；試轉通過（`startMonitor`）後，播放中連續 10 秒低於 1.1 倍速，回報 `onTooSlow`。
  * - 快取命中直接回傳，不排隊；同一段只轉一次。收看端實際的 `req` 先於預轉（公布用）的段。
  * - 快取滿時先清離「最近被要的位置」最遠的段，保留 `[E − 30 秒, E + 24 秒]`（附錄 F §2）。
  */
@@ -31,6 +31,8 @@ export const TRANSCODE = {
   /** 快取保留的範圍（相對最近被要的段的開始時間，秒）。 */
   keepBehind: 30,
   keepAhead: 24,
+  /** 實際位元率取最近幾段（每段 ≤ 2 秒）。 */
+  rateSlots: 5,
 } as const;
 
 type Job = {
@@ -76,10 +78,19 @@ export class TranscodeStore {
   private closed = false;
   /** 最近的（媒體秒數, 耗時毫秒, 完成時刻）。 */
   private history: { media: number; elapsed: number; at: number }[] = [];
+  /** 最近轉出的幾段（媒體秒數與影音位元組），算實際位元率（T-151）。 */
+  private rateSamples: {
+    media: number;
+    videoBytes: number;
+    audioBytes: number;
+  }[] = [];
   private slowSince: number | null = null;
+  /** 試轉通過後才監控播放中速度：試轉期間的慢不能蓋掉試轉自己的結果（transcode-trial-slow）。 */
+  private monitoring = false;
   onEncodeError: ((error: unknown) => void) | null = null;
   onRegenerate: (() => void) | null = null;
   onTooSlow: (() => void) | null = null;
+  onBitrate: (() => void) | null = null;
 
   constructor(
     private readonly model: SourceModel,
@@ -125,10 +136,42 @@ export class TranscodeStore {
     return elapsed > 0 ? media / (elapsed / 1000) : Infinity;
   }
 
-  /** 診斷用：輸出尺寸與實際使用的加速方式。 */
+  /** 試轉通過、開始供應第二層：從這時起監控播放中速度（passthrough-transcode.md §6）。 */
+  startMonitor() {
+    this.monitoring = true;
+    this.history = [];
+    this.slowSince = null;
+  }
+
+  /** 診斷用：輸出尺寸、加速方式、位元率控制模式與目前 QP。 */
   get diagnostics() {
     const { width, height, acceleration } = this.encoder;
     return { width, height, ...acceleration };
+  }
+
+  /** 最近轉出幾段的影像位元率（bps）；還沒轉出時 null。 */
+  get measuredVideoBitrate(): number | null {
+    return this.measuredRate(false);
+  }
+
+  /** 最近轉出幾段的影音位元率（bps，房主即時顯示）；還沒轉出時 null。 */
+  get actualBitrate(): number | null {
+    return this.measuredRate(true);
+  }
+
+  /** 房主改上傳頻寬時更新安全上限（見 `SlotEncoder.setMaxVideoBitrate`）。 */
+  setMaxVideoBitrate(bps: number) {
+    this.encoder.setMaxVideoBitrate(bps);
+  }
+
+  private measuredRate(withAudio: boolean): number | null {
+    let media = 0;
+    let bytes = 0;
+    for (const s of this.rateSamples) {
+      media += s.media;
+      bytes += s.videoBytes + (withAudio ? s.audioBytes : 0);
+    }
+    return media > 0 ? Math.round((bytes * 8) / media) : null;
   }
 
   init(track: 0 | 1): Promise<PackagedSegment> {
@@ -283,8 +326,20 @@ export class TranscodeStore {
     this.cache.set(index, packaged);
     this.announced.add(index);
     this.cachedBytes += bytes.byteLength;
+    this.recordRate(
+      rows[index]![1] - rows[index]![0],
+      bytes.byteLength,
+      this.original.size(1, index),
+    );
     this.evict(index);
     return packaged;
+  }
+
+  private recordRate(media: number, videoBytes: number, audioBytes: number) {
+    if (!(media > 0)) return;
+    this.rateSamples.push({ media, videoBytes, audioBytes });
+    if (this.rateSamples.length > TRANSCODE.rateSlots) this.rateSamples.shift();
+    this.onBitrate?.();
   }
 
   /** 先清保留範圍外、離最近被要的位置最遠的段；仍超過才清範圍內的（同樣由遠到近）。 */
@@ -310,6 +365,7 @@ export class TranscodeStore {
 
   /** 播放中速度監控：最近 10 秒內轉出的媒體量 ÷ 耗時 < 1.1 持續 10 秒 → 太慢。 */
   private observe(media: number, elapsed: number) {
+    if (!this.monitoring) return;
     const now = this.now();
     this.history.push({ media, elapsed, at: now });
     this.history = this.history.filter(

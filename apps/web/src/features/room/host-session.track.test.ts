@@ -151,11 +151,11 @@ describe("畫質與成員", () => {
     const t = setup();
     const transport = await t.goLive();
     t.session.setQuality(Q.smooth);
-    expect(t.log).toEqual(["room:update quality=720/8000000/30"]);
+    expect(t.log).toEqual(["room:update quality=720/standard/30"]);
     t.client.emit(roomUpdated("p2p", Q.smooth));
     expect(t.log).toEqual([
-      "room:update quality=720/8000000/30",
-      "setQuality 720/8000000/30",
+      "room:update quality=720/standard/30",
+      "setQuality 720/4000000/30",
     ]);
     // 同一個檔位再按一次、或廣播的檔位沒變：不送請求也不重套。
     t.session.setQuality({ ...Q.smooth });
@@ -171,7 +171,7 @@ describe("畫質與成員", () => {
     expect(t.session.getView().error).toBe("畫質套用失敗");
   });
 
-  test("原片位元率：依片源估計值建立傳輸，換片後位元率不同才重套", async () => {
+  test("原片畫質等級：依片源估計值建立傳輸，換片後位元率不同才重套", async () => {
     const t = setup();
     t.connect(snapshot({ quality: Q.source }));
     const stream = new FakeStream(
@@ -182,6 +182,7 @@ describe("畫質與成員", () => {
     const transport = t.transports[0]!;
     expect(transport.options.quality).toEqual({
       targetHeight: 1080,
+      minBitrate: 3_000_000,
       maxBitrate: 12_000_000,
       maxFramerate: null,
     });

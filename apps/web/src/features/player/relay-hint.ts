@@ -1,4 +1,8 @@
-import { RELAY_MAX_BITRATE, type Quality } from "@project/shared";
+import {
+  RELAY_MAX_BITRATE,
+  resolveQuality,
+  type Quality,
+} from "@project/shared";
 import type { RelayInfo } from "../passthrough/viewer/engine";
 
 /** `8000000` → `8 Mbps`、`7500000` → `7.5 Mbps`。 */
@@ -9,7 +13,7 @@ export function formatMbps(bps: number): string {
 /**
  * 經 TURN 觀看時的提示（ADR 0007 附錄 H、passthrough.md §9）。
  * 第二層用房主 `config` 的高度與影像位元率；第三層的解析度取畫面高度、位元率是
- * `min(房間畫質, 8 Mbps)` 的目標值，房間畫質是「原片」時顯示「上限 8 Mbps」。
+ * `min(房間畫質換算位元率, 8 Mbps)` 的目標值，房間畫質是「原片」時顯示「上限 8 Mbps」。
  */
 export function relayHintText(
   relay: RelayInfo | null,
@@ -24,11 +28,16 @@ export function relayHintText(
       bitrate = formatMbps(Math.min(relay.videoBitrate, RELAY_MAX_BITRATE));
   } else {
     height = input.videoHeight > 0 ? input.videoHeight : undefined;
-    const room = input.quality?.bitrate;
-    bitrate =
-      typeof room === "number"
-        ? formatMbps(Math.min(room, RELAY_MAX_BITRATE))
-        : `上限 ${formatMbps(RELAY_MAX_BITRATE)}`;
+    if (!input.quality || input.quality.level === "source") {
+      bitrate = `上限 ${formatMbps(RELAY_MAX_BITRATE)}`;
+    } else {
+      const targetBps = resolveQuality(
+        input.quality,
+        null,
+        height ?? null,
+      ).maxBitrate;
+      bitrate = formatMbps(Math.min(targetBps, RELAY_MAX_BITRATE));
+    }
   }
   const quality = [height ? `${height}P` : null, bitrate]
     .filter(Boolean)

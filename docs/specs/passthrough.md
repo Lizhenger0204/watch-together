@@ -46,19 +46,19 @@
 | | `fail` | `reason`：`mse`、`append`、`quota`、`position`（T-144 前第二層不可用，全部改第三層） |
 | | `quota`、`streaming`、`ping` | 同附錄 |
 | 房主 → 收看者 | `probe` | `{ config, video: MIME, audio?: MIME }` |
-| | `config` | `tier: 'passthrough'`／`'transcode'` 時帶 `chunk`、`video`／`audio`（`mime`、`init: { size, pieces }`）、`offset`（整數秒 O）、`start`、`end`、`audioStart`／`audioEnd`、`bitrate`、`frame`、`lastFrame`、`segments`，以及送出影像的 `height`（像素）與 `videoBitrate`（bit/s，第二層是編碼目標；T-148，附錄 H 的收看端提示用）；`tier: 'live'` 時只有 `reason` |
+| | `config` | `tier: 'passthrough'`／`'transcode'` 時帶 `chunk`、`video`／`audio`（`mime`、`init: { size, pieces }`）、`offset`（整數秒 O）、`start`、`end`、`audioStart`／`audioEnd`、`bitrate`、`frame`、`lastFrame`、`segments`，以及送出影像的 `height`（像素）與 `videoBitrate`（bit/s，第二層是預估值，見 passthrough-transcode.md「預估位元率」；T-148，附錄 H 的收看端提示用）；`tier: 'live'` 時只有 `reason` |
 | | `segtable` | `{ config, page, first, segs: [[start, end, flags], …], last }`，每頁最多 300 列 |
 | | `seg` | `{ config, index, tracks: [{ track, size, pieces: [sha256…] }] }`；T-142 沒有 `sources`（來源只有房主） |
 | | `position` | `{ config, epoch, entry, until, rateHint }`；`entry` 是入口段的**時段序號** |
 | | `state` | `{ config, seekId, playing, ended, mediaTime, hostClock, rate, seekTarget, waitId, waitingFor }` |
 | | `nack`、`reposition`、`pong` | 同附錄 |
 
-## 6. 第一層的流程與退路（T-142）
+## 6. 第一、二層的流程與退路（T-142、T-152）
 
-- 房主開關「原片直送（實驗）」在 `StreamSettings`，只在 P2P、沒有直播傳輸時可切換；開啟時提示收看者會拿到原片壓縮資料。
-- 房主：`HostSession.passthrough`（`PassthroughHost`）分析片源（`resolvePassthroughSource` → `openSource`），每次換片配發新 `config`；每條連線一個 `HostPeerSession`。
-- 收看端：`ViewerSession.passthrough`（`PassthroughViewer`）一律接上 P2P 連線；房主沒開時不會送 `probe`，維持第三層。`tier = 'passthrough'` 時播放器不綁 `srcObject`，`<video>` 交給 MSE。
-- 退回第三層（房主清媒體暫停旗標、送 `config { tier: 'live' }`）：hello 5 秒、probe 3 秒、路徑 5 秒、ready 5 秒、定位 10 秒（不計房主暫停與等點擊）逾期；`fail`；協定錯誤；`pt-ctl` 關閉；5 秒沒有 `status`／`ping`；路徑為 `relay`。收看端在 `pt-ctl` 關閉或 5 秒沒有 `state`／`pong` 時自己改回 `srcObject`。
+- 房主開關「原片直送（實驗）」在 `StreamSettings`，只在 P2P、沒有直播傳輸時可切換；開啟時允許第一層並提示收看者會拿到原片壓縮資料。**關閉時（T-152）只是不送原片**：P2P 照樣交出傳輸層掛勾、開 `pt-ctl`、分析片源並走第二層，第二層不行才第三層（[passthrough-transcode.md](passthrough-transcode.md)「選層」）。
+- 房主：`HostSession.passthrough`（`PassthroughHost`）在 P2P 一律分析片源（`resolvePassthroughSource` → `openSource`），每次換片配發新 `config`；每條連線一個 `HostPeerSession`。
+- 收看端：`ViewerSession.passthrough`（`PassthroughViewer`）一律接上 P2P 連線；沒收到 `probe` 時維持第三層。`tier = 'passthrough'`／`'transcode'` 時播放器不綁 `srcObject`，`<video>` 交給 MSE。
+- 退回第三層（房主清媒體暫停旗標、送 `config { tier: 'live' }`）：hello 5 秒、probe 3 秒、路徑 5 秒、ready 5 秒、定位 10 秒（不計房主暫停與等點擊）逾期；`fail`；協定錯誤；`pt-ctl` 關閉；5 秒沒有 `status`／`ping`；路徑為 `relay`（第二層 ≤ 8 Mbps 例外，見 §9）。收看端在 `pt-ctl` 關閉或 5 秒沒有 `state`／`pong` 時自己改回 `srcObject`。
 - 速率：依附錄 C §4 條件 1 的雙水位配速（超前量低於下限快速補、中間 1.0 × `b_k`、到上限暫停送）；有預算分配時另受 §7 上限。
 
 ## 7. 選層、層級回報與全房等待（T-143）
@@ -67,12 +67,12 @@
 - **上傳頻寬與送出配速上限（使用者決定 2026-12-01）**：開關下方由房主自選（20／50／100／200／500／1000 Mbps，預設 100），儲存在 `localStorage` 的 `passthroughUploadMbps`，重新整理後保留。房間預算 = × 0.7，依附錄 C §5 以 `1.1 × b` 預留並依加入順序放進 `0.8 B`；放不下原片的人改第二層或第三層（原因 `budget`），經 TURN 的人先扣預留（附錄 H）。換上傳頻寬、有人加入／離開／對齊／改層時重新分配。**送出配速採雙水位（使用者決定 2026-12-02，類似 Twitch，取代「全片平均 × 1.0」與「跟著片子走＋1.05 倍」）**：收看端最新 `status.aheadSeconds` 低於下限 `min(10 秒, LEAD_S)` 時**快速補**（用預算上限送，快速補的人平分其他人沒用到的預算）；介於下限與上限之間依時段局部位元率 `b_k` 的 1.0 倍送；達到上限 `LEAD_S` 時**暫停送**。起播（開播、跳轉、中途加入）通常要先有 4 秒超前量；緩衝位元組上限較小時，照附錄 C §2 依局部位元率下調，最低 1 秒。單條 `pt-data` 100 Mbps 節流上限保留，避免灌爆 Chrome `dcsctp`。開啟種子式散布時，單一收看者來自房主與所有鄰居的總接收也照同一套水位（附錄 D §4）。細則見附錄 C §4 條件 1、§5。
 - **層級回報**：收看端每 5 秒的 `member:status` 帶 `tier`（`passthrough`／`transcode`／`live`）與 `driftMs`（protocol.md `MemberStatus`）；第一、二層的 `bitrateKbps` 取 pt-data 的收到速率。伺服器逐欄轉給房主。
 - **房主成員列表與降層原因**：在房主本機依引擎的層級與 `reasons` 顯示：
-  - `passthrough` →「原片直送」、`transcode` →「轉碼」（經 TURN 時加前綴「中繼・轉碼 {解析度}」）、`pending` →「原片直送準備中」。
+  - `passthrough` →「原片直送」、`transcode` →「轉碼」（經 TURN 時加前綴「中繼・轉碼 {解析度}」）、`pending` →「原片直送準備中」（開關關閉時「轉碼準備中」）。
   - `live` →「即時轉播（{原因}）」（經 TURN 時為「中繼・即時轉播 {解析度}（{原因}）」），把引擎的 `reason` 轉成可讀繁體中文（如 `no-source` 片源不支援原片直送、`budget` 房主上傳預算不足、`codec` 裝置不支援片源編碼、`relay` 經中繼伺服器、`entry` 找不到合適關鍵影格、`transcode-*` 轉碼不可用或太慢（細分見 §8）、`timeout-*` 連線或定位逾時、`fail-*` 播放或解碼失敗、`wait-*` 緩衝等待逾時、`ctl-closed`／`silent` 資料頻道中斷、`caps` 瀏覽器不支援、`protocol` 協定錯誤）。當 `reason` 為 `no-source` 且房主本機有具體 `sourceIssue`（或尚未載入片源）時，房主成員列表與開關區一併呈現具體說明與原因碼。
   - 房主側欄的原片直送開關區把片源分析失敗（附具體說明與原始原因碼）與降層提示顯示在開關下方顯眼處，任何讓收看者拿到 `no-source` 的情況都必須有具體原因，不可只剩籠統字樣。
 - **收看端提示**：
-  - 房主沒開原片直送時（沒有收到 `pt-ctl`），右上角不顯示層級標籤。
-  - 房主有開原片直送時，右上角持續顯示目前層級：第一層「原片直送」、第二層「轉碼」、落到第三層（收到 `config { tier: 'live', reason }` 或 `pt-ctl` 開啟後斷線／逾時／協定錯誤）持續顯示「即時轉播（{原因}）」，與房主未開啟清楚區分。
+  - 轉發模式或未建立 `pt-ctl` 時，右上角不顯示層級標籤。
+  - P2P 建立 `pt-ctl` 後（無論原片直送開關開或關，T-152），右上角持續顯示目前層級：第一層「原片直送」、第二層「轉碼」、落到第三層（收到 `config { tier: 'live', reason }` 或 `pt-ctl` 開啟後斷線／逾時／協定錯誤）持續顯示「即時轉播（{原因}）」。
 - **改設定／換片後重新選層**：房主在直播中調整房間畫質、調整上傳頻寬或換片時，先前已落到第三層的收看者（排除 `protocol`、`ctl-closed`、`caps` 等連線或裝置本身不可恢復的情況）會清掉舊降層狀態，以新條件重新執行 `probe` 與預算分配（不需重連）；同條件下運行中降層仍不自動升層。
 - **全房等待**（附錄 I）：
   - 房主：`RoomWaitController` 收每則合格 `status`，參與者 = 第一層、本次直播對齊過、不在「點擊開始觀看」。開始等待時引擎暫停房主 `<video>`，`state` 帶 `waitId`／`waitingFor`；準備好後自動播放。逾時或第 3 次觸發的人改第三層（原因 `wait-wait-timeout`／`wait-repeat`）。
@@ -80,30 +80,17 @@
   - 收看端：名單上的人急件範圍改為 `[E, min(E + 2 秒, end))`；`readyWaitId` 依附錄 I §4 判定（`presentationTime` 晚於界線、每一軌已附加、同位置跳轉的 `seeked` 後備）。畫面左上角顯示「緩衝中，其他人正在等你」或「等待其他人緩衝」。
 - **尚未實作**：「重試原片」（D8，同一人 5 分鐘一次）。
 
-## 8. 第二層：只轉碼畫面（T-144，ADR 0007 D6）
+## 8. 第二層：只轉碼畫面（T-144、BUG-012、T-151、T-152，ADR 0007 D6）
 
-- **何時用**：任一數字檔位（解析度、位元率、FPS）低於片源對應數值就先試全房第二層。位元率直接與選用影音軌的平均位元率比較，計算值向上取整至 bit/s；各自的「原片」檔位不參與該項比較。收看端解不了原片影像但支援 H.264，或預算放不下原片但放得下轉碼時，也可使用第二層（附錄 C §5）。
-  - **片源 FPS**：MKV 用影格間隔數除以首尾呈現時間差。數字 FPS 檔位只有在可信數值或幀率上界不超過檔位時才允許直送，精度不足先試第二層。能確認為 23.976 FPS 的片源可用 24 FPS 直送。精度與比較方式見[拆檔規格](passthrough-demux.md#片源-fps-的精度)。
-- **房間畫質一定遵守（BUG-012，取代 BUG-005）**：任一檔位低於片源就試第二層，最多等 15 秒。每次套用畫質時核對各 `pt-data` 正在服務的 config 與仍在收尾的小塊。超規立即停送、關閉舊頻道並改第三層（試轉中為 `transcode-pending`，其餘為 `room-quality`「舊片段超過房間畫質」）；合規的舊頻道在換片試轉中保留，送完已開始的小塊再接新 config。第三層照房間畫質送，兩端顯示原因。分析與試轉完成後重選；已關閉的資料頻道用新 `pt-data`，沿用同一 `pt-ctl`。房間畫質是「原片」或不低於片源時才可送原片。能力或預算不足仍照第一、二、三層順序降層。
-- **轉碼**（`transcode/slot-encoder.ts`）：WebCodecs 解碼（優先硬體，逾期仍未解碼跨過該段結尾時從入口重開一次，優先用支援的軟體設定，其次用不指定加速設定；仍受 15 秒試轉期限限制）→ `OffscreenCanvas` 縮放（兼 10-bit 轉 8-bit）→ `VideoEncoder`（H.264 High，`latencyMode: 'quality'`、`bitrateMode: 'variable'`、`avc: { format: 'avc' }`；先問硬體，不支援或途中出錯就改軟體重開一次）。時間戳沿用來源；需要降 FPS 時，以片段表起點為零點，各段配額為起訖時間×房間 FPS 向下取整的差。配額為零的段向前借一格，保留每段首格，且任一段末的累計影格數不超過房間 FPS×累計時長。若無法分配首格，改第三層（`transcode-framerate`）。每段按配額均勻選用已解碼影格，編碼器也使用房間 FPS。**每個時段的第一格強制關鍵影格**，所以轉碼後的時段與原片片段表相同，音訊直接用原片的段。要的時段不是下一個時，從它所在或之前的入口重新解碼。
-- **封裝**（`transcode/transcode-store.ts`）：timescale 90 kHz、沒有 B 幀（DTS = PTS），時長取相鄰差、最後一格補到時段終點；`avcC` 與 codec 字串取自編碼器輸出的 `decoderConfig`。介面與原片的 `SegmentStore` 相同（`PeerStore`）。房主公布一段前先把影像轉好（預轉排在收看端實際的 `req` 之後，快取命中直接回傳、同一段只轉一次），所以公布的大小與雜湊就是之後送出的位元組。
-- **試轉與監控**（`transcode/manager.ts`）：一種畫質只轉一份，**需要時才試轉**：房間畫質低於片源時一選片就試；否則等到有收看者要降到第二層（解不了原片、預算放不下、或下面的降一層）才試，試轉期間這些人先等（最多 15 秒），不推到第三層。房間畫質是「原片」時，第二層的目標改為 1080P、≤ 8 Mbps（附錄 H 的上限），不用原片解析度與位元率。試轉先轉一段暖機（含編解碼器初始化，不計速度），再量 3 秒媒體，低於 1.2 倍速不啟用（等著的人改第三層）；播放中最近 10 秒低於 1.1 倍速持續 10 秒（同一段的失敗嘗試與成功嘗試一併計時），第二層的人改第三層，並釋放編解碼器。
-- **第二層不可用的原因**（`config.reason`；房主成員列表與收看端都顯示，房主開關區另顯示診斷字串供回報）：`transcode-decoder` 解碼器不支援片源設定、`transcode-decoder-no-output` 解碼器重試後仍未輸出畫面、`transcode-decoder-incomplete` 重試後仍只有部分畫面、`transcode-framerate` 片段表無法在目標 FPS 保留每段首格、`transcode-encoder` H.264 編碼器硬體與軟體都不接受（或沒有 `VideoEncoder`）、`transcode-error` 轉碼途中出錯、`transcode-timeout` 試轉 15 秒未完成、`transcode-trial-slow` 試轉低於 1.2 倍速、`transcode-slow` 播放中變慢、`transcode-unavailable` 其他（如沒有 `OffscreenCanvas`）。
-- **降一層**：收看端 `fail`（`mse`、`append`、`quota`）、第 3 次 `quota`、入口估計 > 10 秒、定位 10 秒逾時、全房等待的降層，都照「第一層 → 可用的第二層 → 第三層」；收看端送 `fail` 後等房主的新 `config`，5 秒沒有下文才自己回第三層。`fail { reason: 'position' }` 照附錄 F §2 直接第三層。
-- **Quota 水位**：房主與收看端只在開始使用不同的 `config` 識別時重設 `LEAD_BYTES` 為 80 MiB，房主同時重設 quota 次數。同一 config 重新定位或重試原片時沿用既有水位與次數。
-- **快取**（192 MiB）：滿了先清離最近被要的位置最遠、在 `[E − 30 秒, E + 24 秒]` 以外的段。
-- **不可重現**：已公布的段被清出快取後若又被要，房主回 `nack` 並開新的 config（第二層的收看者重新握手），不再當成協定錯誤。編碼器輸出的 `decoderConfig`（SPS／PPS）改變時同樣開新 config，舊的 init 與段不再使用。
-- `config.tier = 'transcode'`；`member:status.tier = 'transcode'`；房主成員列表顯示「轉碼」，收看端右上角顯示「轉碼」。
-- **尚未實作**：Windows 硬體在高 QP 時改試軟體編碼（附錄 A §7 的建議）。
-- **即時轉播解析度**（補充 [streaming.md](streaming.md) §2）：P2P 開啟原片直送時，第三層使用 `maintain-resolution`，避免 1080P 降成 720P。
+見 [passthrough-transcode.md](passthrough-transcode.md)（從本節搬出，維持單檔上限；含選層與「原片直送」開關、畫質等級與 QP 轉碼、自動安全上限、試轉與監控、不可用原因、快取）。
 
 ## 9. 經 TURN（中繼）的上限與提示（T-148，ADR 0007 附錄 H）
 
 - **路徑判定只有一份**：`features/transport/common/rtc.ts` 的 `peerPath(pc, restarting)`（ICE 連通且選中的 pair 兩端都不是 `relay` ⇒ `direct`；任一端 `relay` ⇒ `relay`；ICE restart 中、沒連通或讀不到 ⇒ `unknown`）。房主的原片閘門（`HostPeerLink.path()`）、第三層上限與收看端的 `ViewerPeerLink.path()` 都用它。
-- **第三層經 TURN 的影像上限**：房主開「原片直送」時（傳輸層有 `passthrough` 選項），某位收看者的路徑判為 `relay`，房主就把他的影像 `maxBitrate` 壓到 `min(房間畫質, 8 Mbps)`（shared 的 `RELAY_MAX_BITRATE`，與第二層的 `RELAY_VIDEO_BPS` 是同一個值）；判為 `direct` 時恢復房間畫質；`unknown`（ICE restart、斷線中）維持上一次的判斷。換片 `replaceTrack`、`setQuality`、ICE restart 的 offer 都經過同一個套用函式，所以上限不會被覆蓋。原片直送關閉時傳輸層行為不變（附錄 H：第三層的現行行為不變）。
+- **第三層經 TURN 的影像上限**：P2P 傳輸層有 `passthrough` 選項時，某位收看者的路徑判為 `relay`，房主就把他的影像 `maxBitrate` 壓到 `min(房間畫質, 8 Mbps)`（shared 的 `RELAY_MAX_BITRATE`，與第二層的 `RELAY_VIDEO_BPS` 是同一個值）；判為 `direct` 時恢復房間畫質；`unknown`（ICE restart、斷線中）維持上一次的判斷。**第三層保底下限的例外（使用者 2026-12-09 決定）**：經 TURN 時維持這個 8 Mbps 上限，經 TURN 時下限取 `min(解析度下限, 8 Mbps)`：4K 的 9 Mbps 經 TURN 為 8 Mbps，1080P 經 TURN 仍是 3 Mbps（4K ≥ 9 Mbps 只適用直連；quality-levels.md §2）；路徑改變使寫入的下限改變時同一條連線重新協商（TURN → 直連升回 9 Mbps）。換片 `replaceTrack`、`setQuality`、ICE restart 的 offer 都經過同一個套用函式，所以上限不會被覆蓋。T-152 起 P2P 一律有 `passthrough` 選項，所以開關關閉時也套用這個上限（轉發模式不變）。
 - **房主成員列表**：路徑為 `relay` 的收看者顯示「中繼・轉碼 {解析度}」或「中繼・即時轉播 {解析度}」。解析度：第二層取轉碼目標高度；第三層取房間畫質的目標高度（「原片」時取片源高度），格式 `1080P`。中繼的判斷只在房主本機。
 - **收看端提示**：自己對房主的路徑是 `relay`、而且房主已送過 `config`（第二層或第三層）時，在畫面上方顯示：
   - 第二層：「你的網路無法和房主直接連線，正透過中繼伺服器觀看，畫質改為 {解析度}・{位元率}（轉碼）。」解析度、位元率取 `config` 的 `height`、`videoBitrate`。
   - 第三層：「…畫質改為 {解析度}・{位元率}（即時轉播）。」解析度取 `<video>.videoHeight`（等同 `getStats()` 的 `frameHeight`，還沒有畫面時省略）；位元率是 `min(房間畫質, 8 Mbps)` 的目標值；房間畫質是「原片」時顯示「上限 8 Mbps」。
   - 位元率格式 `8 Mbps`（取到小數一位、去掉 `.0`）。路徑變回 `direct` 時提示消失。
-- **限制**：房主開了原片直送但 `pt-ctl` 從沒開成時，收看端不知道房主的設定，不顯示提示（上限照樣生效）。
+- **限制**：`pt-ctl` 從沒開成時，收看端不知道房主的設定，不顯示提示（上限照樣生效）。

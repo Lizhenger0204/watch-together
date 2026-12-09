@@ -28,19 +28,22 @@ export type Mode = z.infer<typeof modeSchema>;
 
 /** 畫質三條滑桿的檔位（streaming.md §2）。`"source"` 代表沿用原片（解析度：不縮放）。 */
 export const RESOLUTION_STEPS = [720, 900, 1080, 1440, 2160, "source"] as const;
-export const BITRATE_STEPS = [
-  8_000_000,
-  10_000_000,
-  15_000_000,
-  25_000_000,
-  40_000_000,
-  "source",
+/** 四個轉碼畫質等級（由低到高：最低、標準、高、超高畫質，T-151）。 */
+export const TRANSCODE_QUALITY_LEVELS = [
+  "low",
+  "standard",
+  "high",
+  "ultra",
 ] as const;
+export type TranscodeQualityLevel = (typeof TRANSCODE_QUALITY_LEVELS)[number];
+/** 房間畫質等級檔位：四級轉碼畫質加上 `"source"`（原片）。 */
+export const QUALITY_LEVELS = [...TRANSCODE_QUALITY_LEVELS, "source"] as const;
+export type QualityLevel = (typeof QUALITY_LEVELS)[number];
 export const FRAMERATE_STEPS = [24, 30, 60, "source"] as const;
 
 export const qualitySchema = z.strictObject({
   height: z.literal(RESOLUTION_STEPS),
-  bitrate: z.literal(BITRATE_STEPS),
+  level: z.literal(QUALITY_LEVELS),
   fps: z.literal(FRAMERATE_STEPS),
 });
 export type Quality = z.infer<typeof qualitySchema>;

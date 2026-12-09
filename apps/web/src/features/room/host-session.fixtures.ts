@@ -3,6 +3,7 @@ import {
   type ClientMessageOf,
   type EncodingTarget,
   type Member,
+  type MemberState,
   type Mode,
   type Quality,
   type ServerMessage,
@@ -42,12 +43,12 @@ export async function flush() {
 /** 測試用的畫質檔位。 */
 export const Q = {
   standard: DEFAULT_QUALITY,
-  smooth: { height: 720, bitrate: 8_000_000, fps: 30 },
-  high: { height: 1080, bitrate: 15_000_000, fps: 60 },
-  source: { height: 1080, bitrate: "source", fps: "source" },
+  smooth: { height: 720, level: "standard", fps: 30 },
+  high: { height: 1080, level: "ultra", fps: 60 },
+  source: { height: 1080, level: "source", fps: "source" },
 } satisfies Record<string, Quality>;
 
-const qualityText = (q: Quality) => `${q.height}/${q.bitrate}/${q.fps}`;
+const qualityText = (q: Quality) => `${q.height}/${q.level}/${q.fps}`;
 const targetText = (t: EncodingTarget) =>
   `${t.targetHeight}/${t.maxBitrate}/${t.maxFramerate ?? "source"}`;
 
@@ -177,8 +178,17 @@ export class FakeTransport implements HostTransport {
     this.stateHandlers.add(handler);
     return () => void this.stateHandlers.delete(handler);
   }
-  onPeerState() {
-    return () => {};
+  private readonly peerStateHandlers = new Set<
+    (peer: { memberId: string; state: MemberState }) => void
+  >();
+  onPeerState(
+    handler: (peer: { memberId: string; state: MemberState }) => void,
+  ) {
+    this.peerStateHandlers.add(handler);
+    return () => void this.peerStateHandlers.delete(handler);
+  }
+  emitPeerState(peer: { memberId: string; state: MemberState }) {
+    this.peerStateHandlers.forEach((handler) => handler(peer));
   }
   onStats(handler: (stats: TransportStats & { memberId?: string }) => void) {
     this.statsHandlers.add(handler);

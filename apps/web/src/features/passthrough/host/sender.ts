@@ -80,6 +80,8 @@ export class DataSender {
     private readonly clock: SenderClock,
     private readonly paceShared?: (bytes: number) => Promise<void>,
     private readonly control?: Pick<RtcDataChannel, "bufferedAmount">,
+    /** 每幀交給頻道後回報位元組數（含幀標頭；房主「實際上傳」，send-meter.ts）。 */
+    private readonly onWire?: (bytes: number) => void,
   ) {
     channel.bufferedAmountLowThreshold = LOW_WATER;
   }
@@ -307,6 +309,7 @@ export class DataSender {
           this.sendingConfig = request.config;
         }
         channel.send(frame);
+        this.onWire?.(frame.byteLength);
       }
       this.sendingConfig = null;
       this.flushDrainMarkers();

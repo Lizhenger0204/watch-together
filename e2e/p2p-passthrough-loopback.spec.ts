@@ -38,7 +38,12 @@ const fixture = (name: string) => [
 async function setup(
   page: Page,
   bytes: number[],
-  target?: { targetHeight: number; maxBitrate: number },
+  target?: {
+    targetHeight: number;
+    maxBitrate: number;
+    level: "low" | "standard" | "high" | "ultra" | "source";
+    allowOriginal: boolean;
+  },
 ) {
   await page.evaluate(
     async ({ bytes, target }) => {
@@ -252,6 +257,8 @@ test("loopback 第二層：4K 片源、房間畫質 1080P → 收看端轉碼播
   await setup(page, fixture("passthrough/h264-2160p-8s-aac.mp4"), {
     targetHeight: 1080,
     maxBitrate: 8_000_000,
+    level: "standard",
+    allowOriginal: true,
   });
   await expect
     .poll(() => page.evaluate(() => window.pt.viewerTier()), {

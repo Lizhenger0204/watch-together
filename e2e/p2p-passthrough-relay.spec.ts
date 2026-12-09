@@ -2,6 +2,7 @@ import { expect, type Page } from "@playwright/test";
 import { submitJoin } from "./join-room";
 import { observePeers } from "./p2p-media";
 import { enablePtDebug, hostRoom, joinAndWatch } from "./passthrough-room";
+import { setRoomQuality } from "./passthrough-traffic";
 import { test } from "./room-pages";
 
 // T-148（ADR 0007 附錄 H）：經 TURN 時房主成員列表「中繼・… {解析度}」、收看端提示、第三層 8 Mbps 上限。
@@ -48,59 +49,25 @@ async function recordBitrates(page: Page) {
   });
 }
 
-/** 房間畫質的位元率從 8 調到 15 Mbps（解析度維持 1080P）。 */
-async function roomBitrate15(host: Page) {
-  await host.getByRole("button", { name: /^畫質/ }).click();
-  const panel = host.getByRole("dialog", { name: "畫質" });
-  const bitrate = panel.getByLabel("位元率");
-  await bitrate.press("ArrowRight"); // 10M
-  await bitrate.press("ArrowRight"); // 15M
-  await expect(bitrate).toHaveAttribute("aria-valuetext", "15 Mbps");
-  await host.keyboard.press("Escape");
+/** 房間畫質等級設為超高畫質（測試片 180P 屬 ≤ 720P 級距，第三層對應 10 Mbps，高於中繼上限 8 Mbps）。 */
+async function roomLevelUltra(host: Page) {
+  await setRoomQuality(host, { level: "超高畫質" });
 }
 
 const HINT = "你的網路無法和房主直接連線，正透過中繼伺服器觀看，畫質改為";
 
-test("經 TURN 改第二層：房主看到「中繼・轉碼」，收看端看到轉碼畫質提示", async ({
-  newRoomPage,
-}) => {
-  test.setTimeout(90_000);
-  const [host, viewer] = await Promise.all([newRoomPage(), newRoomPage()]);
-  await Promise.all([host, viewer].map(observePeers));
-  await Promise.all([host, viewer].map(pretendRelay));
-  await recordBitrates(host);
-  await enablePtDebug({ host, viewer });
-  const invite = await hostRoom(host, undefined, () => roomBitrate15(host));
-  await joinAndWatch(viewer, invite, "朋友甲");
-  await expect(host.getByText("中繼・轉碼 180P")).toBeVisible({
-    timeout: 15_000,
-  });
-  await expect(viewer.getByTestId("relay-hint")).toHaveText(
-    `${HINT} 180P・8 Mbps（轉碼）。`,
-  );
-  // 第三層 RTP 也已壓到 8 Mbps（第二層時 RTP 暫停，但上限照樣套用）。
-  await expect
-    .poll(() => host.evaluate(() => window.videoMaxBitrates.at(-1)))
-    .toBe(8_000_000);
-  expect(
-    await host.evaluate(() => window.videoMaxBitrates.includes(15_000_000)),
-  ).toBe(true);
-});
+/** 房間畫質等級設為「原片」：開關開啟時全房走第一層，經 TURN 的人個別降到第二層（退路目標，上限 8 Mbps）。 */
+async function roomLevelSource(host: Page) {
+  await setRoomQuality(host, { level: "原片" });
+}
 
-test("經 TURN 且第二層不可用：第三層壓到 8 Mbps，房主看到「中繼・即時轉播」，收看端看到即時轉播提示", async ({
-  newRoomPage,
-}) => {
-  test.setTimeout(90_000);
-  const [host, viewer] = await Promise.all([newRoomPage(), newRoomPage()]);
-  await Promise.all([host, viewer].map(observePeers));
-  await Promise.all([host, viewer].map(pretendRelay));
-  await recordBitrates(host);
-  // 房主沒有 WebCodecs 編碼器 ⇒ 第二層不可用。
-  await host.addInitScript(() => {
-    delete (globalThis as { VideoEncoder?: unknown }).VideoEncoder;
-  });
-  await enablePtDebug({ host, viewer });
-  const invite = await hostRoom(host, undefined, () => roomBitrate15(host));
+/** 收看端加入後點開始；確認走第三層 RTP、雙端顯示「中繼・即時轉播」與 8 Mbps 上限（房間原本是 `roomBps`）。 */
+async function expectRelayLive(
+  host: Page,
+  viewer: Page,
+  invite: string,
+  { height = "180P", roomBps = 10_000_000 } = {},
+) {
   await viewer.goto("/");
   const join = viewer
     .locator("form")
@@ -124,13 +91,75 @@ test("經 TURN 且第二層不可用：第三層壓到 8 Mbps，房主看到「�
       { timeout: 20_000 },
     )
     .toBe(true);
-  await expect(host.getByText("中繼・即時轉播 180P")).toBeVisible({
+  await expect(host.getByText(`中繼・即時轉播 ${height}`)).toBeVisible({
     timeout: 15_000,
   });
   await expect(viewer.getByTestId("relay-hint")).toHaveText(
-    `${HINT} 180P・8 Mbps（即時轉播）。`,
+    `${HINT} ${height}・8 Mbps（即時轉播）。`,
   );
+  // 房間畫質先照常套用，判定經 TURN 後第三層壓到 8 Mbps。
   await expect
     .poll(() => host.evaluate(() => window.videoMaxBitrates.at(-1)))
     .toBe(8_000_000);
+  expect(
+    await host.evaluate(
+      (bps) => window.videoMaxBitrates.includes(bps),
+      roomBps,
+    ),
+  ).toBe(true);
+}
+
+test("經 TURN 改第二層：房主看到「中繼・轉碼」，收看端看到轉碼畫質提示", async ({
+  newRoomPage,
+}) => {
+  test.setTimeout(90_000);
+  const [host, viewer] = await Promise.all([newRoomPage(), newRoomPage()]);
+  await Promise.all([host, viewer].map(observePeers));
+  await Promise.all([host, viewer].map(pretendRelay));
+  await enablePtDebug({ host, viewer });
+  const invite = await hostRoom(host, undefined, () => roomLevelSource(host));
+  await joinAndWatch(viewer, invite, "朋友甲");
+  await expect(host.getByText("中繼・轉碼 180P")).toBeVisible({
+    timeout: 15_000,
+  });
+  await expect(viewer.getByTestId("relay-hint")).toHaveText(
+    new RegExp(`^${HINT} 180P・[\\d.]+ Mbps（轉碼）。$`),
+  );
+});
+
+test("經 TURN 且第二層不可用：第三層壓到 8 Mbps，房主看到「中繼・即時轉播」，收看端看到即時轉播提示", async ({
+  newRoomPage,
+}) => {
+  test.setTimeout(90_000);
+  const [host, viewer] = await Promise.all([newRoomPage(), newRoomPage()]);
+  await Promise.all([host, viewer].map(observePeers));
+  await Promise.all([host, viewer].map(pretendRelay));
+  await recordBitrates(host);
+  // 房主沒有 WebCodecs 編碼器 ⇒ 第二層不可用。
+  await host.addInitScript(() => {
+    delete (globalThis as { VideoEncoder?: unknown }).VideoEncoder;
+  });
+  await enablePtDebug({ host, viewer });
+  const invite = await hostRoom(host, undefined, () => roomLevelUltra(host));
+  await expectRelayLive(host, viewer, invite);
+});
+
+test("經 TURN 且全房第二層預估超過 8 Mbps：該收看者改第三層（passthrough.md §9）", async ({
+  newRoomPage,
+}) => {
+  test.setTimeout(90_000);
+  const [host, viewer] = await Promise.all([newRoomPage(), newRoomPage()]);
+  await Promise.all([host, viewer].map(observePeers));
+  await Promise.all([host, viewer].map(pretendRelay));
+  await recordBitrates(host);
+  await enablePtDebug({ host, viewer });
+  // 4K 片源、房間 1080P 超高畫質 ⇒ 解析度低於原片，全房第二層；預估取 max(參考 20 Mbps, 試轉實測) > 8 Mbps，
+  // 經 TURN 的人不能收，改第三層（1080P、壓到 8 Mbps）。
+  const invite = await hostRoom(host, "h264-2160p-aac", () =>
+    setRoomQuality(host, { height: "1080P", level: "超高畫質" }),
+  );
+  await expectRelayLive(host, viewer, invite, {
+    height: "1080P",
+    roomBps: 20_000_000,
+  });
 });

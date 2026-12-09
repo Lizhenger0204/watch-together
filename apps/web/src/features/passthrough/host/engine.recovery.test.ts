@@ -41,8 +41,9 @@ describe("PassthroughHost live recovery on host config changes", () => {
       host.setUploadBps(500e6);
       host.setRoomTarget({
         targetHeight: null,
+        level: "source",
+        allowOriginal: true,
         maxBitrate: 40_000_000,
-        sourceBitrate: true,
       });
       await host.setFile(fixture("h264-2160p-aac.mp4"));
       const h = harness("direct");
@@ -174,8 +175,9 @@ describe("PassthroughHost live recovery on host config changes", () => {
       host.setUploadBps(500e6);
       host.setRoomTarget({
         targetHeight: null,
+        level: "source",
+        allowOriginal: true,
         maxBitrate: 40_000_000,
-        sourceBitrate: true,
       });
       await host.setFile(fixture("hevc-aac.mkv"));
       const h = harness("direct");
@@ -255,7 +257,12 @@ describe("PassthroughHost live recovery on host config changes", () => {
 
         // 改上傳、改畫質、換片都不該重新發 probe。
         host.setUploadBps(1000e6);
-        host.setRoomTarget({ targetHeight: 1080, maxBitrate: 8_000_000 });
+        host.setRoomTarget({
+          targetHeight: 1080,
+          maxBitrate: 8_000_000,
+          level: "source",
+          allowOriginal: true,
+        });
         await host.setFile(fixture("h264-2160p-aac.mp4"));
         await new Promise((r) => setTimeout(r, 20));
         expect(h.received.slice(from).some((m) => m.type === "probe")).toBe(
@@ -304,8 +311,9 @@ describe("PassthroughHost live recovery on host config changes", () => {
       host.setUploadBps(500e6);
       host.setRoomTarget({
         targetHeight: null,
+        level: "source",
+        allowOriginal: true,
         maxBitrate: 40_000_000,
-        sourceBitrate: true,
       });
       await host.setFile(fixture("h264-aac.mp4"));
       const h = harness("direct");
@@ -391,7 +399,8 @@ describe("PassthroughHost live recovery on host config changes", () => {
     const target = {
       targetHeight: null,
       maxBitrate: 40_000_000,
-      sourceBitrate: true,
+      level: "source" as const,
+      allowOriginal: true,
     };
     try {
       host.setUploadBps(500e6);
@@ -496,7 +505,8 @@ describe("PassthroughHost live recovery on host config changes", () => {
       const target = {
         targetHeight: null,
         maxBitrate: 40_000_000,
-        sourceBitrate: true,
+        level: "source" as const,
+        allowOriginal: true,
       };
       try {
         host.setUploadBps(500e6);

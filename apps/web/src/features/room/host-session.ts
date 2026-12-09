@@ -16,9 +16,8 @@ import {
   type CreateHostTransport,
   type HostTransport,
   type TransportSignal,
-  type TransportStats,
 } from "../transport";
-import { EncoderHealthTracker, targetFramerate } from "./encoder-health";
+import { SenderStats } from "./sender-stats";
 import { HostSessionFlows } from "./host-session-flows";
 import { QualityRequests } from "./host-session-quality";
 import { TitleSync } from "./host-session-title";
@@ -74,7 +73,7 @@ export class HostSession extends HostSessionFlows {
   protected serverLive = false;
   protected readonly titles: TitleSync;
   private readonly qualityRequests: QualityRequests;
-  private readonly encoderHealth: EncoderHealthTracker;
+  protected readonly encoderHealth: SenderStats;
   private viewers = new Set<string>();
   protected transport: HostTransport | null = null;
   /** 最後一次交給傳輸的各 kind track。 */
@@ -128,7 +127,7 @@ export class HostSession extends HostSessionFlows {
       rejected: (error) => this.showError(error),
       timers: this.timers,
     });
-    this.encoderHealth = new EncoderHealthTracker({
+    this.encoderHealth = new SenderStats({
       timers: this.timers,
       now: options.now ?? (() => Date.now()),
       changed: () => this.publish(),
@@ -141,6 +140,7 @@ export class HostSession extends HostSessionFlows {
       encoderLagging: false,
       safariMode: false,
       passthrough: this.passthroughOn,
+      actualSendBps: null,
     };
   }
 
@@ -222,10 +222,6 @@ export class HostSession extends HostSessionFlows {
     this.error = null;
     this.qualityRequests.request(quality);
     this.publish();
-  }
-
-  protected resetEncoderHealth(): void {
-    this.encoderHealth.reset();
   }
 
   clearError(): void {
@@ -351,10 +347,7 @@ export class HostSession extends HostSessionFlows {
   /** 解析後的編碼目標有變（畫質檔位或原片位元率）才對現有傳輸 setQuality。 */
   private applyEncoding() {
     const target = this.encodingTarget();
-    this.passthrough.setRoomTarget({
-      ...target,
-      sourceBitrate: this.quality.bitrate === "source",
-    });
+    this.passthrough.setRoomTarget(this.roomTarget(target));
     const transport = this.transport;
     if (!transport) return;
     if (this.appliedTarget && sameEncodingTarget(target, this.appliedTarget))
@@ -506,18 +499,6 @@ export class HostSession extends HostSessionFlows {
     }
   }
 
-  protected handleStats(stats: TransportStats & { memberId?: string }) {
-    if (!this.serverLive || !this.transport) return;
-    const maxFramerate =
-      this.appliedTarget?.maxFramerate ?? this.encodingTarget().maxFramerate;
-    const sourceFps = this.applied.video?.getSettings?.().frameRate;
-    this.encoderHealth.observe(
-      stats.memberId ?? "relay",
-      stats,
-      targetFramerate(maxFramerate, sourceFps),
-    );
-  }
-
   protected dropTransport() {
     this.generation += 1;
     this.transport?.destroy();
@@ -526,7 +507,7 @@ export class HostSession extends HostSessionFlows {
     this.peerHandler = null;
     this.applied = NO_TRACKS;
     this.titles.invalidate();
-    this.encoderHealth.reset();
+    this.encoderHealth.clear();
   }
 
   protected cancelIntent() {
@@ -572,6 +553,7 @@ export class HostSession extends HostSessionFlows {
       encoderLagging: this.encoderHealth.lagging,
       safariMode: this.safariMode,
       passthrough: this.passthroughOn,
+      actualSendBps: this.encoderHealth.sendBps,
     };
     if (sameHostView(this.view, next)) return;
     this.view = next;

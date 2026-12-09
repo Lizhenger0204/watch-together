@@ -1,4 +1,3 @@
-import { resolveQuality } from "@project/shared";
 import { LogOut } from "lucide-react";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { Layout } from "../components/Layout";
@@ -60,6 +59,7 @@ function HostView({
       status: source.check.status,
       title: source.title,
       bitrate: source.info?.bitrate ?? null,
+      height: source.info?.height ?? null,
     }),
   );
   const { error, run } = useActionError();
@@ -72,15 +72,24 @@ function HostView({
   const { stream: sourceStream, title: sourceTitle, info: sourceInfo } = source;
   const sourceStatus = source.check.status;
   const sourceBitrate = sourceInfo?.bitrate ?? null;
-  // 換檔、檢查狀態、片名或片源位元率改變（含第一次通過檢查）。
+  const sourceHeight = sourceInfo?.height ?? null;
+  // 換檔、檢查狀態、片名或片源位元率／高度改變（含第一次通過檢查）。
   useEffect(() => {
     host.setSource({
       stream: sourceStream,
       status: sourceStatus,
       title: sourceTitle,
       bitrate: sourceBitrate,
+      height: sourceHeight,
     });
-  }, [host, sourceStream, sourceStatus, sourceTitle, sourceBitrate]);
+  }, [
+    host,
+    sourceStream,
+    sourceStatus,
+    sourceTitle,
+    sourceBitrate,
+    sourceHeight,
+  ]);
 
   const ready = sourceStatus === "ready";
   const online = view.connection.status === "open";
@@ -94,19 +103,24 @@ function HostView({
     host,
     source,
     session.passthrough,
+    view.room?.mode === "p2p",
     phase === "idle",
     view.members,
   );
   const busy =
     phase === "starting" || phase === "stopping" || phase === "switching";
-  const bitrate = view.room
-    ? resolveQuality(view.room.quality, sourceBitrate).maxBitrate
-    : 0;
+  // 實際上傳（全房）：第一、二層 pt-data 實送 + 第三層各路 outbound-rtp（streaming.md §2）。
+  const actualSendBps =
+    passthrough.sentBps === null && session.actualSendBps === null
+      ? null
+      : (passthrough.sentBps ?? 0) + (session.actualSendBps ?? 0);
+  // 開播前的總上傳預估（單路預估 × 人數）；直播中各路層級不同，只看畫質面板的實際上傳（quality-levels.md §4）。
+  const beforeLive = phase === "idle" || phase === "waiting";
+  const bitrate = view.room && beforeLive ? host.uploadEstimate() : null;
   const upload = view.room
     ? uploadHint(view.room.mode, bitrate, viewers)
     : null;
-  const showUploadWarn =
-    (phase === "idle" || phase === "waiting") && Boolean(upload?.warn);
+  const showUploadWarn = beforeLive && Boolean(upload?.warn);
   const hasStageNotices =
     phase === "waiting" ||
     phase === "switching" ||
@@ -145,6 +159,7 @@ function HostView({
                       viewers={viewers}
                       encoderLagging={session.encoderLagging}
                       safariMode={session.safariMode}
+                      uploadBps={actualSendBps}
                       onChange={(quality) => host.setQuality(quality)}
                       onSafariModeChange={(on) => host.setSafariMode(on)}
                     />
@@ -201,7 +216,7 @@ function HostView({
             {showUploadWarn && upload && (
               <Notice tone="warning">
                 預估上傳 {formatMbps(upload.total)}，超過 60
-                Mbps，建議調低位元率或改用「轉發」模式。
+                Mbps，建議調低畫質或改用「轉發」模式。
               </Notice>
             )}
             {session.error && (

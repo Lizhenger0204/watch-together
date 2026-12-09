@@ -38,7 +38,7 @@ export class HostPeerData {
 
   constructor(
     private readonly link: HostPeerLink,
-    private readonly env: Pick<PeerEnv, "clock" | "paceSwarm">,
+    private readonly env: Pick<PeerEnv, "clock" | "paceSwarm" | "countSent">,
     private readonly audit: (data: unknown, chunk: number) => void,
   ) {}
 
@@ -62,6 +62,7 @@ export class HostPeerData {
         this.env.clock,
         this.env.paceSwarm,
         this.link.control,
+        this.env.countSent,
       );
       sender.setPauseFilter(permits);
       channel.onmessage = ({ data }) => this.audit(data, chunk);

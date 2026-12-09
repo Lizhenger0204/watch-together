@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
-import { withoutAudioTransportCc } from "../common/answer-tuning";
+import { tuneHostAnswerSdp } from "../common/answer-tuning";
 import { TWCC_ANSWER } from "../common/answer-tuning.fixtures";
+import { TARGETS } from "../common/encoding.fixtures";
 import type { HostTransportOptions } from "../index";
 import {
   answerHost,
@@ -186,15 +187,19 @@ it("applies answers without audio transport-cc, including renegotiation answers"
       negotiationId: id,
       sdp: TWCC_ANSWER,
     });
+  const expectedAnswer = tuneHostAnswerSdp(TWCC_ANSWER, {
+    minBitrateBps: TARGETS.standard.minBitrate,
+    maxBitrateBps: TARGETS.standard.maxBitrate,
+  });
   answer(h.signal.description("offer").negotiationId);
   await flush();
-  expect(pc.remoteDescription?.sdp).toBe(withoutAudioTransportCc(TWCC_ANSWER));
+  expect(pc.remoteDescription?.sdp).toBe(expectedAnswer);
   pc.setIceConnectionState("connected");
   h.host.setSafariMode(true);
   await flush();
   answer(h.signal.description("offer").negotiationId);
   await flush();
-  expect(pc.remoteDescription?.sdp).toBe(withoutAudioTransportCc(TWCC_ANSWER));
+  expect(pc.remoteDescription?.sdp).toBe(expectedAnswer);
   expect(pc.signalingState).toBe("stable");
 });
 

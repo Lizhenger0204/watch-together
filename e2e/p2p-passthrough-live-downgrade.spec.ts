@@ -12,7 +12,7 @@ import {
 import { observeVideoSegments, videoSegments } from "./passthrough-fps";
 import { test } from "./room-pages";
 
-const ORIGINAL = { height: "原片", bitrate: "8 Mbps", fps: "原片" };
+const ORIGINAL = { height: "原片", level: "原片", fps: "原片" };
 const DOWNGRADE_REASONS = new Set([
   "room-quality",
   "transcode-pending",
@@ -41,12 +41,12 @@ function videoSample(viewer: Page) {
 // 4K 降解析度同時驗成功切層與強制保底，FPS 案例只動一條滑桿。
 for (const scenario of [
   {
-    name: "4K 降到 1080P／8 Mbps 後成功切到第二層",
+    name: "4K 降到 1080P（標準，第三層 8 Mbps）後成功切到第二層",
     fpsOnly: false,
     disableEncoder: false,
   },
   {
-    name: "4K 降到 1080P／8 Mbps、編碼器不可用",
+    name: "4K 降到 1080P（標準，第三層 8 Mbps）、編碼器不可用",
     fpsOnly: false,
     disableEncoder: true,
   },
@@ -81,7 +81,7 @@ for (const scenario of [
       trackPtTraffic(
         host,
         "outgoing",
-        scenario.fpsOnly ? { fps: 24 } : { height: 1080, bitrate: 8_000_000 },
+        scenario.fpsOnly ? { fps: 24 } : { height: 1080, level: "standard" },
       ),
     ]);
     if (scenario.fpsOnly) await observeVideoSegments(viewer);
@@ -109,7 +109,7 @@ for (const scenario of [
     await armQualityTraffic(host);
     await setRoomQuality(
       host,
-      scenario.fpsOnly ? { fps: "24 FPS" } : { height: "1080P" },
+      scenario.fpsOnly ? { fps: "24 FPS" } : { height: "1080P", level: "標準" },
       async (panel) => {
         await panel.screenshot({ path: info.outputPath("2-room-quality.png") });
       },

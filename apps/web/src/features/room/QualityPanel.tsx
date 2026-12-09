@@ -13,15 +13,16 @@ import {
   withStep,
   type QualityField,
 } from "./quality-steps";
+import { formatMbps } from "./room-state";
 
 const FIELDS: { field: QualityField; label: string }[] = [
   { field: "height", label: "解析度" },
-  { field: "bitrate", label: "位元率" },
+  { field: "level", label: "畫質等級" },
   { field: "fps", label: "FPS" },
 ];
 
 /**
- * 播放器控制列「畫質」彈出面板（房主，streaming.md §2）：三條分段滑桿與高畫質提示。
+ * 播放器控制列「畫質」彈出面板（房主，streaming.md §2、T-151）：三條分段滑桿、實際上傳 Mbps 與高畫質提示。
  * 拖曳時只改畫面上的草稿，放開（或鍵盤調整後放開按鍵、失去焦點）才送出。
  * 送出後由房間層追蹤「最後的選擇」（`pending`），面板顯示它直到房間廣播追上為止；
  * 請求被拒或逾時時 `pending` 會清掉，面板自動回到房間真實的畫質，不需要重開面板。
@@ -34,6 +35,7 @@ export function QualityPanel({
   viewers,
   encoderLagging,
   safariMode,
+  uploadBps = null,
   onChange,
   onSafariModeChange,
 }: {
@@ -51,6 +53,8 @@ export function QualityPanel({
   encoderLagging: boolean;
   /** Safari 模式（streaming.md §2，只在房主本機生效）。 */
   safariMode: boolean;
+  /** 全房最近幾秒實際上傳（bps，第一～三層合計，streaming.md §2）；沒有連線在送時為 null。 */
+  uploadBps?: number | null;
   onChange: (quality: Quality) => void;
   onSafariModeChange: (on: boolean) => void;
 }) {
@@ -144,9 +148,20 @@ export function QualityPanel({
           </div>
         );
       })}
-      {hints.showBitrateHint && (
+      <p
+        className="flex items-baseline justify-between rounded-sm border border-white/10 bg-white/5 px-2.5 py-1.5 text-xs text-white/75 tabular-nums"
+        data-testid="actual-send-bitrate"
+      >
+        <span>實際上傳</span>
+        <span className="font-medium text-white">
+          {uploadBps !== null
+            ? formatMbps(uploadBps)
+            : "開播後依畫面與等級自動決定"}
+        </span>
+      </p>
+      {hints.showQualityHint && (
         <p className="rounded-sm border border-amber-400/40 bg-amber-500/10 px-2.5 py-1.5 text-xs text-amber-200">
-          4K 建議 25 Mbps 以上
+          4K 建議使用「標準」以上畫質
         </p>
       )}
       {hints.showStaticHint && (

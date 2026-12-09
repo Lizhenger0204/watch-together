@@ -4,6 +4,7 @@ import {
   beginWatching,
   expectPeers,
   expectPlaying,
+  forceLiveTier,
   observePeers,
 } from "./p2p-media";
 import { playMovie, startLive } from "./p2p-room";
@@ -95,6 +96,8 @@ async function expectPath(host: Page, profile: RegExp, encoder: string | null) {
 async function liveRoom(newRoomPage: () => Promise<Page>) {
   const [host, viewer] = await Promise.all([newRoomPage(), newRoomPage()]);
   await Promise.all([observePeers(host), observePeers(viewer)]);
+  // 本檔驗第三層 RTP 的 profile 與編碼器（T-152 起要先讓第二層不可用）。
+  await forceLiveTier(host);
 
   await host.goto("/");
   await host.context().grantPermissions(["camera", "microphone"]);

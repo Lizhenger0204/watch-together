@@ -1,6 +1,7 @@
 import { fileURLToPath } from "node:url";
 import { expect, type Page } from "@playwright/test";
 import { submitJoin } from "./join-room";
+import { setRoomQuality } from "./passthrough-traffic";
 
 // T-142（ADR 0007 第一層）：房主開「原片直送（實驗）」後，收看端用 MSE 播放原片，並對房主同步。
 const fixturePath = (name: string) =>
@@ -17,6 +18,9 @@ export async function hostRoom(
   const code = host.getByTestId("invite-code");
   await expect(code).toHaveText(/^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
   await host.getByTestId("passthrough-switch").check();
+  // 只有畫質等級「原片」才送原片（使用者 2026-12-09 決定）；預設「標準」會走第二層。
+  // 選片前就設好，避免選片後才改畫質而多開一次試轉。
+  await setRoomQuality(host, { level: "原片" });
   await host.getByLabel("選擇影片").setInputFiles(fixturePath(name));
   await expect(host.getByText("檢查通過，可以播放。")).toBeVisible({
     timeout: 20_000,

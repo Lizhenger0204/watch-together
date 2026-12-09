@@ -29,8 +29,14 @@ function fakeCodecs(opts: {
   encoderAccels?: Accel[];
   /** 這種加速方式的編碼器在第一次 encode 時出錯（模擬 NVENC 工作階段用完）。 */
   encoderFailsAt?: Accel;
+  /** 支援的位元率控制（預設兩種都支援）。 */
+  encoderModes?: VideoEncoderBitrateMode[];
+  /** 每格輸出的位元組數（依 QP 或 VBR 目標）；預設 2。 */
+  chunkBytes?: (qp: number | null, bitrate: number | undefined) => number;
 }) {
   const configured: Accel[] = [];
+  const configs: VideoEncoderConfig[] = [];
+  const quantizers: (number | null)[] = [];
   const decoderStarted: Accel[] = [];
   let now = 0;
   class FakeDecoder {
@@ -85,17 +91,27 @@ function fakeCodecs(opts: {
     static async isConfigSupported(config: VideoEncoderConfig) {
       if (opts.probing?.phase === "encode") await opts.probing.gate;
       return {
-        supported: (opts.encoderAccels ?? ["prefer-hardware"]).includes(
-          config.hardwareAcceleration,
-        ),
+        supported:
+          (opts.encoderAccels ?? ["prefer-hardware"]).includes(
+            config.hardwareAcceleration,
+          ) &&
+          (opts.encoderModes ?? ["quantizer", "variable"]).includes(
+            config.bitrateMode ?? "variable",
+          ),
       };
     }
+    private bitrate: number | undefined;
     configure(config: VideoEncoderConfig) {
       this.accel = config.hardwareAcceleration;
+      this.bitrate = config.bitrate;
       configured.push(this.accel);
+      configs.push(config);
       this.state = "configured";
     }
-    encode(frame: { timestamp: number }, options: { keyFrame: boolean }) {
+    encode(frame: { timestamp: number }, options: VideoEncoderEncodeOptions) {
+      const qp = options.avc?.quantizer ?? null;
+      quantizers.push(qp);
+      const size = opts.chunkBytes?.(qp, this.bitrate) ?? 2;
       if (this.state === "closed") throw new Error("InvalidStateError");
       if (opts.encoderFailsAt && this.accel === opts.encoderFailsAt) {
         this.state = "closed";
@@ -104,11 +120,11 @@ function fakeCodecs(opts: {
       }
       this.init.output(
         {
-          byteLength: 2,
+          byteLength: size,
           type: options.keyFrame ? "key" : "delta",
           timestamp: frame.timestamp,
           duration: 33_333,
-          copyTo: (d: Uint8Array) => d.set([1, 2]),
+          copyTo: (d: Uint8Array) => d.fill(1),
         },
         this.first
           ? {
@@ -137,7 +153,7 @@ function fakeCodecs(opts: {
       }) as unknown as OffscreenCanvas,
     now: () => (now += 500),
   };
-  return { codecs, configured, decoderStarted };
+  return { codecs, configured, configs, quantizers, decoderStarted };
 }
 
 beforeEach(() => {
@@ -162,7 +178,13 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
-const target = { height: 90, bitrate: 1_000_000 };
+const target = {
+  height: 90,
+  level: "standard",
+  qp: 26,
+  bitrate: 1_000_000,
+  maxVideoBitrate: 50_000_000,
+} as const;
 
 describe("SlotEncoder codec selection", () => {
   it("uses hardware when supported", async () => {
@@ -176,6 +198,8 @@ describe("SlotEncoder codec selection", () => {
     expect(enc.acceleration).toEqual({
       decoder: "hardware",
       encoder: "hardware",
+      mode: "quantizer",
+      qp: 26,
     });
   });
 
@@ -188,7 +212,12 @@ describe("SlotEncoder codec selection", () => {
     const enc = new SlotEncoder(m, target, codecs);
     await enc.encode(0);
     expect(configured).toEqual(["prefer-software"]);
-    expect(enc.acceleration).toEqual({ decoder: "any", encoder: "software" });
+    expect(enc.acceleration).toEqual({
+      decoder: "any",
+      encoder: "software",
+      mode: "quantizer",
+      qp: 26,
+    });
   });
 
   it("reopens with the software encoder when hardware fails mid-way", async () => {
@@ -200,7 +229,12 @@ describe("SlotEncoder codec selection", () => {
     const enc = new SlotEncoder(m, target, codecs);
     const slot = await enc.encode(0);
     expect(slot.frames.length).toBeGreaterThan(0);
-    expect(configured).toEqual(["prefer-hardware", "prefer-software"]);
+    // 硬體 quantizer → 硬體 variable 都失敗後改軟體。
+    expect(configured).toEqual([
+      "prefer-hardware",
+      "prefer-hardware",
+      "prefer-software",
+    ]);
     expect(enc.acceleration.encoder).toBe("software");
     expect(enc.config?.codec).toBe("avc1.640028-prefer-software");
   });
@@ -232,6 +266,84 @@ describe("SlotEncoder codec selection", () => {
     await expect(noEncoder.encode(0)).rejects.toMatchObject({
       kind: "encoder",
     });
+  });
+});
+
+describe("SlotEncoder 畫質等級（T-151）", () => {
+  it("每格帶畫質等級的 QP，quantizer 設定不帶 bitrate", async () => {
+    const m = await model();
+    const { codecs, configs, quantizers } = fakeCodecs({});
+    const enc = new SlotEncoder(m, target, codecs);
+    await enc.encode(0);
+    expect(configs[0]).toMatchObject({
+      bitrateMode: "quantizer",
+      hardwareAcceleration: "prefer-hardware",
+    });
+    expect(configs[0]!.bitrate).toBeUndefined();
+    expect(quantizers.length).toBeGreaterThan(0);
+    expect(quantizers.every((q) => q === 26)).toBe(true);
+  });
+
+  it("硬體不支援 quantizer 時用硬體 variable，目標為等級位元率與安全上限的較小者", async () => {
+    const m = await model();
+    const { codecs, configs, quantizers } = fakeCodecs({
+      encoderAccels: ["prefer-hardware", "prefer-software"],
+      encoderModes: ["variable"],
+    });
+    const enc = new SlotEncoder(
+      m,
+      { ...target, bitrate: 8_000_000, maxVideoBitrate: 5_000_000 },
+      codecs,
+    );
+    await enc.encode(0);
+    expect(configs[0]).toMatchObject({
+      bitrateMode: "variable",
+      bitrate: 5_000_000,
+      hardwareAcceleration: "prefer-hardware",
+    });
+    expect(quantizers.every((q) => q === null)).toBe(true);
+    expect(enc.acceleration).toMatchObject({ mode: "variable", qp: null });
+  });
+
+  it("單段超過 4 MiB 時調高 QP 重轉，之後的段沿用較高 QP", async () => {
+    const m = await model();
+    const { codecs, quantizers } = fakeCodecs({
+      // QP 26 時每格 400 KB（一段 > 4 MiB），QP 30 起每格 20 KB。
+      chunkBytes: (qp) => ((qp ?? 0) < 30 ? 400_000 : 20_000),
+    });
+    const enc = new SlotEncoder(m, target, codecs);
+    const slot = await enc.encode(0);
+    const bytes = slot.frames.reduce((s, f) => s + f.data.byteLength, 0);
+    expect(bytes).toBeLessThan(4 * 1024 * 1024);
+    expect(quantizers).toContain(30);
+    expect(enc.acceleration.qp).toBe(30);
+  });
+
+  it("QP 調到上限仍超過 4 MiB 時回報 segment-too-large", async () => {
+    const m = await model();
+    const { codecs } = fakeCodecs({ chunkBytes: () => 400_000 });
+    const enc = new SlotEncoder(m, target, codecs);
+    await expect(enc.encode(0)).rejects.toMatchObject({
+      kind: "error",
+      code: "segment-too-large",
+    });
+  });
+
+  it("最近幾段平均超過安全上限時調高 QP，回落後逐步回到目標 QP", async () => {
+    const m = await model();
+    let big = true;
+    const { codecs } = fakeCodecs({ chunkBytes: () => (big ? 20_000 : 200) });
+    // 每格 20 KB、約 30 fps ≈ 4.8 Mbps，安全上限 2 Mbps。
+    const enc = new SlotEncoder(
+      m,
+      { ...target, maxVideoBitrate: 2_000_000 },
+      codecs,
+    );
+    await enc.encode(0);
+    expect(enc.acceleration.qp).toBe(28);
+    big = false;
+    for (let i = 1; i <= 3; i++) await enc.encode(i);
+    expect(enc.acceleration.qp).toBe(27);
   });
 });
 

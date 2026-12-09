@@ -164,7 +164,7 @@ describe("onMessage 權限", () => {
   });
 
   test("房主改畫質：存下新檔位並廣播給全房", () => {
-    const quality = { height: 720, bitrate: "source", fps: 60 } as const;
+    const quality = { height: 720, level: "source", fps: 60 } as const;
     const outcome = onMessage(
       roomWith(),
       "host",

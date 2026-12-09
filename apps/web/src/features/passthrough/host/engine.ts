@@ -1,8 +1,8 @@
 /**
  * 房主端原片直送引擎：把傳輸層的 link、片源與房主 `<video>` 接起來（docs/specs/passthrough.md）。
  *
- * 房間層在「原片直送（實驗）」開啟時，把 `hook` 交給 `createHostTransport({ passthrough })`；
- * 關閉時不交（傳輸層行為完全不變）。每次換片配發新的 `config`。
+ * P2P 時房間層一律把 `hook` 交給 `createHostTransport({ passthrough })`（T-152）：「原片直送」開關
+ * 關閉時只是不送原片（`RoomTarget.allowOriginal`），照樣走第二層。每次換片配發新的 `config`。
  */
 import { ROOM_QUALITY_FALLBACK_REASON } from "@project/shared";
 import type { SignalAck } from "../../../lib/signal";
@@ -32,8 +32,13 @@ import { HostWaitGlue } from "./engine-wait";
 import { HostStateTracker } from "./host-state";
 import { HostPeerSession, type PeerSource } from "./peer-session";
 import { SegmentStore } from "./segment-store";
+import { SendMeter } from "./send-meter";
 import { openSource } from "./source-model";
-import { sameRoomTarget, type RoomTarget } from "./source-quality";
+import {
+  sameRoomTarget,
+  sourceQuality,
+  type RoomTarget,
+} from "./source-quality";
 
 export type { MemberTier, PassthroughHostView } from "./engine-view";
 
@@ -61,6 +66,8 @@ export class PassthroughHost {
   private transcode: TranscodeManager;
   /** 這個片源上已試過原片並降到第二層的連線：第二層不能用時不回頭再試原片。 */
   private rejectedOriginal = new WeakMap<HostPeerSession, PeerSource>();
+  private readonly meter = new SendMeter();
+  private meterTimer: unknown = null;
   /** 等第二層試轉結果的收看者（試轉完成時 setSource，失敗時第三層）。 */
   private awaiting = new Set<HostPeerSession>();
   private listeners = new Set<() => void>();
@@ -108,6 +115,21 @@ export class PassthroughHost {
       createTranscodeStore,
     );
     this.transcode.onChange = () => this.applySource();
+    // 同一批估計更新：先讓所有經 TURN 而超過 8 Mbps 的人降層（期間擱置分配，免得拿還沒降層的人的預留
+    // 去判斷別人），最後才重新分配一次。播放中只降不升：預估回落也不讓第三層的人重選，等下一個重選點
+    // （改畫質、改上傳、換片、重連；passthrough-transcode.md §5），免得在門檻附近反覆換層、畫面一再中斷。
+    this.transcode.onEstimate = (rebalance) => {
+      if (this.rebalancing) return;
+      let moved = false;
+      this.rebalancing = true;
+      try {
+        for (const session of this.sessions.values())
+          moved = session.recheckRelay() || moved;
+      } finally {
+        this.rebalancing = false;
+      }
+      if (rebalance || moved) this.rebalance();
+    };
     // 播放中變慢：第二層的人一律改第三層（BUG-012：畫質低於片源時不改送原片）。
     this.transcode.onSlow = () => {
       for (const s of this.sessions.values())
@@ -115,7 +137,15 @@ export class PassthroughHost {
     };
   }
 
-  /** 房間畫質（已解析的編碼目標）；低於片源時先試第二層（D8），變更時讓可恢復的第三層重選。 */
+  /** 片源分析結果的影像高度與 FPS（開播前上傳預估用）；還沒分析完或不能原片直送時 null。 */
+  get sourceVideo(): { height: number; frameRate: number } | null {
+    return this.source ? sourceQuality(this.source.model) : null;
+  }
+
+  /**
+   * 房間畫質（解析度、FPS、畫質等級）與原片直送開關（T-152）；低於片源或不允許原片時先試第二層（D8），
+   * 變更時讓可恢復的第三層重選。
+   */
   setRoomTarget(target: RoomTarget) {
     const changed =
       !this.roomTarget || !sameRoomTarget(this.roomTarget, target);
@@ -317,6 +347,22 @@ export class PassthroughHost {
     this.refreshRelay();
   }
 
+  /** 有連線時每秒量一次第一、二層實際上傳（send-meter.ts）；沒有連線時停表並清掉。 */
+  private syncMeter() {
+    if (this.sessions.size > 0) {
+      if (this.meterTimer === null) this.meter.start(this.env.now());
+      this.meterTimer ??= this.env.setInterval(() => {
+        const bps = this.meter.sample(this.env.now());
+        if (this.view.sentBps !== bps) this.update({ sentBps: bps });
+      }, 1000);
+      return;
+    }
+    if (this.meterTimer !== null) this.env.clearInterval(this.meterTimer);
+    this.meterTimer = null;
+    this.meter.reset();
+    if (this.view.sentBps !== null) this.update({ sentBps: null });
+  }
+
   private refreshRelay() {
     const relayed = computeRelayedLabels(
       this.sessions.values(),
@@ -326,10 +372,11 @@ export class PassthroughHost {
     if (!relayLabelsEqual(this.view.relayed, relayed)) this.update({ relayed });
   }
 
-  /** 房主在畫質面板選的上傳頻寬；改了就重新選層與分配。 */
+  /** 房主在畫質面板選的上傳頻寬；改了就重新選層與分配，並更新第二層自動安全上限。 */
   setUploadBps(bps: number) {
     if (!(bps > 0) || bps === this.view.uploadBps) return;
     this.update({ uploadBps: bps });
+    this.transcode.setUploadBps(bps);
     this.rejectedOriginal = new WeakMap();
     this.pendingRetryLive = true;
     if (!this.view.analyzing && !this.transcode.pending) this.applySource();
@@ -378,6 +425,7 @@ export class PassthroughHost {
     this.rebalancing = true;
     try {
       for (const session of this.sessions.values()) session.applyBudget();
+      this.transcode.noteAllocated();
     } finally {
       this.rebalancing = false;
     }
@@ -408,6 +456,7 @@ export class PassthroughHost {
       onSegment: (s, m) => this.swarm.announce(s, m),
       onAudit: (s, data, chunk) => this.swarm.auditData(s, data, chunk),
       paceSwarm: this.swarm.pace,
+      countSent: (bytes) => this.meter.count(bytes),
       onStatus: (s, m) => {
         this.swarm.status(s, m);
         this.waitGlue.onStatus(s.link.memberId, m, s.waitParticipant);
@@ -418,6 +467,7 @@ export class PassthroughHost {
       },
     });
     this.sessions.set(link, session);
+    this.syncMeter();
     this.setTier(link.memberId, "pending");
     const preferred = this.preferred();
     if (preferred || (!this.view.analyzing && !this.transcode.pending))
@@ -440,6 +490,7 @@ export class PassthroughHost {
           this.update({ tiers: rest, reasons });
         }
         this.refreshRelay();
+        this.syncMeter();
       },
       { once: true },
     );
@@ -464,6 +515,7 @@ export class PassthroughHost {
     this.tracker?.destroy();
     for (const session of this.sessions.values()) session.close();
     this.sessions.clear();
+    this.syncMeter();
     this.listeners.clear();
   }
 }

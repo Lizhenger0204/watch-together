@@ -25,6 +25,8 @@ export interface PassthroughHostView {
   relayed: Readonly<Record<string, string>>;
   /** 第二層（轉碼）不能用的原因碼與診斷字串（passthrough.md §8）；可用或沒試過時 null。 */
   transcodeIssue: TranscodeIssue | null;
+  /** 第一、二層最近 3 秒實際交給 `pt-data` 的總位元率（bps，全部收看者，send-meter.ts）；沒有連線時 null。 */
+  sentBps: number | null;
 }
 
 export type PassthroughHostEnv = HostStateEnv & {
@@ -44,6 +46,7 @@ export function initialHostView(): PassthroughHostView {
     waiting: null,
     relayed: {},
     transcodeIssue: null,
+    sentBps: null,
   };
 }
 

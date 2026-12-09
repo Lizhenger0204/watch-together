@@ -37,7 +37,13 @@ test("4K 片源轉成 1080P：試轉倍速、MSE 播放高度 1080、時段都�
     const original = new SegmentStore(model);
     const store = new TranscodeStore(
       model,
-      { height: 1080, bitrate: 8_000_000 },
+      {
+        height: 1080,
+        level: "standard",
+        qp: 26,
+        bitrate: 8_000_000,
+        maxVideoBitrate: 25_000_000,
+      },
       original,
     );
     const speed = await store.trial();
@@ -120,7 +126,7 @@ test("P2P：4K 片源、房間畫質 1080P → 收看端走第二層轉碼（vid
       // 倍速只印到小數點後兩位，不拿來比門檻（精確門檻見 manager.test.ts）；結果用下面的層級與畫面驗收。
       await setRoomQuality(host, {
         height: "1080P",
-        bitrate: "8 Mbps",
+        level: "標準",
         fps: "30 FPS",
       });
       await trial;

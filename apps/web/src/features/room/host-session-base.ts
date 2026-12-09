@@ -11,13 +11,22 @@ import {
   swarmPreference,
 } from "../../lib/storage";
 import { PassthroughHost } from "../passthrough/host/engine";
+import type { RoomTarget } from "../passthrough/host/source-quality";
 import {
   type CreateHostTransport,
   type HostTransport,
   type TransportSignal,
   type TransportStats,
 } from "../transport";
-import type { HostSessionOptions, HostSource, Op } from "./host-session-types";
+import { targetFramerate } from "./encoder-health";
+import { perViewerUploadEstimate } from "./room-state";
+import type {
+  HostSessionOptions,
+  HostSource,
+  Op,
+  Tracks,
+} from "./host-session-types";
+import type { SenderStats } from "./sender-stats";
 import type { TitleSync } from "./host-session-title";
 import type { SessionTimers } from "./viewer-session";
 
@@ -63,23 +72,39 @@ export abstract class HostSessionBase {
     Parameters<TransportSignal["onPeerRequest"]>[0] | null;
   protected abstract createTransport: CreateHostTransport;
   protected abstract transport: HostTransport | null;
+  /** 目前交給傳輸的影音軌。 */
+  protected abstract applied: Tracks;
+  /** 第三層各 sender 的統計（「編碼跟不上」與實際上傳，sender-stats.ts）。 */
+  protected abstract readonly encoderHealth: SenderStats;
   /** Safari 模式（streaming.md §2）：只在房主本機，建立傳輸時帶入，切換時套用到現有傳輸。 */
   protected safariMode = false;
+  protected passthroughOn = passthroughPreference.get();
   /** 原片直送引擎（docs/specs/passthrough.md）；房間頁把房主 `<video>` 與片源檔交給它。 */
   readonly passthrough = (() => {
     const engine = new PassthroughHost();
     engine.setUploadBps(passthroughUploadPreference.get() * 1e6);
     return engine;
   })();
-  protected passthroughOn = passthroughPreference.get();
 
   protected abstract publish(): void;
-  protected abstract resetEncoderHealth(): void;
   protected abstract showError(error: unknown): void;
   protected abstract failLive(duringStart?: boolean): void;
-  protected abstract handleStats(
-    stats: TransportStats & { memberId?: string },
-  ): void;
+
+  protected resetEncoderHealth(): void {
+    this.encoderHealth.reset();
+  }
+
+  protected handleStats(stats: TransportStats & { memberId?: string }) {
+    if (!this.serverLive || !this.transport) return;
+    const maxFramerate =
+      this.appliedTarget?.maxFramerate ?? this.encodingTarget().maxFramerate;
+    const sourceFps = this.applied.video?.getSettings?.().frameRate;
+    this.encoderHealth.observe(
+      stats.memberId ?? "relay",
+      stats,
+      targetFramerate(maxFramerate, sourceFps),
+    );
+  }
 
   /**
    * 切換 Safari 模式（streaming.md §2）：不送 room:update，不重建傳輸；現有傳輸自行重新協商。
@@ -139,9 +164,35 @@ export abstract class HostSessionBase {
     this.passthrough.swarm.setOptedIn(on);
   }
 
+  /**
+   * 原片直送引擎的房間畫質（passthrough-transcode.md §1）：解析後的目標加上畫質等級與開關。
+   * 開關只能在沒有直播傳輸時切換，下一次建立傳輸時隨這裡生效。
+   */
+  protected roomTarget(target: EncodingTarget): RoomTarget {
+    return {
+      ...target,
+      level: this.quality.level,
+      allowOriginal: this.passthroughOn,
+    };
+  }
+
+  /** 開播前每位收看者的預估上傳（bps，quality-levels.md §4；是否送原片與選層同一個判斷）。 */
+  uploadEstimate(): number {
+    return perViewerUploadEstimate(
+      this.roomTarget(this.encodingTarget()),
+      this.passthrough.sourceVideo,
+      this.source.bitrate,
+      this.source.height ?? null,
+    );
+  }
+
   /** 目前畫質檔位依片源解析出的編碼目標（streaming.md §2）。 */
   protected encodingTarget(): EncodingTarget {
-    return resolveQuality(this.quality, this.source.bitrate);
+    return resolveQuality(
+      this.quality,
+      this.source.bitrate,
+      this.source.height ?? null,
+    );
   }
 
   /**
@@ -226,19 +277,19 @@ export abstract class HostSessionBase {
       mode: this.mode,
       quality: (this.appliedTarget = this.encodingTarget()),
       safariMode: this.safariMode,
-      passthrough:
-        this.mode === "p2p" && this.passthroughOn
-          ? this.passthrough.hook
-          : undefined,
+      // T-152：P2P 模式一律建立 DataChannel，開關關閉時走第二層轉碼而不送原片。
+      passthrough: this.mode === "p2p" ? this.passthrough.hook : undefined,
       roomId: this.options.roomId,
       token: this.options.token,
     });
-    this.passthrough.setRoomTarget({
-      ...this.appliedTarget,
-      sourceBitrate: this.quality.bitrate === "source",
-    });
+    this.passthrough.setRoomTarget(this.roomTarget(this.appliedTarget));
     transport.onStats((stats) => {
       if (current()) this.handleStats(stats);
+    });
+    // 某位收看者的 RTP 連線失敗（傳輸隨後 removePeer）：統計跟著連線生命週期清掉，不再算進實際上傳。
+    transport.onPeerState(({ memberId, state }) => {
+      if (current() && state === "failed")
+        this.encoderHealth.removeSender(memberId);
     });
     transport.onError((error) => {
       // 個別收看者的連線失敗由傳輸自己 removePeer；只顯示畫質套用失敗。

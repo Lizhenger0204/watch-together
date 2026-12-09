@@ -1,19 +1,18 @@
 import {
-  BITRATE_STEPS,
   FRAMERATE_STEPS,
-  HIGH_RESOLUTION_BITRATE_HINT,
   HIGH_RESOLUTION_HINT_ABOVE_HEIGHT,
   MAINTAIN_RESOLUTION_ABOVE_HEIGHT,
+  QUALITY_LEVELS,
   RESOLUTION_STEPS,
-  resolveQuality,
   sentVideoHeight,
   sourceBitrateOrFallback,
   type Mode,
   type Quality,
+  type QualityLevel,
 } from "@project/shared";
 import { formatMbps } from "./room-state";
 
-// 畫質面板三條分段滑桿的純邏輯（streaming.md §2）。
+// 畫質面板三條分段滑桿的純邏輯（streaming.md §2、T-151）。
 
 export type QualityField = keyof Quality;
 
@@ -21,8 +20,25 @@ type Step<F extends QualityField> = Quality[F];
 
 export const QUALITY_STEPS: { [F in QualityField]: readonly Step<F>[] } = {
   height: RESOLUTION_STEPS,
-  bitrate: BITRATE_STEPS,
+  level: QUALITY_LEVELS,
   fps: FRAMERATE_STEPS,
+};
+
+/** 畫質等級的刻度短字與右上角完整名稱（最低、標準、高、超高畫質、原片）。 */
+const LEVEL_SHORT_LABELS: Readonly<Record<QualityLevel, string>> = {
+  low: "最低",
+  standard: "標準",
+  high: "高",
+  ultra: "超高",
+  source: "原片",
+};
+
+const LEVEL_VALUE_LABELS: Readonly<Record<QualityLevel, string>> = {
+  low: "最低",
+  standard: "標準",
+  high: "高",
+  ultra: "超高畫質",
+  source: "原片",
 };
 
 /** 實際送出的影像高度（不超過片源；原片時為片源高度；未知片源且原片時為 0）。 */
@@ -41,15 +57,15 @@ export function stepLabel<F extends QualityField>(
   field: F,
   step: Step<F>,
 ): string {
+  if (field === "level") return LEVEL_SHORT_LABELS[step as QualityLevel];
   if (step === "source") return "原片";
   if (field === "height") return `${step}P`;
-  if (field === "bitrate") return `${(step as number) / 1_000_000}M`;
   return String(step);
 }
 
 /**
  * 滑桿右上角的目前值。
- * - 原片位元率附上估計值（與實際送出的上限一致，最高 50 Mbps）。
+ * - 畫質等級顯示「最低／標準／高／超高畫質」；「原片」附上估計位元率（最高 50 Mbps）。
  * - 解析度「原片」顯示「原片（1608P）」，片源未知時只顯示「原片」。
  * - 解析度數字檔位高於片源時顯示實際送出的片源高度（例如「1000P（片源）」）。
  */
@@ -59,8 +75,9 @@ export function stepValueText<F extends QualityField>(
   sourceBitrate: number | null,
   sourceHeight: number | null = null,
 ): string {
-  if (field === "bitrate") {
-    if (step !== "source") return formatMbps(step as number);
+  if (field === "level") {
+    const level = step as QualityLevel;
+    if (level !== "source") return LEVEL_VALUE_LABELS[level];
     return sourceBitrate
       ? `原片（約 ${formatMbps(sourceBitrateOrFallback(sourceBitrate))}）`
       : "原片";
@@ -161,11 +178,11 @@ export type HighResolutionHints = {
   showStaticHint: boolean;
   /** P2P 且在線收看者 ≥ 2 人時，靜態提示改用警告樣式。 */
   warnStaticHint: boolean;
-  /** 實際送出高度 > 1440 且實際位元率 < 25 Mbps：顯示「4K 建議 25 Mbps 以上」。 */
-  showBitrateHint: boolean;
+  /** 實際送出高度 > 1440 且畫質等級為最低：顯示建議使用「標準」以上畫質。 */
+  showQualityHint: boolean;
 };
 
-/** 畫質面板的高畫質靜態與位元率提示條件（streaming.md §2「高畫質提示」）。 */
+/** 畫質面板的高畫質提示條件（streaming.md §2「高畫質提示」）。 */
 export function highResolutionHints(
   quality: Quality,
   source: { height: number; bitrate: number | null } | null,
@@ -173,16 +190,11 @@ export function highResolutionHints(
   viewers: number,
 ): HighResolutionHints {
   const sentHeight = actualSentHeight(quality, source?.height ?? null);
-  const resolvedBitrate = resolveQuality(
-    quality,
-    source?.bitrate ?? null,
-  ).maxBitrate;
   const showStaticHint = sentHeight > MAINTAIN_RESOLUTION_ABOVE_HEIGHT;
   return {
     showStaticHint,
     warnStaticHint: showStaticHint && mode === "p2p" && viewers >= 2,
-    showBitrateHint:
-      sentHeight > HIGH_RESOLUTION_HINT_ABOVE_HEIGHT &&
-      resolvedBitrate < HIGH_RESOLUTION_BITRATE_HINT,
+    showQualityHint:
+      sentHeight > HIGH_RESOLUTION_HINT_ABOVE_HEIGHT && quality.level === "low",
   };
 }

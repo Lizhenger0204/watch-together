@@ -72,7 +72,13 @@ async function store(
   } as unknown as SlotEncoder;
   const s = new TranscodeStore(
     model,
-    { height: 180, bitrate: 1e6 },
+    {
+      height: 180,
+      level: "standard",
+      qp: 26,
+      bitrate: 1e6,
+      maxVideoBitrate: 50e6,
+    },
     new SegmentStore(model),
     () => clock,
     fake,
@@ -116,7 +122,11 @@ describe("TranscodeStore", () => {
     const { s, model } = await store([2_500]); // 2 s 媒體花 2.5 s ⇒ 0.8 倍速
     const slow = vi.fn();
     s.onTooSlow = slow;
+    // 試轉通過前不監控（不能蓋掉試轉結果）。
     for (let i = 0; i < 6; i++) await s.segment(0, i);
+    expect(slow).not.toHaveBeenCalled();
+    s.startMonitor();
+    for (let i = 6; i < 12; i++) await s.segment(0, i);
     expect(slow).toHaveBeenCalled();
     const regen = vi.fn();
     s.onRegenerate = regen;
@@ -222,5 +232,18 @@ describe("TranscodeStore queue（T-144 複審必修 1、5）", () => {
     await entry;
     expect(encoded.slice(0, 2)).toEqual([1, 14]);
     while (g.waiting > 0) g.release();
+  });
+
+  it("reports measured video bitrate and actual total bitrate after encoding segments (T-151)", async () => {
+    const { s } = await store([100]);
+    let reported = 0;
+    s.onBitrate = () => reported++;
+    expect(s.measuredVideoBitrate).toBeNull();
+    expect(s.actualBitrate).toBeNull();
+    await s.segment(0, 0);
+    expect(s.measuredVideoBitrate).toBeGreaterThan(0);
+    // 影音合計（含原音軌）不小於只算影像。
+    expect(s.actualBitrate!).toBeGreaterThanOrEqual(s.measuredVideoBitrate!);
+    expect(reported).toBe(1);
   });
 });

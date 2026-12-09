@@ -21,7 +21,7 @@ declare global {
 export async function trackPtTraffic(
   page: Page,
   direction: "incoming" | "outgoing" = "incoming",
-  quality?: { height?: number; fps?: number; bitrate?: number },
+  quality?: { height?: number; fps?: number; level?: string },
 ) {
   await page.addInitScript(
     ({ direction, quality }) => {
@@ -212,30 +212,23 @@ export function hostVideoParameters(host: Page) {
 }
 
 const RESOLUTION_STEPS = ["720P", "900P", "1080P", "1440P", "2160P", "原片"];
-const BITRATE_STEPS = [
-  "8 Mbps",
-  "10 Mbps",
-  "15 Mbps",
-  "25 Mbps",
-  "40 Mbps",
-  "原片",
-];
+const LEVEL_STEPS = ["最低", "標準", "高", "超高畫質", "原片"];
 const FPS_STEPS = ["24 FPS", "30 FPS", "60 FPS", "原片"];
 
 /**
  * 在畫質面板一次設定指定的房間畫質（每條滑桿只送出一次，不經過中間檔位）。
- * 檔位用面板上的文字開頭，例如 "1080P"、"8 Mbps"、"原片"。
+ * 檔位用面板上的文字開頭，例如 "1080P"、"標準"、"原片"。
  */
 export async function setRoomQuality(
   host: Page,
-  quality: { height?: string; bitrate?: string; fps?: string },
+  quality: { height?: string; level?: string; fps?: string },
   inspect?: (panel: ReturnType<Page["getByRole"]>) => Promise<void>,
 ) {
   await host.getByRole("button", { name: /^畫質/ }).click();
   const panel = host.getByRole("dialog", { name: "畫質" });
   for (const [label, steps, value] of [
     ["解析度", RESOLUTION_STEPS, quality.height],
-    ["位元率", BITRATE_STEPS, quality.bitrate],
+    ["畫質等級", LEVEL_STEPS, quality.level],
     ["FPS", FPS_STEPS, quality.fps],
   ] as const) {
     if (!value) continue;

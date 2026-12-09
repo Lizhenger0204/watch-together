@@ -1,5 +1,7 @@
 import {
+  minBitrateForHeight,
   relayEncodingTarget,
+  sentVideoHeight,
   type EncodingTarget,
   type MemberState,
   type SignalData,
@@ -18,7 +20,7 @@ import {
   PT_CONTROL_LABEL,
   PT_DATA_LABEL,
   restoreH264BaselineAnswer,
-  withoutAudioTransportCc,
+  tuneHostAnswerSdp,
   TransportError,
   type RtcPeerConnection,
   type RtcRtpSender,
@@ -35,6 +37,10 @@ export interface HostSource {
   /** Safari 模式（streaming.md §2）：H.264 Constrained Baseline 優先。 */
   safariMode: boolean;
 }
+
+/** answer SDP 實際寫入的下限（kbps，`withVideoBitrateFloor` 取 `min(下限, 上限)`）。 */
+const floorKey = (floor: { minBitrateBps: number; maxBitrateBps: number }) =>
+  Math.round(Math.min(floor.minBitrateBps, floor.maxBitrateBps) / 1000);
 
 /** initial：首次 offer（計時從 peer:request 起算）；restart：ICE restart；renegotiate：Safari 模式切換。 */
 type OfferKind = "initial" | "restart" | "renegotiate";
@@ -70,6 +76,8 @@ export class HostPeer {
   private readonly mappedVideoPt = new WeakMap<Negotiation, string | null>();
   // 每輪 offer 依當時的 Safari 模式排 codec；套用 answer 後若模式已變，再協商一次。
   private readonly offeredSafariMode = new WeakMap<Negotiation, boolean>();
+  // 每輪套用 answer 時寫入的保底下限（kbps）；直播中畫質或片源高度改變時再協商一次。
+  private readonly appliedFloor = new WeakMap<Negotiation, number>();
   // 原片直送（ADR 0007 附錄 C §5）：第一、二層的收看者不收 RTP。
   private mediaPaused = false;
   private mediaApplied = true;
@@ -304,6 +312,7 @@ export class HostPeer {
         this.enqueue(round, () => this.applyMedia(change, round)),
         retired,
       ]);
+      if (change !== "audio") this.renegotiateIfStale();
     } catch (error) {
       if (!round.active) return;
       const failure = peerError(error, this.memberId);
@@ -363,10 +372,12 @@ export class HostPeer {
         data.sdp,
         this.mappedVideoPt.get(round) ?? null,
       );
-      // 房主本機的頻寬調整（streaming.md §2「頻寬估計」）。
-      const answerSdp = withoutAudioTransportCc(restored);
+      // 房主本機的頻寬調整（streaming.md §2「頻寬估計」「第三層保底位元率下限」）。
+      const floor = this.bitrateFloor();
+      const answerSdp = tuneHostAnswerSdp(restored, floor);
       await pc.setRemoteDescription({ type: "answer", sdp: answerSdp });
       if (!round.active) return;
+      this.appliedFloor.set(round, floorKey(floor));
       round.remoteDescriptionApplied(answerSdp);
       if (!round.active) return;
       this.phase = "answered";
@@ -411,8 +422,20 @@ export class HostPeer {
     }
   }
 
+  /** 第三層保底下限與上限（answer SDP 用）：依當下送出高度；經 TURN 時上限 8 Mbps，下限不超過上限。 */
+  private bitrateFloor() {
+    const target = this.relayed
+      ? relayEncodingTarget(this.source.quality)
+      : this.source.quality;
+    const sourceHeight = this.senders?.video.track?.getSettings().height ?? 0;
+    const sentHeight = sentVideoHeight(sourceHeight, target.targetHeight);
+    const minBitrateBps =
+      sentHeight > 0 ? minBitrateForHeight(sentHeight) : target.minBitrate;
+    return { minBitrateBps, maxBitrateBps: target.maxBitrate };
+  }
+
   /**
-   * Safari 模式切換（streaming.md §2）：在同一條連線、同一組 transceiver 上重新協商，
+   * Safari 模式切換或保底下限改變（換畫質、換片、改走 TURN，streaming.md §2）：在同一條連線、同一組 transceiver 上重新協商，
    * 不 ICE restart、不換 track，也不回報 connecting。還在等 answer 時，套用 answer 後再判斷。
    * ICE 不通時先不協商：ICE restart 的 offer 本來就依當下模式排 codec，ICE 自己恢復時再補。
    */
@@ -421,7 +444,11 @@ export class HostPeer {
     const round = this.round;
     if (!pc || !round.active || this.phase !== "answered") return;
     if (!isIceConnected(pc)) return;
-    if (this.offeredSafariMode.get(round) === this.source.safariMode) return;
+    if (
+      this.offeredSafariMode.get(round) === this.source.safariMode &&
+      this.appliedFloor.get(round) === floorKey(this.bitrateFloor())
+    )
+      return;
     const next = this.newRound(round.nextGatheringIsUnambiguous);
     round.cancel();
     this.round = next;

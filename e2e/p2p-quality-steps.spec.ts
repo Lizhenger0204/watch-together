@@ -6,7 +6,7 @@ import { test } from "./room-pages";
 // 不開播也能調整畫質，所以只需要房主一個分頁；選片用的是會用到 H.264 的 chrome 專案。
 
 type QualityRequest = {
-  quality: { height: number; bitrate: number | string; fps: number | string };
+  quality: { height: number; level: string; fps: number | string };
 };
 
 /** 攔截房主的 WebSocket：記錄 room:update、可延遲 room:updated 廣播、可代替伺服器拒絕請求。 */
@@ -64,7 +64,7 @@ async function createRoom(page: Page) {
   await page.waitForURL(/\/rooms\//);
 }
 
-test("連續調整 8→10→15→8、房間廣播延遲：最後的 8 Mbps 一定生效，面板不跳回舊值", async ({
+test("連續調整 標準→高→超高→最低、房間廣播延遲：最後的最低一定生效，面板不跳回舊值", async ({
   newRoomPage,
 }) => {
   const host = await newRoomPage();
@@ -72,29 +72,29 @@ test("連續調整 8→10→15→8、房間廣播延遲：最後的 8 Mbps 一�
   await createRoom(host);
   await host.getByRole("button", { name: /^畫質/ }).click();
   const panel = host.getByRole("dialog", { name: "畫質" });
-  const bitrate = panel.getByLabel("位元率");
-  await expect(bitrate).toHaveAttribute("aria-valuetext", "8 Mbps");
+  const level = panel.getByLabel("畫質等級");
+  await expect(level).toHaveAttribute("aria-valuetext", "標準");
 
   control.holding = true;
-  await bitrate.press("ArrowRight");
-  await bitrate.press("ArrowRight");
-  await bitrate.press("Home");
+  await level.press("ArrowRight");
+  await level.press("ArrowRight");
+  await level.press("Home");
   await expect
-    .poll(() => control.sent.map((r) => r.quality.bitrate))
-    .toEqual([10_000_000, 15_000_000, 8_000_000]);
-  await expect(bitrate).toHaveAttribute("aria-valuetext", "8 Mbps");
+    .poll(() => control.sent.map((r) => r.quality.level))
+    .toEqual(["high", "ultra", "low"]);
+  await expect(level).toHaveAttribute("aria-valuetext", "最低");
 
   control.releaseBroadcasts();
-  await expect(bitrate).toHaveAttribute("aria-valuetext", "8 Mbps");
+  await expect(level).toHaveAttribute("aria-valuetext", "最低");
   // 重新整理後以伺服器的畫質為準，仍是最後的選擇。
   await host.reload();
   await host.getByRole("button", { name: /^畫質/ }).click();
   await expect(
-    host.getByRole("dialog", { name: "畫質" }).getByLabel("位元率"),
-  ).toHaveAttribute("aria-valuetext", "8 Mbps");
+    host.getByRole("dialog", { name: "畫質" }).getByLabel("畫質等級"),
+  ).toHaveAttribute("aria-valuetext", "最低");
 });
 
-test("先鎖房再調 8→10 Mbps、廣播延遲時改 FPS：第二筆要帶著 10 Mbps，鎖房的廣播不能充當畫質確認", async ({
+test("先鎖房再調 標準→高、廣播延遲時改 FPS：第二筆要帶著 high，鎖房的廣播不能充當畫質確認", async ({
   newRoomPage,
 }) => {
   const host = await newRoomPage();
@@ -102,26 +102,26 @@ test("先鎖房再調 8→10 Mbps、廣播延遲時改 FPS：第二筆要帶著 
   await createRoom(host);
   const locked = host.getByRole("checkbox", { name: /鎖定房間/ });
 
-  // 鎖房：它的 room:updated 先正常抵達（畫質仍是 8 Mbps）。
+  // 鎖房：它的 room:updated 先正常抵達（畫質仍是標準）。
   await locked.click();
   await expect(locked).toBeChecked();
 
   await host.getByRole("button", { name: /^畫質/ }).click();
   const panel = host.getByRole("dialog", { name: "畫質" });
-  const bitrate = panel.getByLabel("位元率");
+  const level = panel.getByLabel("畫質等級");
   const fps = panel.getByLabel("FPS");
   control.holding = true;
-  await bitrate.press("ArrowRight");
+  await level.press("ArrowRight");
   await expect.poll(() => control.sent.length).toBe(1);
   await fps.press("End");
   await expect.poll(() => control.sent.length).toBe(2);
-  expect(control.sent.map((r) => [r.quality.bitrate, r.quality.fps])).toEqual([
-    [10_000_000, 30],
-    [10_000_000, "source"],
+  expect(control.sent.map((r) => [r.quality.level, r.quality.fps])).toEqual([
+    ["high", 30],
+    ["high", "source"],
   ]);
 
   control.releaseBroadcasts();
-  await expect(bitrate).toHaveAttribute("aria-valuetext", "10 Mbps");
+  await expect(level).toHaveAttribute("aria-valuetext", "高");
   await expect(fps).toHaveAttribute("aria-valuetext", "原片");
 });
 
@@ -132,14 +132,14 @@ test("房間拒絕畫質請求：面板自動回到房間真實的畫質並顯�
   const control = await controlSocket(host);
   await createRoom(host);
   await host.getByRole("button", { name: /^畫質/ }).click();
-  const bitrate = host
+  const level = host
     .getByRole("dialog", { name: "畫質" })
-    .getByLabel("位元率");
+    .getByLabel("畫質等級");
 
   control.rejecting = true;
-  await bitrate.press("End");
+  await level.press("End");
   await expect.poll(() => control.sent.length).toBe(1);
-  await expect(bitrate).toHaveAttribute("aria-valuetext", "8 Mbps");
+  await expect(level).toHaveAttribute("aria-valuetext", "標準");
   await expect(host.getByText("只有房主可以這樣做。")).toBeVisible();
 });
 

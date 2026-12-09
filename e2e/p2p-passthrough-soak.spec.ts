@@ -161,12 +161,12 @@ test("原片直送長時間雙水位配速（BUG-006 實測）", async ({ newRoo
     timeout: 120_000,
   });
   const analyzeMs = Date.now() - analyzeStart;
-  // 房間畫質低於原片時不送原片（BUG-012）：解析度、位元率、FPS 都調到「原片」。
+  // 房間畫質低於原片時不送原片（BUG-012）：解析度、畫質等級、FPS 都調到「原片」。
   await host.getByRole("button", { name: /^畫質/ }).click();
   const panel = host.getByRole("dialog", { name: "畫質" });
-  for (const label of ["解析度", "位元率", "FPS"])
+  for (const label of ["解析度", "畫質等級", "FPS"])
     await panel.getByLabel(label).press("End");
-  await expect(panel.getByLabel("位元率")).toHaveAttribute(
+  await expect(panel.getByLabel("畫質等級")).toHaveAttribute(
     "aria-valuetext",
     /原片/,
   );

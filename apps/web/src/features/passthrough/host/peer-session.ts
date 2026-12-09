@@ -377,6 +377,20 @@ export class HostPeerSession {
     if (path === "relay" && !this.transcodeOverRelay()) this.useRelay();
   }
 
+  /**
+   * 第二層預估位元率在播放中更新後：經 TURN 的人超過 8 Mbps 就改走別層（附錄 H、T-151）。
+   * 含還在準備 init 的 `path` 階段（`sendConfig` 等完 init 也會再核對）。有改層時回 true。
+   */
+  recheckRelay(): boolean {
+    const { phase } = this;
+    if (phase !== "ready" && phase !== "serving" && phase !== "path")
+      return false;
+    if (this.link.path() !== "relay" || this.transcodeOverRelay()) return false;
+    this.sender?.setGate(false);
+    this.useRelay();
+    return true;
+  }
+
   private transcodeOverRelay() {
     return relayTranscodeOk(this.source);
   }
@@ -400,6 +414,8 @@ export class HostPeerSession {
     ).catch(() => null);
     if (this.source !== source || this.phase !== "path") return;
     if (!init) return this.demote("package-init");
+    // 等 init 期間路徑或預估可能已變（例如預估跨過 TURN 8 Mbps）：發 config 前重新核對。
+    if (!this.gateOpen()) return this.checkPath();
     this.paceTracker.configure(source.config);
     for (const message of configMessages(source, this.chunk, init))
       this.send(message);

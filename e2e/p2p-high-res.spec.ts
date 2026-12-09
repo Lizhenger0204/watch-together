@@ -4,6 +4,7 @@ import {
   beginWatching,
   expectPeers,
   expectPlaying,
+  forceLiveTier,
   observePeers,
 } from "./p2p-media";
 import { playMovie, startLive } from "./p2p-room";
@@ -53,11 +54,13 @@ function inboundVideoHeight(viewer: Page) {
   });
 }
 
-test("P2P 4K 影片：2160P 與原片以 maintain-resolution 送出 2160，改 1080P 後縮放 2 倍降到 ≤1080", async ({
+test("P2P 4K 影片：2160P 與原片送出 2160，改 1080P 後縮放 2 倍降到 ≤1080", async ({
   newRoomPage,
 }, testInfo) => {
   const [host, viewer] = await Promise.all([newRoomPage(), newRoomPage()]);
   await Promise.all([observePeers(host), observePeers(viewer)]);
+  // 本測試專門驗第三層即時轉播的 maintain-resolution 與 scaleResolutionDownBy（T-152 下沒有 VideoEncoder 才走第三層）。
+  await forceLiveTier(host);
 
   await host.goto("/");
   await host.getByLabel("你的暱稱").first().fill("房主");
@@ -67,22 +70,23 @@ test("P2P 4K 影片：2160P 與原片以 maintain-resolution 送出 2160，改 1
   const invite = await code.innerText();
   await playMovie(host, "h264-2160p-aac");
 
-  // 開播前把畫質切到 2160P，確認高畫質靜態提示與 4K 位元率提示出現。
+  // 開播前把畫質切到 2160P＋最低，確認高畫質靜態提示與 4K 畫質提示出現。
   await host.getByRole("button", { name: /^畫質/ }).click();
   const panel = host.getByRole("dialog", { name: "畫質" });
   const height = panel.getByLabel("解析度");
-  const bitrate = panel.getByLabel("位元率");
+  const level = panel.getByLabel("畫質等級");
   await height.press("ArrowRight"); // 1440P
   await height.press("ArrowRight"); // 2160P
   await expect(height).toHaveAttribute("aria-valuetext", "2160P");
-  await expect(panel.getByText("4K 建議 25 Mbps 以上")).toBeVisible();
+  await level.press("ArrowLeft"); // 最低
+  await expect(level).toHaveAttribute("aria-valuetext", "最低");
+  await expect(panel.getByText("4K 建議使用「標準」以上畫質")).toBeVisible();
   await expect(panel.getByText(/高畫質需要房主電腦有硬體編碼/)).toBeVisible();
-  // 調到 25 Mbps 後 4K 位元率提示消失
-  await bitrate.press("ArrowRight"); // 10M
-  await bitrate.press("ArrowRight"); // 15M
-  await bitrate.press("ArrowRight"); // 25M
-  await expect(bitrate).toHaveAttribute("aria-valuetext", "25 Mbps");
-  await expect(panel.getByText("4K 建議 25 Mbps 以上")).toHaveCount(0);
+  // 調到「高」（4K 第三層對應 25 Mbps）後 4K 畫質提示消失
+  await level.press("ArrowRight"); // 標準
+  await level.press("ArrowRight"); // 高
+  await expect(level).toHaveAttribute("aria-valuetext", "高");
+  await expect(panel.getByText("4K 建議使用「標準」以上畫質")).toHaveCount(0);
   await host.keyboard.press("Escape");
 
   await startLive(host, "h264-2160p-aac");
@@ -109,7 +113,7 @@ test("P2P 4K 影片：2160P 與原片以 maintain-resolution 送出 2160，改 1
       {
         degradationPreference: "maintain-resolution",
         scaleResolutionDownBy: 1,
-        maxBitrate: 25_000_000,
+        maxBitrate: 32_000_000,
       },
     ]);
   await expect
@@ -132,7 +136,7 @@ test("P2P 4K 影片：2160P 與原片以 maintain-resolution 送出 2160，改 1
       {
         degradationPreference: "maintain-resolution",
         scaleResolutionDownBy: 1,
-        maxBitrate: 25_000_000,
+        maxBitrate: 32_000_000,
       },
     ]);
   await expect
@@ -143,7 +147,9 @@ test("P2P 4K 影片：2160P 與原片以 maintain-resolution 送出 2160，改 1
     .toBe(2160);
   const heightSource = await inboundVideoHeight(viewer);
 
-  // (c) 改回 1080P：房主 scale=2 / maintain-framerate，收看端實際高度降回 >0 且 ≤1080
+  // (c) 改回 1080P：房主 scale=2，收看端實際高度降回 >0 且 ≤1080。
+  // P2P 有原片直送掛勾時第三層一律 maintain-resolution（passthrough-transcode.md §6，T-152 起不論開關），
+  // 所以 1080P 也不是 ADR 0004 的 maintain-framerate（轉發模式才是）。
   await panel.getByLabel("解析度").press("ArrowLeft"); // 2160P
   await panel.getByLabel("解析度").press("ArrowLeft"); // 1440P
   await panel.getByLabel("解析度").press("ArrowLeft"); // 1080P
@@ -152,9 +158,9 @@ test("P2P 4K 影片：2160P 與原片以 maintain-resolution 送出 2160，改 1
     .poll(() => hostVideoParameters(host))
     .toEqual([
       {
-        degradationPreference: "maintain-framerate",
+        degradationPreference: "maintain-resolution",
         scaleResolutionDownBy: 2,
-        maxBitrate: 25_000_000,
+        maxBitrate: 12_000_000,
       },
     ]);
   let height1080: number | null = null;

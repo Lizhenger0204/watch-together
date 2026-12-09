@@ -8,7 +8,12 @@ describe("relay hints on the host", () => {
   it("marks a relayed tier-3 viewer with the sent resolution and clears it when the path is direct", async () => {
     const host = new PassthroughHost();
     try {
-      host.setRoomTarget({ targetHeight: 1080, maxBitrate: 25_000_000 });
+      host.setRoomTarget({
+        targetHeight: 1080,
+        maxBitrate: 25_000_000,
+        level: "source",
+        allowOriginal: true,
+      });
       await host.setFile(fixture("h264-2160p-aac.mp4"));
       const h = harness("relay");
       host.hook.onPeerLink(h.link);

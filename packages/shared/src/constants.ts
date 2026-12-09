@@ -1,5 +1,5 @@
-/** protocol.md「版本紀錄」。3：原片直送與種子式散布（T-141～T-148，T-149 升版）。 */
-export const PROTOCOL_VERSION = 3;
+/** protocol.md「版本紀錄」。4：Quality 改為解析度＋畫質等級（T-151）。 */
+export const PROTOCOL_VERSION = 4;
 
 /** 舊資料頻道超出新房間畫質且當下無試轉時的即時轉播原因。 */
 export const ROOM_QUALITY_FALLBACK_REASON = "room-quality";

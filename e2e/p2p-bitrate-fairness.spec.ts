@@ -4,6 +4,7 @@ import {
   beginWatching,
   expectPeers,
   expectPlaying,
+  forceLiveTier,
   observePeers,
 } from "./p2p-media";
 import { playMovie, startLive } from "./p2p-room";
@@ -195,6 +196,8 @@ test("P2P 多收看者（模擬 Safari 僅支援 42e01f 與標準 Chrome）：�
     observePeers(standardChrome),
   ]);
   await restrictViewerToConstrainedBaseline(safariLike);
+  // 本測試比較第三層 RTP 的 profile、編碼器與位元率（T-152 起要先讓第二層不可用）。
+  await forceLiveTier(host);
 
   await host.goto("/");
   await enableEncoderStats(host);

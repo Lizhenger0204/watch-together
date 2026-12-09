@@ -3,6 +3,7 @@ import { expect, type Page } from "@playwright/test";
 import { submitJoin } from "./join-room";
 import { observePeers } from "./p2p-media";
 import { enablePtDebug, expectSynced, joinAndWatch } from "./passthrough-room";
+import { setRoomQuality } from "./passthrough-traffic";
 import { test } from "./room-pages";
 
 // BUG-005 綜合真 Chrome E2E（全部使用 e2e/fixtures/ 內建素材，不需要本機安裝 ffmpeg）：
@@ -41,6 +42,8 @@ async function startHostWithFile(
   await host.getByTestId("passthrough-switch").check();
   if (opts?.uploadMbps)
     await host.getByTestId("passthrough-upload").selectOption(opts.uploadMbps);
+  // 只有畫質等級「原片」才送原片（使用者 2026-12-09 決定）。
+  await setRoomQuality(host, { level: "原片" });
   await host.getByLabel("選擇影片").setInputFiles(filePath);
   await expect(host.getByText("檢查通過，可以播放。")).toBeVisible({
     timeout: 20_000,
@@ -136,7 +139,9 @@ test("影音起訖差距 ≤ 1 秒（晚 50 ms、短 50 ms）走原片直送；�
     timeout: 20_000,
   });
   await expect(
-    host.getByText(/這個片源無法原片直送（影音長度或起點差距超過 1 秒）/),
+    host.getByText(
+      /這個片源無法使用原片直送／轉碼（影音長度或起點差距超過 1 秒）/,
+    ),
   ).toBeVisible({
     timeout: 15_000,
   });

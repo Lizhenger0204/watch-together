@@ -1,4 +1,8 @@
 import {
+  bitrateForLevel,
+  sentVideoHeight,
+  sourceBitrateOrFallback,
+  transcodeQualityLevel,
   type ChatMessage,
   type ClientMessageOf,
   type Member,
@@ -11,6 +15,10 @@ import {
 } from "@project/shared";
 import type { ConnectionState } from "../../lib/signal";
 import { roomToken } from "../../lib/storage";
+import {
+  originalAllowed,
+  type RoomTarget,
+} from "../passthrough/host/source-quality";
 import {
   estimateTotalUploadBitrate,
   shouldWarnTotalUpload,
@@ -203,12 +211,36 @@ export function forgetRoomIdentity(roomId: string, token: string | null) {
 }
 
 /**
- * P2P 模式下房主要上傳的總量（bps）與是否該提醒（streaming.md §2「P2P 總頻寬保護」）。
- * `bitrate` 是每人實際位元率（`resolveQuality(...).maxBitrate`）。
- * 轉發只上傳一份、沒有收看者時不需要提示，回 null。
+ * 開播前每位收看者的預估上傳（bps，quality-levels.md §4）。是否送原片沿用選層的 `originalAllowed`
+ * （passthrough-transcode.md §1，含 FPS）：送原片時是原片平均位元率（不套第三層下限）；否則是房間等級在
+ * 實際送出高度的換算位元率（第二層參考值、第三層上限；「原片」等級以超高畫質換算）。
+ * `video` 是片源分析結果，還沒分析完或不能原片直送時為 null（視為不送原片）。
  */
-export function uploadHint(mode: Mode, bitrate: number, viewers: number) {
-  if (mode !== "p2p" || viewers <= 0) return null;
+export function perViewerUploadEstimate(
+  room: RoomTarget,
+  video: { height: number; frameRate: number } | null,
+  sourceBitrate: number | null,
+  sourceHeight: number | null,
+): number {
+  if (video && originalAllowed(video, room))
+    return sourceBitrateOrFallback(sourceBitrate);
+  return bitrateForLevel(
+    sentVideoHeight(sourceHeight ?? 0, room.targetHeight),
+    transcodeQualityLevel(room.level),
+  );
+}
+
+/**
+ * P2P 模式下房主要上傳的總量（bps）與是否該提醒（streaming.md §2「P2P 總頻寬保護」）。
+ * `bitrate` 是每人預估（`perViewerUploadEstimate`）；開播前所有人偏好同一層，所以可以乘人數。
+ * 直播中各路層級不同，呼叫端傳 null（不提示）。轉發只上傳一份、沒有收看者時不需要提示，回 null。
+ */
+export function uploadHint(
+  mode: Mode,
+  bitrate: number | null,
+  viewers: number,
+) {
+  if (mode !== "p2p" || viewers <= 0 || bitrate === null) return null;
   return {
     total: estimateTotalUploadBitrate(bitrate, viewers),
     warn: shouldWarnTotalUpload(bitrate, viewers),
