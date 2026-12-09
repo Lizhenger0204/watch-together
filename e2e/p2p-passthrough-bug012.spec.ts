@@ -106,22 +106,27 @@ test("房間畫質 1080P、試轉低於 1.2 倍速：即時轉播（轉碼試轉
 }) => {
   test.setTimeout(120_000);
   const { host, viewer } = await pages(newRoomPage);
-  // 讓試轉「看起來」很慢而不真的等：暖機段之後每次 flush 把房主的 performance.now() 往後撥 5 秒。
-  // 2 秒的時段量成 5 秒以上（≤ 0.4 倍），實際耗時不變，碰不到 15 秒的試轉逾時。
-  await host.addInitScript(() => {
-    let offset = 0;
-    let flushes = 0;
-    const now = performance.now.bind(performance);
-    performance.now = () => now() + offset;
-    const flush = VideoEncoder.prototype.flush;
-    VideoEncoder.prototype.flush = function (this: VideoEncoder) {
-      if (flushes++ > 0) offset += 5000;
-      return flush.call(this);
-    };
-  });
+  // 只注入試轉結果（0.4 倍速），不竄改全域時鐘：真的轉碼照常跑，其他計時（播放中監控、逾時）不受影響。
+  // 改寫開發伺服器送出的 transcode-store.ts 裡 trial() 的回傳式；原始碼改了就讓測試明確失敗。
+  let patched = false;
+  await host.route(
+    "**/src/features/passthrough/transcode/transcode-store.ts*",
+    async (route) => {
+      const response = await route.fetch();
+      const body = await response.text();
+      const trial =
+        /return elapsed > 0 \? media \/ \(elapsed \/ (?:1000|1e3)\) : Infinity;/;
+      patched ||= trial.test(body);
+      await route.fulfill({
+        response,
+        body: body.replace(trial, "return 0.4;"),
+      });
+    },
+  );
   const invite = await hostRoom(host, "h264-2160p-aac", () =>
     setRoomQuality(host, ROOM_1080P),
   );
+  expect(patched, "transcode-store.ts 的 trial() 回傳式已改寫").toBe(true);
   await joinLive(viewer, invite);
   await expect(viewer.getByTestId("viewer-tier")).toHaveText(
     "即時轉播（轉碼試轉速度不足）",
