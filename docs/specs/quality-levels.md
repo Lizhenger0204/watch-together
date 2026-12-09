@@ -41,6 +41,7 @@ P2P 的第三層**不論解析度一律** `degradationPreference = 'maintain-res
 - **實際上傳（畫質面板「實際上傳」，直播中）**：全房房主最近幾秒**實際交出去的位元組**換成 Mbps，不是媒體位元率：
   - 第一、二層：房主每次把一個訊框交給 `pt-data`（`RTCDataChannel.send`）就累加它的位元組數（含訊框標頭；`DataSender` 的 `onWire` → 環境的 `countSent` → `host/send-meter.ts` 的 `SendMeter.count`），每秒取樣全房累計值的差額，取最近 3 秒時間窗換成 Mbps。暫停、停在上水位或沒有要送的段時就是 0。
     - 計數在**交給 channel 的當下**記，不靠取樣時去讀各送出器：兩次取樣之間開啟、送出又關閉的 channel，以及一段送到一半就關閉的 channel，已交出的位元組都會算到；每個訊框只記一次，不會重複（第三輪複審）。
+    - 有收看者連線、建立每秒取樣計時器的當下就建立基準（`SendMeter.start`），第一個 tick 就回報這 1 秒交出的位元組；不會因為第一位收看者在第一個 tick 前送完就停而一直顯示 0（第四輪複審）。
     - 沒有任何收看者連線時停止取樣並歸零（`SendMeter.reset`），顯示回到「開播後依畫面與等級自動決定」。
   - 第三層：各收看者（P2P）或單一上傳（轉發）`outbound-rtp` 最近一次取樣的位元率加總（`room/sender-stats.ts`）。沒在送時是 0。統計跟著連線生命週期：某位收看者的 RTP 連線失敗（傳輸回報 `peerState: failed`、隨後 removePeer）或離開房間時清掉他的那筆。
   - 兩者相加顯示。還沒有任何連線時顯示「開播後依畫面與等級自動決定」。
@@ -56,3 +57,8 @@ P2P 的第三層**不論解析度一律** `degradationPreference = 'maintain-res
 - Windows 房主的 NVENC（第二層 WebCodecs 與第三層即時編碼）：QP 與位元率對應、試轉倍速、`targetBitrate` 下限是否做得到。
 - 真正經過 TURN 轉送（`relay` candidate）的第二層配速與 8 Mbps 閘門、第三層 TURN 下限 `min(解析度下限, 8 Mbps)`。
 - 跨裝置（不同機器、不同網路）時第三層實際的 `targetBitrate` 與實際送出位元率，以及畫質面板「實際上傳」與網路實際流量是否一致。
+- 寬音軌素材經 TURN 的第二層：TURN 分配呼叫目前不帶 `audioBps`（`host/engine-allocation.ts`、`budget/allocate.ts`），影像預估接近 8 Mbps 時音軌可能壓縮配速餘裕（第四輪複審建議，待測）。
+
+## 6. 播放中只降不升
+
+第二層的預估位元率在播放中更新時只會讓人降層，不會自動升回（passthrough-transcode.md §5「播放中只降不升」）。被降到第三層的收看者要等重選點：房主改房間畫質、改上傳頻寬設定、換片，或收看者重連／重新進房。房主想讓降層的人回到第二層，可以改變上傳頻寬設定（選同一個值不算變更）。
