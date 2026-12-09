@@ -17,7 +17,17 @@ export class SendMeter {
     this.total += bytes;
   }
 
-  /** 取樣一次並回傳最近 3 秒的送出位元率（bps）；第一次取樣只當起點，回傳 null。 */
+  /**
+   * 開始計時（引擎建立取樣計時器的當下）：之後交給頻道的位元組都算進第一個時間窗，
+   * 不會因為第一次取樣前就送完而漏算（第四輪複審）。
+   */
+  start(now: number) {
+    this.seen = this.total;
+    this.last = now;
+    this.samples = [];
+  }
+
+  /** 取樣一次並回傳最近 3 秒的送出位元率（bps）；沒有 `start` 過時第一次取樣只當起點，回傳 null。 */
   sample(now: number) {
     const bytes = this.total - this.seen;
     this.seen = this.total;

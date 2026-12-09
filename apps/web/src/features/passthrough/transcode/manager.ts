@@ -72,10 +72,9 @@ export class TranscodeManager {
   onSlow: (() => void) | null = null;
   /**
    * 播放中預估位元率（`source.bitrate`／`videoBitrate`）更新：一律重查 TURN 閘門；`rebalance` 為真
-   * （與上次分配時的值差 ≥ 15%）才重新分配預算；`lower` 為真（比上次分配時低 ≥ 15%）時，
-   * 先前因預算或 TURN 上限降到第三層的人可以重選。
+   * （與上次分配時的值差 ≥ 15%）才重新分配預算。播放中只降不升：預估回落不讓第三層的人重選。
    */
-  onEstimate: ((rebalance: boolean, lower: boolean) => void) | null = null;
+  onEstimate: ((rebalance: boolean) => void) | null = null;
   /**
    * 每份第二層版本「最後一次實際分配預算時」用的影像預估（15% 去抖的基準，passthrough-transcode.md §5）。
    * 試轉完成時以初始預估起算；之後引擎每次分配（`noteAllocated`，含 TURN 降層觸發的那次）都更新。
@@ -142,7 +141,7 @@ export class TranscodeManager {
       !(allocated > 0) ||
       Math.abs(next - allocated) / allocated >= ESTIMATE_STEP;
     ptLog("transcode estimate", current, next, rebalance);
-    this.onEstimate?.(rebalance, rebalance && next < allocated);
+    this.onEstimate?.(rebalance);
   }
 
   /** 引擎剛用目前的預估分配過預算：記下作為下一次 15% 比較的基準。 */

@@ -30,6 +30,16 @@ describe("SendMeter：第一、二層實際上傳量（quality-levels.md §4）"
     expect(meter.sample(6000)).toBe(1_000_000);
   });
 
+  it("計時器啟動時就建立基準：第一次取樣前送完的位元組算進第一個時間窗（第四輪複審）", () => {
+    const meter = new SendMeter();
+    meter.count(999_999); // 停表期間的計數不算
+    meter.start(0);
+    meter.count(26_669);
+    // 第一個 tick 就有數字，不是只當起點回傳 null（否則這 26,669 B 永遠不會顯示）。
+    expect(meter.sample(1000)).toBe(26_669 * 8);
+    expect(meter.sample(4000)).toBe(0);
+  });
+
   it("小塊送到一半頻道就關閉：已交給頻道的幀照樣計入，不重複計算（第三輪複審）", async () => {
     const channel = new FakeRtcDataChannel("pt-data");
     channel.open();

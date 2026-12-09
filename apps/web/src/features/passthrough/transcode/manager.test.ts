@@ -378,7 +378,7 @@ describe("TranscodeManager 播放中預估（T-151 第三輪複審）", () => {
     }
   });
 
-  it("15% 的基準是最後一次實際分配用的估計；明顯下降時標示 lower", async () => {
+  it("15% 的基準是最後一次實際分配用的估計；下降 ≥ 15% 也重新分配", async () => {
     // 4K「標準」參考 20 Mbps，試轉實測 20 Mbps ⇒ 預估 20 Mbps（低於安全上限，不被夾住）。
     const { manager, store } = await started(
       20e6,
@@ -387,8 +387,8 @@ describe("TranscodeManager 播放中預估（T-151 第三輪複審）", () => {
     );
     try {
       await vi.waitFor(() => expect(manager.source).not.toBeNull());
-      const calls: [boolean, boolean][] = [];
-      manager.onEstimate = (rebalance, lower) => calls.push([rebalance, lower]);
+      const calls: boolean[] = [];
+      manager.onEstimate = (rebalance) => calls.push(rebalance);
       const start = manager.source!.videoBitrate!;
       const measure = (bps: number) => {
         store.measuredVideoBitrate = bps;
@@ -396,13 +396,10 @@ describe("TranscodeManager 播放中預估（T-151 第三輪複審）", () => {
       };
       measure(start * 1.1); // 比試轉高 10%：不分配
       measure(start * 1.2); // 比上一段只高 9%，比試轉高 20%：分配
-      expect(calls).toEqual([
-        [false, false],
-        [true, false],
-      ]);
+      expect(calls).toEqual([false, true]);
       manager.noteAllocated(); // 引擎用 1.2 倍分配過
-      measure(start * 0.9); // 參考值夾回 20 Mbps，比 1.2 倍低 17%：分配且 lower
-      expect(calls.at(-1)).toEqual([true, true]);
+      measure(start * 0.9); // 參考值夾回 20 Mbps，比 1.2 倍低 17%：分配
+      expect(calls.at(-1)).toBe(true);
     } finally {
       manager.close();
     }

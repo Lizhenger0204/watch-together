@@ -116,14 +116,10 @@ export class PassthroughHost {
     );
     this.transcode.onChange = () => this.applySource();
     // 同一批估計更新：先讓所有經 TURN 而超過 8 Mbps 的人降層（期間擱置分配，免得拿還沒降層的人的預留
-    // 去判斷別人），最後才重新分配一次。
-    this.transcode.onEstimate = (rebalance, lower) => {
+    // 去判斷別人），最後才重新分配一次。播放中只降不升：預估回落也不讓第三層的人重選，等下一個重選點
+    // （改畫質、改上傳、換片、重連；passthrough-transcode.md §5），免得在門檻附近反覆換層、畫面一再中斷。
+    this.transcode.onEstimate = (rebalance) => {
       if (this.rebalancing) return;
-      if (lower) {
-        // 預估明顯下降：先前因預算或 TURN 上限降到第三層的人重選（applySource 的 retryLive）。
-        this.pendingRetryLive = true;
-        if (!this.view.analyzing && !this.transcode.pending) this.applySource();
-      }
       let moved = false;
       this.rebalancing = true;
       try {
@@ -354,6 +350,7 @@ export class PassthroughHost {
   /** 有連線時每秒量一次第一、二層實際上傳（send-meter.ts）；沒有連線時停表並清掉。 */
   private syncMeter() {
     if (this.sessions.size > 0) {
+      if (this.meterTimer === null) this.meter.start(this.env.now());
       this.meterTimer ??= this.env.setInterval(() => {
         const bps = this.meter.sample(this.env.now());
         if (this.view.sentBps !== bps) this.update({ sentBps: bps });
