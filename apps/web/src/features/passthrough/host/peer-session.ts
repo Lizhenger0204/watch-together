@@ -108,11 +108,6 @@ export class HostPeerSession {
     return this.data.sender;
   }
 
-  /** 目前的 `pt-data` 送出器（實際上傳量用，send-meter.ts）。 */
-  get dataSender() {
-    return this.data.sender;
-  }
-
   get currentEpoch() {
     return this.epoch;
   }

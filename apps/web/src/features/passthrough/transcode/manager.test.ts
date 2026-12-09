@@ -330,3 +330,81 @@ describe("TranscodeManager", () => {
     ).toBe(6_000_000);
   });
 });
+
+describe("TranscodeManager 播放中預估（T-151 第三輪複審）", () => {
+  async function started(
+    measured: number,
+    trial: Promise<number>,
+    level: "standard" | "ultra" = "ultra",
+  ) {
+    const m = await model("h264-2160p-aac.mp4");
+    const store = {
+      mime: 'video/mp4; codecs="avc1.640033"',
+      trial: () => trial,
+      startMonitor() {},
+      close() {},
+      measuredVideoBitrate: measured,
+      diagnostics: null,
+      setMaxVideoBitrate: vi.fn(),
+      onBitrate: null as (() => void) | null,
+    };
+    const manager = new TranscodeManager(
+      () => 1,
+      () => store as unknown as TranscodeStore,
+    );
+    manager.setTarget({
+      targetHeight: null,
+      maxBitrate: 45e6,
+      level,
+      allowOriginal: false,
+    });
+    manager.setSource(m, new SegmentStore(m));
+    return { manager, store };
+  }
+
+  it("試轉期間改上傳頻寬：第一份第二層預估用試轉完成當下的安全上限", async () => {
+    let complete!: (speed: number) => void;
+    const trial = new Promise<number>((resolve) => (complete = resolve));
+    const { manager, store } = await started(37e6, trial);
+    try {
+      expect(manager.pending).toBe(true);
+      manager.setUploadBps(20e6);
+      const [cap] = store.setMaxVideoBitrate.mock.calls[0]!;
+      complete(2.5);
+      await vi.waitFor(() => expect(manager.source).not.toBeNull());
+      expect(manager.source?.videoBitrate).toBe(cap);
+    } finally {
+      manager.close();
+    }
+  });
+
+  it("15% 的基準是最後一次實際分配用的估計；明顯下降時標示 lower", async () => {
+    // 4K「標準」參考 20 Mbps，試轉實測 20 Mbps ⇒ 預估 20 Mbps（低於安全上限，不被夾住）。
+    const { manager, store } = await started(
+      20e6,
+      Promise.resolve(2.5),
+      "standard",
+    );
+    try {
+      await vi.waitFor(() => expect(manager.source).not.toBeNull());
+      const calls: [boolean, boolean][] = [];
+      manager.onEstimate = (rebalance, lower) => calls.push([rebalance, lower]);
+      const start = manager.source!.videoBitrate!;
+      const measure = (bps: number) => {
+        store.measuredVideoBitrate = bps;
+        store.onBitrate?.();
+      };
+      measure(start * 1.1); // 比試轉高 10%：不分配
+      measure(start * 1.2); // 比上一段只高 9%，比試轉高 20%：分配
+      expect(calls).toEqual([
+        [false, false],
+        [true, false],
+      ]);
+      manager.noteAllocated(); // 引擎用 1.2 倍分配過
+      measure(start * 0.9); // 參考值夾回 20 Mbps，比 1.2 倍低 17%：分配且 lower
+      expect(calls.at(-1)).toEqual([true, true]);
+    } finally {
+      manager.close();
+    }
+  });
+});

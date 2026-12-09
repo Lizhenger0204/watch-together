@@ -1,33 +1,26 @@
 /**
- * 第一、二層的實際上傳量（T-151 審查 P2，streaming.md §2「實際上傳」）：引擎每秒取各連線 `pt-data`
- * 送出器已交給頻道的位元組，算出增量，取最近 3 秒的平均。暫停、觸及上水位停送時增量為 0，
- * 數字會在 3 秒內降到 0；換 config 換了送出器時從新送出器的 0 起算。上次取樣還在、這次已不在清單的
- * 送出器（頻道關閉、連線離開）照樣結算最後一次增量，不會少算關閉前送出的那一段。
+ * 第一、二層的實際上傳量（T-151 審查 P2，quality-levels.md §4「實際上傳」）：各連線 `pt-data` 的送出器
+ * 每幀交給頻道就加進引擎的累計位元組（含幀標頭）；引擎每秒取樣一次累計值，取最近 3 秒的平均。
+ * 以「交給頻道」計數，所以兩次取樣之間開了又關的頻道、小塊送到一半就關閉的頻道都算得到，也不會重複計算。
+ * 暫停、觸及上水位停送時增量為 0，數字會在 3 秒內降到 0。
  */
 export const SEND_WINDOW_MS = 3_000;
 
-interface Counted {
-  sentBytes: number;
-}
-
 export class SendMeter {
-  private seen = new WeakMap<Counted, number>();
-  /** 上次取樣看到的送出器：這次不在清單時再結算一次（收尾取樣）。 */
-  private tracked = new Set<Counted>();
+  /** 累計交給 `pt-data` 的位元組（`count` 累加）。 */
+  private total = 0;
+  private seen = 0;
   private last: number | null = null;
   private samples: { since: number; at: number; bytes: number }[] = [];
 
+  count(bytes: number) {
+    this.total += bytes;
+  }
+
   /** 取樣一次並回傳最近 3 秒的送出位元率（bps）；第一次取樣只當起點，回傳 null。 */
-  sample(now: number, senders: Iterable<Counted | null | undefined>) {
-    let bytes = 0;
-    const current = new Set<Counted>();
-    for (const sender of senders) if (sender) current.add(sender);
-    for (const sender of new Set([...this.tracked, ...current])) {
-      const prev = this.seen.get(sender) ?? 0;
-      bytes += Math.max(0, sender.sentBytes - prev);
-      this.seen.set(sender, sender.sentBytes);
-    }
-    this.tracked = current;
+  sample(now: number) {
+    const bytes = this.total - this.seen;
+    this.seen = this.total;
     const since = this.last;
     this.last = now;
     if (since === null) return null;
@@ -38,9 +31,10 @@ export class SendMeter {
     return span > 0 ? Math.round((total * 8 * 1000) / span) : null;
   }
 
+  /** 沒有連線時停表：之後重新起算（停表期間的計數不算進下一段）。 */
   reset() {
+    this.seen = this.total;
     this.last = null;
     this.samples = [];
-    this.tracked = new Set();
   }
 }

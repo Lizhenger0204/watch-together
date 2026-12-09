@@ -72,10 +72,14 @@ export class TranscodeManager {
   onSlow: (() => void) | null = null;
   /**
    * 播放中預估位元率（`source.bitrate`／`videoBitrate`）更新：一律重查 TURN 閘門；`rebalance` 為真
-   * （與上次分配時的值差 ≥ 15%）才重新分配預算。
+   * （與上次分配時的值差 ≥ 15%）才重新分配預算；`lower` 為真（比上次分配時低 ≥ 15%）時，
+   * 先前因預算或 TURN 上限降到第三層的人可以重選。
    */
-  onEstimate: ((rebalance: boolean) => void) | null = null;
-  /** 每份第二層版本上次重新分配時的影像預估（15% 去抖的基準）。 */
+  onEstimate: ((rebalance: boolean, lower: boolean) => void) | null = null;
+  /**
+   * 每份第二層版本「最後一次實際分配預算時」用的影像預估（15% 去抖的基準，passthrough-transcode.md §5）。
+   * 試轉完成時以初始預估起算；之後引擎每次分配（`noteAllocated`，含 TURN 降層觸發的那次）都更新。
+   */
   private readonly allocated = new WeakMap<PeerSource, number>();
 
   constructor(
@@ -133,13 +137,18 @@ export class TranscodeManager {
     if (next === current) return;
     source.videoBitrate = next;
     source.bitrate = this.mediaBitrate(next);
-    const allocated = this.allocated.get(source) ?? current;
+    const allocated = this.allocated.get(source) ?? 0;
     const rebalance =
       !(allocated > 0) ||
       Math.abs(next - allocated) / allocated >= ESTIMATE_STEP;
-    if (rebalance) this.allocated.set(source, next);
     ptLog("transcode estimate", current, next, rebalance);
-    this.onEstimate?.(rebalance);
+    this.onEstimate?.(rebalance, rebalance && next < allocated);
+  }
+
+  /** 引擎剛用目前的預估分配過預算：記下作為下一次 15% 比較的基準。 */
+  noteAllocated() {
+    const { source } = this;
+    if (source?.videoBitrate) this.allocated.set(source, source.videoBitrate);
   }
 
   setTarget(target: RoomTarget) {
@@ -299,11 +308,14 @@ export class TranscodeManager {
     };
     store.onRegenerate = () => {
       if (token !== this.token || !this.source) return;
+      const previous = this.source;
       this.source = {
-        ...this.source,
+        ...previous,
         config: this.nextConfig(),
-        videoMime: store.mime ?? this.source.videoMime,
+        videoMime: store.mime ?? previous.videoMime,
       };
+      const basis = this.allocated.get(previous);
+      if (basis) this.allocated.set(this.source, basis);
       this.onChange?.();
     };
     this.pending = true;
@@ -324,8 +336,9 @@ export class TranscodeManager {
         ptLog("transcode trial", speed.toFixed(2), this.describe(store));
         this.speed = speed;
         if (speed >= TRANSCODE.trialSpeed && store.mime) {
+          // 安全上限用試轉完成「當下」的值：試轉期間房主可能改了上傳頻寬（setUploadBps 只更新 store 的上限）。
           const videoBitrate = trialVideoBitrate(
-            encodeTarget,
+            this.encodeTarget(),
             store.measuredVideoBitrate,
           );
           // 第二層每個時段開頭都會強制編關鍵影格（passthrough.md §8），因此每一列都是可切入的入口段。
@@ -359,6 +372,7 @@ export class TranscodeManager {
             videoHeight: encodeTarget.height,
             videoLevel: encodeTarget.level,
           };
+          this.allocated.set(this.source, videoBitrate);
         } else
           this.fail(
             store.mime ? "transcode-trial-slow" : "transcode-error",

@@ -1,40 +1,75 @@
 import { describe, expect, it } from "vitest";
+import { FakeRtcDataChannel } from "../../transport/common/data-channel-fake";
+import { DataSender } from "./sender";
 import { SendMeter } from "./send-meter";
 
-describe("SendMeter：第一、二層實際上傳量（T-151 審查 P2）", () => {
-  it("加總各送出器的增量，取最近 3 秒平均；停送後 3 秒內降到 0", () => {
+describe("SendMeter：第一、二層實際上傳量（quality-levels.md §4）", () => {
+  it("累計交給頻道的位元組，取最近 3 秒平均；停送後 3 秒內降到 0", () => {
     const meter = new SendMeter();
-    const a = { sentBytes: 0 };
-    const b = { sentBytes: 0 };
-    expect(meter.sample(0, [a, b])).toBeNull();
-    a.sentBytes += 250_000;
-    b.sentBytes += 125_000;
+    expect(meter.sample(0)).toBeNull();
+    meter.count(250_000);
+    meter.count(125_000);
     // 1 秒送了 375 kB ⇒ 3 Mbps。
-    expect(meter.sample(1000, [a, b])).toBe(3_000_000);
-    a.sentBytes += 250_000;
-    expect(meter.sample(2000, [a, b])).toBe(2_500_000);
-    // 暫停：送出器不再前進。
-    expect(meter.sample(3000, [a, b])).toBeGreaterThan(0);
-    expect(meter.sample(4000, [a, b])).toBeGreaterThan(0);
-    expect(meter.sample(5000, [a, b])).toBe(0);
+    expect(meter.sample(1000)).toBe(3_000_000);
+    meter.count(250_000);
+    expect(meter.sample(2000)).toBe(2_500_000);
+    // 暫停：不再累加。
+    expect(meter.sample(3000)).toBeGreaterThan(0);
+    expect(meter.sample(4000)).toBeGreaterThan(0);
+    expect(meter.sample(5000)).toBe(0);
   });
 
-  it("關閉的送出器（這次不在清單）照樣結算關閉前送出的最後一段", () => {
+  it("停表（沒有連線）後重新起算，停表期間的計數不算進下一段", () => {
     const meter = new SendMeter();
-    const a = { sentBytes: 0 };
-    meter.sample(0, [a]);
-    a.sentBytes += 125_000; // 關閉前又送了 125 kB，接著頻道關閉、不在清單
-    expect(meter.sample(1000, [])).toBe(1_000_000);
-    a.sentBytes += 125_000; // 已移出追蹤，不再計入
-    expect(meter.sample(2000, [])).toBe(500_000);
+    meter.sample(0);
+    meter.count(125_000);
+    meter.reset();
+    meter.count(999_999);
+    expect(meter.sample(5000)).toBeNull();
+    meter.count(125_000);
+    expect(meter.sample(6000)).toBe(1_000_000);
   });
 
-  it("換了送出器（新 config）從 0 起算；沒有送出器時為 0", () => {
+  it("小塊送到一半頻道就關閉：已交給頻道的幀照樣計入，不重複計算（第三輪複審）", async () => {
+    const channel = new FakeRtcDataChannel("pt-data");
+    channel.open();
+    const sleeps: (() => void)[] = [];
     const meter = new SendMeter();
-    const old = { sentBytes: 9_000_000 };
-    meter.sample(0, [old]);
-    const next = { sentBytes: 125_000 };
-    expect(meter.sample(1000, [next, null])).toBe(1_000_000);
-    expect(meter.sample(2000, [])).toBe(500_000);
+    const sender = new DataSender(
+      channel,
+      65536,
+      {
+        now: () => 0,
+        sleep: () => new Promise<void>((resolve) => sleeps.push(resolve)),
+      },
+      undefined,
+      undefined,
+      (bytes) => meter.count(bytes),
+    );
+    sender.capBps = 40e6;
+    meter.sample(0);
+    sender.enqueue({
+      reqId: 1,
+      config: 1,
+      index: 0,
+      track: 0,
+      start: 0,
+      pieces: [0, 1],
+      load: async () => ({ bytes: new Uint8Array(256 * 1024), pieces: [] }),
+    });
+    for (let i = 0; i < 20 && !sleeps.length; i++)
+      await new Promise((r) => setImmediate(r));
+    const handed = channel.sent.reduce(
+      (sum, frame) => sum + (typeof frame === "string" ? 0 : frame.byteLength),
+      0,
+    );
+    expect(handed).toBeGreaterThan(0);
+    expect(handed).toBeLessThan(256 * 1024);
+    // 整塊還沒送完，sentBytes 仍是 0；實際上傳照交給頻道的量算。
+    expect(sender.sentBytes).toBe(0);
+    sender.stop();
+    channel.close();
+    sleeps.forEach((resolve) => resolve());
+    expect(meter.sample(1000)).toBe(handed * 8);
   });
 });

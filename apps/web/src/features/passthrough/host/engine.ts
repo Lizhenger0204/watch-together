@@ -117,8 +117,13 @@ export class PassthroughHost {
     this.transcode.onChange = () => this.applySource();
     // 同一批估計更新：先讓所有經 TURN 而超過 8 Mbps 的人降層（期間擱置分配，免得拿還沒降層的人的預留
     // 去判斷別人），最後才重新分配一次。
-    this.transcode.onEstimate = (rebalance) => {
+    this.transcode.onEstimate = (rebalance, lower) => {
       if (this.rebalancing) return;
+      if (lower) {
+        // 預估明顯下降：先前因預算或 TURN 上限降到第三層的人重選（applySource 的 retryLive）。
+        this.pendingRetryLive = true;
+        if (!this.view.analyzing && !this.transcode.pending) this.applySource();
+      }
       let moved = false;
       this.rebalancing = true;
       try {
@@ -350,8 +355,7 @@ export class PassthroughHost {
   private syncMeter() {
     if (this.sessions.size > 0) {
       this.meterTimer ??= this.env.setInterval(() => {
-        const senders = [...this.sessions.values()].map((s) => s.dataSender);
-        const bps = this.meter.sample(this.env.now(), senders);
+        const bps = this.meter.sample(this.env.now());
         if (this.view.sentBps !== bps) this.update({ sentBps: bps });
       }, 1000);
       return;
@@ -424,6 +428,7 @@ export class PassthroughHost {
     this.rebalancing = true;
     try {
       for (const session of this.sessions.values()) session.applyBudget();
+      this.transcode.noteAllocated();
     } finally {
       this.rebalancing = false;
     }
@@ -454,6 +459,7 @@ export class PassthroughHost {
       onSegment: (s, m) => this.swarm.announce(s, m),
       onAudit: (s, data, chunk) => this.swarm.auditData(s, data, chunk),
       paceSwarm: this.swarm.pace,
+      countSent: (bytes) => this.meter.count(bytes),
       onStatus: (s, m) => {
         this.swarm.status(s, m);
         this.waitGlue.onStatus(s.link.memberId, m, s.waitParticipant);

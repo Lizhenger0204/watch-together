@@ -72,4 +72,6 @@ export interface PeerEnv {
   ): void;
   onAudit?(session: HostPeerSession, data: unknown, chunk: number): void;
   paceSwarm?(bytes: number): Promise<void>;
+  /** `pt-data` 每幀交給頻道的位元組（房主「實際上傳」，send-meter.ts）。 */
+  countSent?(bytes: number): void;
 }
