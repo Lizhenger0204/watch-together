@@ -32,6 +32,10 @@
 
 - 第三層的 `encoderImplementation` 在本機量測中讀不到（Chrome 只在頁面正在擷取鏡頭／麥克風時才提供，streaming.md §2），硬體或軟體無法由統計判斷；依 §2 的 H.264 profile 排序，macOS 走 `42001f` 硬體 VideoToolbox。
 
+## 尚未驗證
+
+上面的數字都是 macOS 本機（VideoToolbox、同一台機器兩分頁直連）量的。Windows NVENC、真正經過 TURN 轉送、跨裝置時實際的 `targetBitrate` 與送出位元率**都還沒驗證**，列入 T-113（quality-levels.md §5）。
+
 ## 本機量測注意
 
 - **VPN 開著時本機兩分頁可能連不上**：Chrome 沒有鏡頭／麥克風權限時只用預設路由介面（例如 VPN 的 `utun`）收集 candidate，連自己都打不通。量測或跑 E2E 時給 context `permissions: ['camera', 'microphone']`，Chrome 才會列出所有網卡。
