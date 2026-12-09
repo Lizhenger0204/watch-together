@@ -45,7 +45,7 @@ function resolutionTier(height: number): ResolutionTier {
 
 /**
  * 第三層保底位元率下限（bps，使用者 2026-12-02 決定：720P ≥ 1、1080P ≥ 3、2K ≥ 6、4K ≥ 9 Mbps）。
- * 900P ≥ 2 Mbps（使用者 2026-12-09 決定，T-151）。經 TURN 時下限不超過 8 Mbps 上限（只對直連成立）。
+ * 900P ≥ 2 Mbps（使用者 2026-12-09 決定，T-151）。經 TURN 時下限取 min(解析度下限, 8 Mbps)（4K ≥ 9 Mbps 只適用直連）。
  */
 export const MIN_BITRATE_BY_TIER: Readonly<Record<ResolutionTier, number>> = {
   720: 1_000_000,

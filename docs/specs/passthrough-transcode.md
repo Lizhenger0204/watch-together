@@ -46,8 +46,10 @@
 - **預估位元率**（預算分配、`PeerSource.bitrate`、`config.videoBitrate`）：QP 模式事先不知道位元率，試轉後取 `min(安全上限, max(參考位元率, 試轉實測))`，再加原音軌平均位元率。只用實測會被片頭黑畫面低估。經 TURN 的人只有這個值 ≤ 8 Mbps 才能走第二層（passthrough.md §9）。
 - **播放中重新估計（審查 P1 修正，2026-12-09）**：試轉的值不能一直沿用（例如 720P 標準試轉得 4 Mbps，之後畫面變難壓、實際 9 Mbps，經 TURN 的人仍留在第二層、配速只有約 4.44 Mbps，緩衝會被吃光）。
   - 每轉完一段，以最近 5 段的實測影像位元率照同一公式重算 `min(安全上限, max(參考位元率, 實測))`；房主改上傳頻寬時也重算。
-  - 與目前值相差 ≥ 15% 才更新（避免來回抖動）。就地更新 `PeerSource.videoBitrate`／`bitrate`：不開新 config、不重新握手，已送出的 `config.videoBitrate` 不改。
-  - 更新後：經 TURN 的第二層收看者若超過 8 Mbps，改第三層（`config.reason = 'relay'`）；直連的人重新跑預算分配（passthrough.md §7），放不下的人照「第二層 → 第三層」降層。
+  - 每次都就地更新 `PeerSource.videoBitrate`／`bitrate`：不開新 config、不重新握手，已送出的 `config.videoBitrate` 不改。
+  - **TURN 8 Mbps 是硬上限，每次更新都用新值重查**（第二輪複審：試轉 7.10 → 實測 8.15 Mbps 只差 14.8%，也要立即處理）：經 TURN 的第二層收看者若超過 8 Mbps，改第三層（`config.reason = 'relay'`）。還在準備 init（`path` 階段）的人一樣重查，等完 init、發 config 前也再核對路徑與預估，不會發出閘門已關的第二層 config。
+  - **預算重新分配才用 15% 門檻去抖**：與上次分配時的值相差 ≥ 15%，或這批有人因 TURN 改層時，直連的人重新跑預算分配（passthrough.md §7），放不下的人照「第二層 → 第三層」降層。
+  - **同一批更新先降層、再分配一次**：所有經 TURN 而超過上限的人都改層後才分配，不拿還沒降層的人的預留去判斷別人（第二輪複審：上傳 40 Mbps、兩位 TURN＋一位直連時，直連不能被誤降）。
   - 安全上限仍是單人份預算（§4）；多人共用同一份轉碼時，總量由預算分配把關。
 - **實際上傳**：房主畫質面板顯示的是全房實際送出位元組（quality-levels.md §4），不是轉碼輸出的媒體位元率。
 - 配速照舊用每段實際大小算局部位元率 `b_k`（附錄 C §4），不用預估值。
@@ -56,7 +58,7 @@
 ## 6. 封裝、試轉與監控
 
 - **封裝**（`transcode/transcode-store.ts`）：timescale 90 kHz、沒有 B 幀（DTS = PTS），時長取相鄰差、最後一格補到時段終點；`avcC` 與 codec 字串取自編碼器輸出的 `decoderConfig`。介面與原片的 `SegmentStore` 相同（`PeerStore`）。房主公布一段前先把影像轉好（預轉排在收看端實際的 `req` 之後，快取命中直接回傳、同一段只轉一次），所以公布的大小與雜湊就是之後送出的位元組。
-- **試轉與監控**（`transcode/manager.ts`）：一種畫質只轉一份，**需要時才試轉**：全房第二層（§1）時一選片就試；否則等到有收看者要降到第二層才試，試轉期間這些人先等（最多 15 秒），不推到第三層。試轉先轉一段暖機（含編解碼器初始化，不計速度），再量 3 秒媒體，低於 1.2 倍速不啟用（等著的人改第三層）；播放中最近 10 秒低於 1.1 倍速持續 10 秒（同一段的失敗嘗試與成功嘗試一併計時），第二層的人改第三層，並釋放編解碼器。
+- **試轉與監控**（`transcode/manager.ts`）：一種畫質只轉一份，**需要時才試轉**：全房第二層（§1）時一選片就試；否則等到有收看者要降到第二層才試，試轉期間這些人先等（最多 15 秒），不推到第三層。試轉先轉一段暖機（含編解碼器初始化，不計速度），再量 3 秒媒體，低於 1.2 倍速不啟用（等著的人改第三層）；**試轉通過後才開始**監控播放中速度（`TranscodeStore.startMonitor`，試轉期間的慢不能用 `transcode-slow` 蓋掉試轉自己的 `transcode-trial-slow`），最近 10 秒低於 1.1 倍速持續 10 秒（同一段的失敗嘗試與成功嘗試一併計時），第二層的人改第三層，並釋放編解碼器。
 - **第二層不可用的原因**（`config.reason`；房主成員列表與收看端都顯示，房主開關區另顯示診斷字串供回報）：`transcode-decoder` 解碼器不支援片源設定、`transcode-decoder-no-output` 解碼器重試後仍未輸出畫面、`transcode-decoder-incomplete` 重試後仍只有部分畫面、`transcode-framerate` 片段表無法在目標 FPS 保留每段首格、`transcode-encoder` H.264 編碼器的候選都不接受（或沒有 `VideoEncoder`）、`transcode-error` 轉碼途中出錯（含單段超過 4 MiB）、`transcode-timeout` 試轉 15 秒未完成、`transcode-trial-slow` 試轉低於 1.2 倍速、`transcode-slow` 播放中變慢、`transcode-unavailable` 其他（如沒有 `OffscreenCanvas`）。
 - **降一層**：收看端 `fail`（`mse`、`append`、`quota`）、第 3 次 `quota`、入口估計 > 10 秒、定位 10 秒逾時、全房等待的降層，都照「第一層 → 可用的第二層 → 第三層」；收看端送 `fail` 後等房主的新 `config`，5 秒沒有下文才自己回第三層。`fail { reason: 'position' }` 照附錄 F §2 直接第三層。
 - **Quota 水位**：房主與收看端只在開始使用不同的 `config` 識別時重設 `LEAD_BYTES` 為 80 MiB，房主同時重設 quota 次數。同一 config 重新定位或重試原片時沿用既有水位與次數。

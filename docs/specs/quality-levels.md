@@ -24,7 +24,7 @@
   - `x-google-min-bitrate` = `min(minBitrate, maxBitrate)`；
   - `x-google-start-bitrate` = `min(max(minBitrate × 1.25, minBitrate), maxBitrate)`。
   只改房主本機 `setRemoteDescription`，不送給任何人。下限依**套用 answer 當下** video track 的實際送出高度計算。
-- **經 TURN 的例外（使用者 2026-12-09 決定）**：P2P 經 TURN 的收看者維持影像上限 8 Mbps（passthrough.md §9 `RELAY_MAX_BITRATE`），**下限不超過這個上限**。4K ≥ 9 Mbps 等下限只對直連的人成立；經 TURN 時寫入的下限是 `min(下限, 8 Mbps)`。房主判定改走 TURN 時，下限隨上限一起重新協商（見下一條）。轉發模式不受此例外影響（照轉發的上限）。
+- **經 TURN 的例外（使用者 2026-12-09 決定）**：P2P 經 TURN 的收看者維持影像上限 8 Mbps（passthrough.md §9 `RELAY_MAX_BITRATE`），**經 TURN 時下限取 `min(解析度下限, 8 Mbps)`：4K 的 9 Mbps 經 TURN 為 8 Mbps，1080P 經 TURN 仍是 3 Mbps**（4K ≥ 9 Mbps 只適用直連；協調者 2026-12-09 決議的寫法）。路徑在直連與 TURN 之間改變、使寫入的下限改變時重新協商（見下一條），TURN → 直連時升回 9 Mbps。轉發模式不受此例外影響（照轉發的上限）。
 - **直播中下限跟著改（P2P，審查 P2 修正）**：房主每次套用 answer 時記下寫入的下限。之後換畫質（`setQuality`）、換片或補回 video track，或某位收看者的路徑在直連與 TURN 之間改變，使寫入的下限值改變時（例如 1080P → 原片（4K 片源），3000 → 9000 kbps），就在**同一條連線、同一組 transceiver** 上重新協商一次，新的 answer 寫入新的下限。流程與 Safari 模式切換相同（§2「Safari 模式」）：新的 `negotiationId`、不 ICE restart、不換 track、房主不回報 `connecting`；還在等 answer 或 ICE 不通時先不協商，套用 answer 後或 ICE 連通時再判斷。只改上限（同一級距換等級）不重新協商，上限照舊由 `setParameters` 套用。
 - **限制**：
   - 此為 Chrome／libwebrtc 專有參數，只在套用 answer 時生效。
@@ -39,10 +39,10 @@ P2P 的第三層**不論解析度一律** `degradationPreference = 'maintain-res
 ## 4. 實際上傳與上傳提示（審查 P2 修正）
 
 - **實際上傳（畫質面板「實際上傳」，直播中）**：全房房主最近幾秒**實際交出去的位元組**換成 Mbps，不是媒體位元率：
-  - 第一、二層：各收看者 `pt-data`（`RTCDataChannel`）累計送出位元組（`DataSender.sentBytes`）的差額，取最近 3 秒時間窗（`host/send-meter.ts`，每秒取樣）加總。暫停、停在上水位或沒有要送的段時就是 0。
-  - 第三層：各收看者（P2P）或單一上傳（轉發）`outbound-rtp` 最近一次取樣的位元率加總（`room/sender-stats.ts`）。沒在送時是 0。
+  - 第一、二層：各收看者 `pt-data`（`RTCDataChannel`）累計送出位元組（`DataSender.sentBytes`）的差額，取最近 3 秒時間窗（`host/send-meter.ts`，每秒取樣）加總。暫停、停在上水位或沒有要送的段時就是 0。上次取樣還在、這次已關閉的送出器照樣結算最後一次增量（收尾取樣）。
+  - 第三層：各收看者（P2P）或單一上傳（轉發）`outbound-rtp` 最近一次取樣的位元率加總（`room/sender-stats.ts`）。沒在送時是 0。統計跟著連線生命週期：某位收看者的 RTP 連線失敗（傳輸回報 `peerState: failed`、隨後 removePeer）或離開房間時清掉他的那筆。
   - 兩者相加顯示。還沒有任何連線時顯示「開播後依畫面與等級自動決定」。
-- **單路預估（開播前的總上傳提醒，§2「P2P 總頻寬保護」）**：只用房間設定換算，不用量測值（`perViewerUploadEstimate`）：
-  - 開關開啟、等級「原片」、解析度「原片」或不低於片源：原片平均位元率（含音軌）；
-  - 否則：房間等級在實際送出高度的換算位元率（第二層的參考值、第三層的上限）；開關關閉或解析度低於片源時，等級「原片」以「超高畫質」換算。
-  開播前所有收看者偏好同一層，所以全房預估 = 單路預估 × 收看人數。**直播中**各路的層可能不同（混合第一、二、三層時每路成本不同），不再用人數相乘，只看上面的「實際上傳」。
+- **單路預估（開播前的總上傳提醒，§2「P2P 總頻寬保護」）**：只用房間設定與片源分析結果換算，不用量測值（`HostSession.uploadEstimate` → `perViewerUploadEstimate`）：
+  - **是否送原片與選層共用同一個判斷** `originalAllowed`（`host/source-quality.ts`，passthrough-transcode.md §1：開關開啟、等級「原片」、解析度與 FPS 不低於片源）。成立時是原片平均位元率（含音軌，**不套第三層下限**：可送原片的 4K、平均 2 Mbps 估 2 Mbps）。
+  - 否則：房間等級在實際送出高度的換算位元率（第二層的參考值、第三層的上限）；等級「原片」以「超高畫質」換算。片源還沒分析完或不能原片直送時視為不送原片。
+  開播前所有收看者偏好同一層，所以全房預估 = 單路預估 × 收看人數。**只在開播前（尚未開播、等待收看者）顯示**，播放設定側欄與房間頁的提醒都一樣；**直播中**各路的層可能不同（混合第一、二、三層時每路成本不同），不再用人數相乘、不顯示預估，只看上面的「實際上傳」。

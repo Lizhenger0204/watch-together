@@ -158,7 +158,7 @@ Windows、多位收看者、實際送滿 8 Mbps、分頁在背景時的表現列
 - 房間只記住**檔位**（protocol.md 的 `Quality`）。實際編碼參數由房主端 `resolveQuality(quality, sourceBitrate, sourceHeight?)` 算出 `EncodingTarget { targetHeight | null, maxBitrate, minBitrate, maxFramerate | null }` 再交給第三層傳輸層。`targetHeight: null` 代表「原片」解析度（不縮放）；**不可**在房間層先換成片源高度，否則換片時傳輸層會拿新 track 的高度配舊的目標高度（§9）。
 - **第三層保底位元率換算、下限與上傳顯示（T-151）**：見 [quality-levels.md](quality-levels.md)（從本節搬出）。重點：
   - 依實際送出高度級距與畫質等級換算第三層 `maxBitrate`；保底下限 720P ≥ 1、900P ≥ 2、1080P ≥ 3、2K ≥ 6、4K ≥ 9 Mbps，以本機 answer SDP 的 `x-google-min-bitrate` 實作。
-  - **經 TURN 的例外**：經 TURN 的收看者維持 8 Mbps 上限，下限不超過上限（下限只對直連的人成立）。
+  - **經 TURN 的例外**：經 TURN 的收看者維持 8 Mbps 上限，經 TURN 時下限取 `min(解析度下限, 8 Mbps)`：4K 的 9 Mbps 經 TURN 為 8 Mbps，1080P 經 TURN 仍是 3 Mbps（4K ≥ 9 Mbps 只適用直連）；直連↔TURN 改變時重新協商。
   - P2P 直播中下限改變時在同一條連線重新協商；轉發（WHIP）不能重新協商，下限停在開播時的值（已知限制）。
   - 畫質面板「實際上傳」是全房實際送出位元組（第一、二層 `pt-data` 3 秒時間窗＋第三層 `outbound-rtp` 加總）；開播前的總上傳提醒用單路預估 × 人數。
 - 調整時房主送 `room:update { quality }`，收到 `room:updated` 後對現有傳輸 `setQuality(encodingTarget)`（`setParameters`，不重建連線）。開播、停播、切換傳送方式或斷線同步中暫時停用畫質面板。
@@ -215,8 +215,8 @@ Windows、多位收看者、實際送滿 8 Mbps、分頁在背景時的表現列
 ### P2P 總頻寬保護
 
 - 一般 3 位收看者，上限 7 位。
-- **開播前**（尚未開播或等待收看者）：預估總上傳量 = 單路預估（`perViewerUploadEstimate`：可送原片時是原片位元率，否則是等級換算位元率；不用量測值）× 收看人數；超過 60 Mbps 時提示房主調低畫質或改用「轉發」模式，但不強制。
-- **直播中**：各路的層可能不同，每路成本不同，不再用人數相乘；畫質面板顯示全房「實際上傳」（quality-levels.md §4）。
+- **開播前**（尚未開播或等待收看者）：預估總上傳量 = 單路預估（`perViewerUploadEstimate`：是否送原片與選層共用 `originalAllowed`，送原片時是原片平均位元率、不套第三層下限，否則是等級換算位元率；不用量測值）× 收看人數；超過 60 Mbps 時提示房主調低畫質或改用「轉發」模式，但不強制。
+- **直播中**：各路的層可能不同，每路成本不同，不再用人數相乘、側欄與房間頁都不顯示預估；畫質面板顯示全房「實際上傳」（quality-levels.md §4）。
 - 轉發模式只上傳一路、只編碼一次，與人數無關。Cloudflare Realtime 文件沒有寫單一 track 的位元率或解析度上限；計費只算 Cloudflare 送出的流量（4K 25 Mbps 約每位收看者每小時 11 GB）。見 ADR 0004 實測 4。
 
 ### 實作位置
