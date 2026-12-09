@@ -12,7 +12,7 @@ import {
 import { observeVideoSegments, videoSegments } from "./passthrough-fps";
 import { test } from "./room-pages";
 
-const ORIGINAL = { height: "原片", level: "標準", fps: "原片" };
+const ORIGINAL = { height: "原片", level: "原片", fps: "原片" };
 const DOWNGRADE_REASONS = new Set([
   "room-quality",
   "transcode-pending",
@@ -109,7 +109,7 @@ for (const scenario of [
     await armQualityTraffic(host);
     await setRoomQuality(
       host,
-      scenario.fpsOnly ? { fps: "24 FPS" } : { height: "1080P" },
+      scenario.fpsOnly ? { fps: "24 FPS" } : { height: "1080P", level: "標準" },
       async (panel) => {
         await panel.screenshot({ path: info.outputPath("2-room-quality.png") });
       },

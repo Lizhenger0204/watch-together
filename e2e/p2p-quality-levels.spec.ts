@@ -4,11 +4,13 @@ import { expect, type Page } from "@playwright/test";
 import { submitJoin } from "./join-room";
 import { observePeers } from "./p2p-media";
 import { enablePtDebug, joinAndWatch } from "./passthrough-room";
+import { setRoomQuality } from "./passthrough-traffic";
 import { test } from "./room-pages";
 
 // T-151＋T-152 真 Chrome E2E：
 // 1. T-152：原片直送開關關閉時不送原片，但仍走第二層轉碼（WebCodecs＋DataChannel＋MSE），房主顯示實際送出 Mbps。
-// 2. T-152＋T-151：開關關閉且第二層不可用時退到第三層，SDP 帶入解析度保底下限並回報即時送出 Mbps。
+// 2. T-152＋T-151：開關關閉且第二層不可用時退到第三層，SDP 帶入解析度保底下限並回報即時送出 Mbps；
+//    直播中改到「原片」（4K）時同一條連線重新協商，下限換成 9000 kbps。
 // 3. T-151：四個畫質等級（最低／標準／高／超高畫質）在 WebCodecs quantizer 下輸出位元率隨等級遞增。
 
 const clip4k = [
@@ -96,7 +98,7 @@ test("T-152：原片直送開關關閉時即使房間畫質選「原片」也不
   );
 });
 
-test("T-152＋T-151：原片直送關閉且第二層不可用時退到第三層，SDP 帶 1080P 保底下限並顯示即時送出 Mbps", async ({
+test("T-152＋T-151：原片直送關閉且第二層不可用時退到第三層，SDP 帶 1080P 保底下限、顯示實際上傳，直播中改原片重新協商成 4K 下限", async ({
   newRoomPage,
 }) => {
   test.setTimeout(120_000);
@@ -146,13 +148,40 @@ test("T-152＋T-151：原片直送關閉且第二層不可用時退到第三層�
   expect(remoteSdps[0]).toContain("x-google-min-bitrate=3000");
   expect(remoteSdps[0]).toContain("x-google-start-bitrate=");
 
-  // 驗證房主畫質面板顯示第三層即時送出位元率。
+  // 驗證房主畫質面板顯示第三層實際上傳。
   await host.getByRole("button", { name: /^畫質/ }).click();
   const panel = host.getByRole("dialog", { name: "畫質" });
   await expect(panel.getByTestId("actual-send-bitrate")).toHaveText(
     /\d+(\.\d)? Mbps/,
     { timeout: 15_000 },
   );
+  await host.keyboard.press("Escape");
+
+  // 直播中改到「原片」解析度（4K 片源）：同一條連線重新協商，answer 換成 4K 下限。
+  await setRoomQuality(host, { height: "原片" });
+  await expect
+    .poll(
+      () =>
+        host.evaluate(() =>
+          window.observedPeers
+            .filter((pc) => pc.signalingState !== "closed")
+            .map((pc) => pc.remoteDescription?.sdp ?? ""),
+        ),
+      { timeout: 15_000 },
+    )
+    .toEqual([expect.stringContaining("x-google-min-bitrate=9000")]);
+  // 重新協商不打斷畫面：收看端仍是同一條第三層連線，解析度升到 4K。
+  await expect
+    .poll(
+      () =>
+        viewer
+          .locator("video")
+          .evaluate((v: HTMLVideoElement) =>
+            v.srcObject instanceof MediaStream ? v.videoHeight : 0,
+          ),
+      { timeout: 20_000 },
+    )
+    .toBe(2160);
 });
 
 test("T-151：WebCodecs 四個畫質等級（最低／標準／高／超高畫質）的實測位元率遞增", async ({

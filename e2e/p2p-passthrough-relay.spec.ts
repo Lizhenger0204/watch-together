@@ -49,15 +49,9 @@ async function recordBitrates(page: Page) {
   });
 }
 
-/** 房間畫質等級從標準調到超高畫質（測試片 180P 屬 ≤ 720P 級距，第三層對應 10 Mbps，高於中繼上限 8 Mbps）。 */
+/** 房間畫質等級設為超高畫質（測試片 180P 屬 ≤ 720P 級距，第三層對應 10 Mbps，高於中繼上限 8 Mbps）。 */
 async function roomLevelUltra(host: Page) {
-  await host.getByRole("button", { name: /^畫質/ }).click();
-  const panel = host.getByRole("dialog", { name: "畫質" });
-  const level = panel.getByLabel("畫質等級");
-  await level.press("ArrowRight"); // 高
-  await level.press("ArrowRight"); // 超高畫質
-  await expect(level).toHaveAttribute("aria-valuetext", "超高畫質");
-  await host.keyboard.press("Escape");
+  await setRoomQuality(host, { level: "超高畫質" });
 }
 
 const HINT = "你的網路無法和房主直接連線，正透過中繼伺服器觀看，畫質改為";

@@ -7,6 +7,7 @@ import { openSource } from "../apps/web/src/features/passthrough/host/source-mod
 import { submitJoin } from "./join-room";
 import { observePeers } from "./p2p-media";
 import { enablePtDebug, expectSynced } from "./passthrough-room";
+import { setRoomQuality } from "./passthrough-traffic";
 import { test } from "./room-pages";
 
 // BUG-008 回歸 E2E（真 Chrome）：
@@ -168,6 +169,8 @@ test("真實流程順序：收看者先在房等開播、先選片再開開關�
     timeout: 20_000,
   });
   await host.getByTestId("passthrough-switch").check();
+  // 只有畫質等級「原片」才送原片（使用者 2026-12-09 決定）。
+  await setRoomQuality(host, { level: "原片" });
   await host.locator("video").evaluate((v: HTMLVideoElement) => {
     v.loop = true;
   });
@@ -248,6 +251,7 @@ test("帶音訊 Lacing 的 MKV 正常原片直送；不支援片源時房主開�
       timeout: 15_000,
     });
     await expect(host.getByTestId("passthrough-source-issue")).toBeHidden();
+    await setRoomQuality(host, { level: "原片" });
     await host.locator("video").evaluate((v: HTMLVideoElement) => {
       v.loop = true;
     });
