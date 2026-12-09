@@ -23,7 +23,6 @@ import {
   forgetRoomIdentity,
   formatMbps,
   roomExit,
-  perViewerUploadEstimate,
   uploadHint,
 } from "../features/room/room-state";
 import { SwarmRelaySetting } from "../features/room/SwarmRelaySetting";
@@ -115,19 +114,13 @@ function HostView({
     passthrough.sentBps === null && session.actualSendBps === null
       ? null
       : (passthrough.sentBps ?? 0) + (session.actualSendBps ?? 0);
-  const bitrate = view.room
-    ? perViewerUploadEstimate(
-        view.room.quality,
-        session.passthrough,
-        sourceBitrate,
-        sourceHeight,
-      )
-    : 0;
+  // 開播前的總上傳預估（單路預估 × 人數）；直播中各路層級不同，只看畫質面板的實際上傳（quality-levels.md §4）。
+  const beforeLive = phase === "idle" || phase === "waiting";
+  const bitrate = view.room && beforeLive ? host.uploadEstimate() : null;
   const upload = view.room
     ? uploadHint(view.room.mode, bitrate, viewers)
     : null;
-  const showUploadWarn =
-    (phase === "idle" || phase === "waiting") && Boolean(upload?.warn);
+  const showUploadWarn = beforeLive && Boolean(upload?.warn);
   const hasStageNotices =
     phase === "waiting" ||
     phase === "switching" ||

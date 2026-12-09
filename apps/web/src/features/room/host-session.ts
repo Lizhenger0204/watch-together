@@ -16,9 +16,7 @@ import {
   type CreateHostTransport,
   type HostTransport,
   type TransportSignal,
-  type TransportStats,
 } from "../transport";
-import { targetFramerate } from "./encoder-health";
 import { SenderStats } from "./sender-stats";
 import { HostSessionFlows } from "./host-session-flows";
 import { QualityRequests } from "./host-session-quality";
@@ -75,7 +73,7 @@ export class HostSession extends HostSessionFlows {
   protected serverLive = false;
   protected readonly titles: TitleSync;
   private readonly qualityRequests: QualityRequests;
-  private readonly encoderHealth: SenderStats;
+  protected readonly encoderHealth: SenderStats;
   private viewers = new Set<string>();
   protected transport: HostTransport | null = null;
   /** 最後一次交給傳輸的各 kind track。 */
@@ -224,10 +222,6 @@ export class HostSession extends HostSessionFlows {
     this.error = null;
     this.qualityRequests.request(quality);
     this.publish();
-  }
-
-  protected resetEncoderHealth(): void {
-    this.encoderHealth.reset();
   }
 
   clearError(): void {
@@ -503,18 +497,6 @@ export class HostSession extends HostSessionFlows {
       this.applied = { ...this.applied, [kind]: next[kind] };
       this.transport.replaceTrack(kind, next[kind]);
     }
-  }
-
-  protected handleStats(stats: TransportStats & { memberId?: string }) {
-    if (!this.serverLive || !this.transport) return;
-    const maxFramerate =
-      this.appliedTarget?.maxFramerate ?? this.encodingTarget().maxFramerate;
-    const sourceFps = this.applied.video?.getSettings?.().frameRate;
-    this.encoderHealth.observe(
-      stats.memberId ?? "relay",
-      stats,
-      targetFramerate(maxFramerate, sourceFps),
-    );
   }
 
   protected dropTransport() {

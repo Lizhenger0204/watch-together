@@ -74,7 +74,18 @@ export function exceedsTarget(quality: DeliveredQuality, target: RoomTarget) {
   );
 }
 
+/**
+ * 這個片源（高度與 FPS）在房間畫質下可以送原片（passthrough-transcode.md §1）：選層與開播前的上傳預估
+ * （room-state.ts `perViewerUploadEstimate`）共用這一個判斷。
+ */
+export function originalAllowed(
+  video: { height: number; frameRate: number },
+  target: RoomTarget,
+): boolean {
+  return !exceedsTarget({ ...video, level: "source" }, target);
+}
+
 /** 房間畫質低於原片（或不允許送原片）：絕不送原片，全房先試第二層。 */
 export function belowSource(model: SourceModel, target: RoomTarget): boolean {
-  return exceedsTarget(sourceQuality(model), target);
+  return !originalAllowed(sourceQuality(model), target);
 }

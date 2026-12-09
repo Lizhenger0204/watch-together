@@ -3,6 +3,7 @@ import {
   type ClientMessageOf,
   type EncodingTarget,
   type Member,
+  type MemberState,
   type Mode,
   type Quality,
   type ServerMessage,
@@ -177,8 +178,17 @@ export class FakeTransport implements HostTransport {
     this.stateHandlers.add(handler);
     return () => void this.stateHandlers.delete(handler);
   }
-  onPeerState() {
-    return () => {};
+  private readonly peerStateHandlers = new Set<
+    (peer: { memberId: string; state: MemberState }) => void
+  >();
+  onPeerState(
+    handler: (peer: { memberId: string; state: MemberState }) => void,
+  ) {
+    this.peerStateHandlers.add(handler);
+    return () => void this.peerStateHandlers.delete(handler);
+  }
+  emitPeerState(peer: { memberId: string; state: MemberState }) {
+    this.peerStateHandlers.forEach((handler) => handler(peer));
   }
   onStats(handler: (stats: TransportStats & { memberId?: string }) => void) {
     this.statsHandlers.add(handler);

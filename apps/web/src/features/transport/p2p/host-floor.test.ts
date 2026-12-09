@@ -69,3 +69,51 @@ it("級距不變（1080P 標準 → 1080P 高）不重新協商", async () => {
   await flush();
   expect(offers(h)).toBe(1);
 });
+
+it("直連 ↔ TURN（有原片直送掛勾）：4K 下限 9000 → 經 TURN min(9000, 8000) → 回直連升回 9000", async () => {
+  const h = makeHost(undefined, {
+    quality: UHD,
+    passthrough: { onPeerLink: () => {} },
+  });
+  await h.host.start();
+  h.signal.request();
+  await flush();
+  answer(h);
+  await flush();
+  const pc = h.connections[0]!;
+  pc.selectedPair = { local: "host", remote: "srflx" };
+  pc.setIceConnectionState("connected");
+  await flush();
+  expect(pc.remoteDescription?.sdp).toContain("x-google-min-bitrate=9000");
+
+  pc.fireSelectedCandidatePairChange({ local: "relay", remote: "host" });
+  await flush();
+  expect(offers(h)).toBe(2);
+  answer(h);
+  await flush();
+  expect(pc.remoteDescription?.sdp).toContain("x-google-min-bitrate=8000");
+
+  pc.fireSelectedCandidatePairChange({ local: "host", remote: "srflx" });
+  await flush();
+  expect(offers(h)).toBe(3);
+  answer(h);
+  await flush();
+  expect(pc.remoteDescription?.sdp).toContain("x-google-min-bitrate=9000");
+});
+
+it("1080P 經 TURN：下限仍是 3000（低於 8 Mbps 上限，不重新協商）", async () => {
+  const h = makeHost(undefined, { passthrough: { onPeerLink: () => {} } });
+  await h.host.start();
+  h.signal.request();
+  await flush();
+  answer(h);
+  await flush();
+  const pc = h.connections[0]!;
+  pc.selectedPair = { local: "host", remote: "srflx" };
+  pc.setIceConnectionState("connected");
+  await flush();
+  pc.fireSelectedCandidatePairChange({ local: "relay", remote: "host" });
+  await flush();
+  expect(offers(h)).toBe(1);
+  expect(pc.remoteDescription?.sdp).toContain("x-google-min-bitrate=3000");
+});

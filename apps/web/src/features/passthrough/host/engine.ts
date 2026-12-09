@@ -34,7 +34,11 @@ import { HostPeerSession, type PeerSource } from "./peer-session";
 import { SegmentStore } from "./segment-store";
 import { SendMeter } from "./send-meter";
 import { openSource } from "./source-model";
-import { sameRoomTarget, type RoomTarget } from "./source-quality";
+import {
+  sameRoomTarget,
+  sourceQuality,
+  type RoomTarget,
+} from "./source-quality";
 
 export type { MemberTier, PassthroughHostView } from "./engine-view";
 
@@ -111,15 +115,30 @@ export class PassthroughHost {
       createTranscodeStore,
     );
     this.transcode.onChange = () => this.applySource();
-    this.transcode.onEstimate = () => {
-      for (const session of this.sessions.values()) session.recheckRelay();
-      this.rebalance();
+    // 同一批估計更新：先讓所有經 TURN 而超過 8 Mbps 的人降層（期間擱置分配，免得拿還沒降層的人的預留
+    // 去判斷別人），最後才重新分配一次。
+    this.transcode.onEstimate = (rebalance) => {
+      if (this.rebalancing) return;
+      let moved = false;
+      this.rebalancing = true;
+      try {
+        for (const session of this.sessions.values())
+          moved = session.recheckRelay() || moved;
+      } finally {
+        this.rebalancing = false;
+      }
+      if (rebalance || moved) this.rebalance();
     };
     // 播放中變慢：第二層的人一律改第三層（BUG-012：畫質低於片源時不改送原片）。
     this.transcode.onSlow = () => {
       for (const s of this.sessions.values())
         if (s.tier === "transcode") s.fallback("transcode-slow");
     };
+  }
+
+  /** 片源分析結果的影像高度與 FPS（開播前上傳預估用）；還沒分析完或不能原片直送時 null。 */
+  get sourceVideo(): { height: number; frameRate: number } | null {
+    return this.source ? sourceQuality(this.source.model) : null;
   }
 
   /**

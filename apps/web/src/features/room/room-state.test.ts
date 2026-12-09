@@ -441,38 +441,62 @@ describe("uploadHint（P2P 總頻寬保護，streaming.md §2）", () => {
     expect(uploadHint("relay", 15_000_000, 20)).toBeNull();
     expect(uploadHint("p2p", 15_000_000, 0)).toBeNull();
   });
-  test("每人預估：可送原片時是原片位元率，否則是等級換算位元率（不用量測值）", () => {
+  test("每人預估沿用選層判斷（originalAllowed）：可送原片時是原片平均位元率，否則是等級換算位元率", () => {
     const original = {
-      height: "source",
+      targetHeight: null,
+      maxBitrate: 9_000_000,
+      maxFramerate: null,
       level: "source",
-      fps: "source",
+      allowOriginal: true,
     } as const;
-    // 開關開啟、等級原片：送原片，估原片平均位元率。
-    expect(perViewerUploadEstimate(original, true, 15_000_000, 1080)).toBe(
-      15_000_000,
+    const uhd = { height: 2160, frameRate: 24 };
+    // 可送原片的 4K、平均 2 Mbps：估 2 Mbps（不套第三層 9 Mbps 下限），7 人 14 Mbps 不提醒。
+    expect(perViewerUploadEstimate(original, uhd, 2_000_000, 2160)).toBe(
+      2_000_000,
     );
-    // 開關關閉：原片等級以超高畫質換算（1080P 20 Mbps）。
-    expect(perViewerUploadEstimate(original, false, 15_000_000, 1080)).toBe(
-      20_000_000,
-    );
-    // 解析度低於片源：原片等級也以超高畫質換算（720P 10 Mbps）。
+    expect(uploadHint("p2p", 2_000_000, 7)).toEqual({
+      total: 14_000_000,
+      warn: false,
+    });
+    // 等級「原片」但 FPS 上限低於片源：選層會轉碼，預估也走等級換算（原片 → 超高畫質，4K 45 Mbps）。
     expect(
       perViewerUploadEstimate(
-        { ...original, height: 720 },
-        true,
-        15_000_000,
-        1080,
+        { ...original, maxFramerate: 24 },
+        { height: 2160, frameRate: 60 },
+        2_000_000,
+        2160,
       ),
-    ).toBe(10_000_000);
-    // 一般等級：依實際送出高度換算（1080P 標準 8 Mbps）。
+    ).toBe(45_000_000);
+    // 開關關閉：原片等級以超高畫質換算。
     expect(
       perViewerUploadEstimate(
-        { height: 1080, level: "standard", fps: 30 },
-        true,
+        { ...original, allowOriginal: false },
+        uhd,
+        2_000_000,
+        2160,
+      ),
+    ).toBe(45_000_000);
+    // 解析度低於片源：1080P 超高畫質 20 Mbps。
+    expect(
+      perViewerUploadEstimate(
+        { ...original, targetHeight: 1080 },
+        uhd,
+        2_000_000,
+        2160,
+      ),
+    ).toBe(20_000_000);
+    // 一般等級：1080P 標準 8 Mbps；片源還沒分析完（null）時視為不送原片。
+    expect(
+      perViewerUploadEstimate(
+        { ...original, targetHeight: 1080, level: "standard" },
+        null,
         2_000_000,
         1080,
       ),
     ).toBe(8_000_000);
+  });
+  test("直播中（bitrate 為 null）不提示預估", () => {
+    expect(uploadHint("p2p", null, 7)).toBeNull();
   });
   test("formatMbps", () => {
     expect(formatMbps(18_000_000)).toBe("18 Mbps");

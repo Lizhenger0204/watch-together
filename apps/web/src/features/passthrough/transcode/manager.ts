@@ -37,7 +37,7 @@ export const FALLBACK_TARGET = {
   maxVideoBitrate: RELAY_MAX_BITRATE,
 } as const;
 const TRIAL_TIMEOUT_MS = 15_000;
-/** 播放中實測預估與目前值差超過這個比例才更新（避免每段都重新分配）。 */
+/** 播放中實測預估與上次分配時的值差超過這個比例才重新分配預算（避免每段都重新分配）。 */
 const ESTIMATE_STEP = 0.15;
 
 /** 第二層不能用的原因：`reason` 是原因碼，`detail` 是給房主回報用的診斷字串。 */
@@ -70,8 +70,13 @@ export class TranscodeManager {
   pending = false;
   onChange: (() => void) | null = null;
   onSlow: (() => void) | null = null;
-  /** 播放中預估位元率（`source.bitrate`／`videoBitrate`）更新：要重新分配、重查 TURN 閘門。 */
-  onEstimate: (() => void) | null = null;
+  /**
+   * 播放中預估位元率（`source.bitrate`／`videoBitrate`）更新：一律重查 TURN 閘門；`rebalance` 為真
+   * （與上次分配時的值差 ≥ 15%）才重新分配預算。
+   */
+  onEstimate: ((rebalance: boolean) => void) | null = null;
+  /** 每份第二層版本上次重新分配時的影像預估（15% 去抖的基準）。 */
+  private readonly allocated = new WeakMap<PeerSource, number>();
 
   constructor(
     private readonly nextConfig: () => number,
@@ -113,8 +118,9 @@ export class TranscodeManager {
 
   /**
    * 播放中依最近轉出幾段的實測更新預估（passthrough-transcode.md §5）：試轉只量片頭，之後畫面變難壓時
-   * 預留與 TURN 閘門要跟上。原地改同一個 `PeerSource`（config 不變，收看端不必重新握手），再通知引擎
-   * 重新分配；放不下的人由分配改第三層。配速照舊依每段實際大小（附錄 C §4），不受影響。
+   * 預留與 TURN 閘門要跟上。每次都原地改同一個 `PeerSource`（config 不變，收看端不必重新握手）並通知引擎：
+   * TURN 8 Mbps 是硬上限，每次都要用新值重查；預算重新分配才用 15% 門檻去抖（`rebalance`）。
+   * 配速照舊依每段實際大小（附錄 C §4），不受影響。
    */
   private refreshEstimate() {
     const { source, store } = this;
@@ -124,12 +130,16 @@ export class TranscodeManager {
       this.encodeTarget(),
       store.measuredVideoBitrate,
     );
-    if (current > 0 && Math.abs(next - current) / current < ESTIMATE_STEP)
-      return;
+    if (next === current) return;
     source.videoBitrate = next;
     source.bitrate = this.mediaBitrate(next);
-    ptLog("transcode estimate", current, next);
-    this.onEstimate?.();
+    const allocated = this.allocated.get(source) ?? current;
+    const rebalance =
+      !(allocated > 0) ||
+      Math.abs(next - allocated) / allocated >= ESTIMATE_STEP;
+    if (rebalance) this.allocated.set(source, next);
+    ptLog("transcode estimate", current, next, rebalance);
+    this.onEstimate?.(rebalance);
   }
 
   setTarget(target: RoomTarget) {
@@ -337,6 +347,7 @@ export class TranscodeManager {
               ]),
             },
           };
+          store.startMonitor();
           this.source = {
             config: this.nextConfig(),
             model: transcodeModel,

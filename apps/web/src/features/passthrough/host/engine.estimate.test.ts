@@ -54,7 +54,7 @@ describe("第二層預估位元率在播放中依實測更新（T-151 審查 P1�
       const h = await serve(host, "relay");
       expect(host.getView().tiers.viewer).toBe("transcode");
 
-      // 小幅變動（< 15%）不更新、不重新分配。
+      // 小幅變動（< 15%）只就地更新預估、不重新分配（仍在 8 Mbps 以內，留在第二層）。
       measured(store(), 4_400_000);
       const from = h.received.length;
       measured(store(), 9_000_000);

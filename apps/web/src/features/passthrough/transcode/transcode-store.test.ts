@@ -122,7 +122,11 @@ describe("TranscodeStore", () => {
     const { s, model } = await store([2_500]); // 2 s 媒體花 2.5 s ⇒ 0.8 倍速
     const slow = vi.fn();
     s.onTooSlow = slow;
+    // 試轉通過前不監控（不能蓋掉試轉結果）。
     for (let i = 0; i < 6; i++) await s.segment(0, i);
+    expect(slow).not.toHaveBeenCalled();
+    s.startMonitor();
+    for (let i = 6; i < 12; i++) await s.segment(0, i);
     expect(slow).toHaveBeenCalled();
     const regen = vi.fn();
     s.onRegenerate = regen;

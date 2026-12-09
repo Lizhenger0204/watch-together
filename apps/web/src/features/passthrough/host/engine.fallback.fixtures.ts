@@ -53,7 +53,7 @@ export function fakeStore(opts: {
       qp: 26,
     },
     measuredVideoBitrate: null,
-    actualBitrateBps: null,
+    startMonitor: () => {},
     close: () => {},
     get onTooSlow() {
       return slowCb;
@@ -62,7 +62,7 @@ export function fakeStore(opts: {
       slowCb = cb;
     },
     onRegenerate: null as (() => void) | null,
-    onBitrate: null as ((bps: number | null) => void) | null,
+    onBitrate: null as (() => void) | null,
   };
   return {
     store: store as unknown as TranscodeStore,

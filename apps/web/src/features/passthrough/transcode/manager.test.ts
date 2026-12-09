@@ -88,7 +88,7 @@ describe("TranscodeManager", () => {
         trial,
         close() {},
         measuredVideoBitrate: null,
-        actualBitrateBps: null,
+        startMonitor() {},
         onBitrate: null,
         diagnostics: {
           width: 1920,
@@ -173,6 +173,7 @@ describe("TranscodeManager", () => {
           ({
             mime: 'video/mp4; codecs="avc1.64002a"',
             trial: async () => speed,
+            startMonitor() {},
             close() {},
             diagnostics: null,
           }) as unknown as TranscodeStore,
@@ -231,9 +232,9 @@ describe("TranscodeManager", () => {
     const fakeStore = {
       mime: 'video/mp4; codecs="avc1.640028"',
       trial: async () => 2.5,
+      startMonitor: () => {},
       close: () => {},
       measuredVideoBitrate: null,
-      actualBitrateBps: null,
       onTooSlow: null,
       onRegenerate: null,
       onBitrate: null,
@@ -266,6 +267,7 @@ describe("TranscodeManager", () => {
     const store = {
       mime: 'video/mp4; codecs="avc1.640033"',
       trial: async () => 2.5,
+      startMonitor() {},
       close() {},
       measuredVideoBitrate: 60_000_000,
       actualBitrate: 12_128_000,

@@ -335,6 +335,9 @@ describe("T-151／T-152：即時送出位元率與原片直送開關", () => {
     expect(t.session.getView().actualSendBps).toBe(6_500_000);
     transport.emitStats({ memberId: "v2", bitrateKbps: 8_200 });
     expect(t.session.getView().actualSendBps).toBe(14_700_000);
+    // 某位收看者的 RTP 連線失敗（傳輸隨後 removePeer）：不再算進實際上傳。
+    transport.emitPeerState({ memberId: "v2", state: "failed" });
+    expect(t.session.getView().actualSendBps).toBe(6_500_000);
     t.session.setIntent(false);
     await t.client.ack("stream:status off");
     expect(t.session.getView().actualSendBps).toBeNull();

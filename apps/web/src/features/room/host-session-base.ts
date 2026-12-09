@@ -18,7 +18,15 @@ import {
   type TransportSignal,
   type TransportStats,
 } from "../transport";
-import type { HostSessionOptions, HostSource, Op } from "./host-session-types";
+import { targetFramerate } from "./encoder-health";
+import { perViewerUploadEstimate } from "./room-state";
+import type {
+  HostSessionOptions,
+  HostSource,
+  Op,
+  Tracks,
+} from "./host-session-types";
+import type { SenderStats } from "./sender-stats";
 import type { TitleSync } from "./host-session-title";
 import type { SessionTimers } from "./viewer-session";
 
@@ -64,6 +72,10 @@ export abstract class HostSessionBase {
     Parameters<TransportSignal["onPeerRequest"]>[0] | null;
   protected abstract createTransport: CreateHostTransport;
   protected abstract transport: HostTransport | null;
+  /** 目前交給傳輸的影音軌。 */
+  protected abstract applied: Tracks;
+  /** 第三層各 sender 的統計（「編碼跟不上」與實際上傳，sender-stats.ts）。 */
+  protected abstract readonly encoderHealth: SenderStats;
   /** Safari 模式（streaming.md §2）：只在房主本機，建立傳輸時帶入，切換時套用到現有傳輸。 */
   protected safariMode = false;
   protected passthroughOn = passthroughPreference.get();
@@ -75,12 +87,24 @@ export abstract class HostSessionBase {
   })();
 
   protected abstract publish(): void;
-  protected abstract resetEncoderHealth(): void;
   protected abstract showError(error: unknown): void;
   protected abstract failLive(duringStart?: boolean): void;
-  protected abstract handleStats(
-    stats: TransportStats & { memberId?: string },
-  ): void;
+
+  protected resetEncoderHealth(): void {
+    this.encoderHealth.reset();
+  }
+
+  protected handleStats(stats: TransportStats & { memberId?: string }) {
+    if (!this.serverLive || !this.transport) return;
+    const maxFramerate =
+      this.appliedTarget?.maxFramerate ?? this.encodingTarget().maxFramerate;
+    const sourceFps = this.applied.video?.getSettings?.().frameRate;
+    this.encoderHealth.observe(
+      stats.memberId ?? "relay",
+      stats,
+      targetFramerate(maxFramerate, sourceFps),
+    );
+  }
 
   /**
    * 切換 Safari 模式（streaming.md §2）：不送 room:update，不重建傳輸；現有傳輸自行重新協商。
@@ -150,6 +174,16 @@ export abstract class HostSessionBase {
       level: this.quality.level,
       allowOriginal: this.passthroughOn,
     };
+  }
+
+  /** 開播前每位收看者的預估上傳（bps，quality-levels.md §4；是否送原片與選層同一個判斷）。 */
+  uploadEstimate(): number {
+    return perViewerUploadEstimate(
+      this.roomTarget(this.encodingTarget()),
+      this.passthrough.sourceVideo,
+      this.source.bitrate,
+      this.source.height ?? null,
+    );
   }
 
   /** 目前畫質檔位依片源解析出的編碼目標（streaming.md §2）。 */
@@ -251,6 +285,11 @@ export abstract class HostSessionBase {
     this.passthrough.setRoomTarget(this.roomTarget(this.appliedTarget));
     transport.onStats((stats) => {
       if (current()) this.handleStats(stats);
+    });
+    // 某位收看者的 RTP 連線失敗（傳輸隨後 removePeer）：統計跟著連線生命週期清掉，不再算進實際上傳。
+    transport.onPeerState(({ memberId, state }) => {
+      if (current() && state === "failed")
+        this.encoderHealth.removeSender(memberId);
     });
     transport.onError((error) => {
       // 個別收看者的連線失敗由傳輸自己 removePeer；只顯示畫質套用失敗。

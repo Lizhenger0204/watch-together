@@ -4,7 +4,7 @@
  *
  * - 轉碼不保證可重現：已公布的段被清出快取後若又被要，重新轉碼會得到不同位元組，所以要開新的
  *   config（`onRegenerate`），收看端在下一次定位時切換。
- * - 試轉 3 秒，低於 1.2 倍速不啟用；播放中連續 10 秒低於 1.1 倍速，回報 `onTooSlow`。
+ * - 試轉 3 秒，低於 1.2 倍速不啟用；試轉通過（`startMonitor`）後，播放中連續 10 秒低於 1.1 倍速，回報 `onTooSlow`。
  * - 快取命中直接回傳，不排隊；同一段只轉一次。收看端實際的 `req` 先於預轉（公布用）的段。
  * - 快取滿時先清離「最近被要的位置」最遠的段，保留 `[E − 30 秒, E + 24 秒]`（附錄 F §2）。
  */
@@ -85,6 +85,8 @@ export class TranscodeStore {
     audioBytes: number;
   }[] = [];
   private slowSince: number | null = null;
+  /** 試轉通過後才監控播放中速度：試轉期間的慢不能蓋掉試轉自己的結果（transcode-trial-slow）。 */
+  private monitoring = false;
   onEncodeError: ((error: unknown) => void) | null = null;
   onRegenerate: (() => void) | null = null;
   onTooSlow: (() => void) | null = null;
@@ -132,6 +134,13 @@ export class TranscodeStore {
       media += rows[i]![1] - rows[i]![0];
     }
     return elapsed > 0 ? media / (elapsed / 1000) : Infinity;
+  }
+
+  /** 試轉通過、開始供應第二層：從這時起監控播放中速度（passthrough-transcode.md §6）。 */
+  startMonitor() {
+    this.monitoring = true;
+    this.history = [];
+    this.slowSince = null;
   }
 
   /** 診斷用：輸出尺寸、加速方式、位元率控制模式與目前 QP。 */
@@ -356,6 +365,7 @@ export class TranscodeStore {
 
   /** 播放中速度監控：最近 10 秒內轉出的媒體量 ÷ 耗時 < 1.1 持續 10 秒 → 太慢。 */
   private observe(media: number, elapsed: number) {
+    if (!this.monitoring) return;
     const now = this.now();
     this.history.push({ media, elapsed, at: now });
     this.history = this.history.filter(
