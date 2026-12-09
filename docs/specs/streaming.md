@@ -151,29 +151,16 @@ Windows、多位收看者、實際送滿 8 Mbps、分頁在背景時的表現列
 | 滑桿 | 檔位 | 說明 |
 | --- | --- | --- |
 | 解析度 | `720P`／`900P`／`1080P`／`1440P`／`2160P`／`原片` | 目標高度。**不超過片源**：高於片源高度的數字檔位停用；房間設定比片源高時以片源高度送出（不放大）。`原片` **永遠可選**，不縮放 |
-| 畫質等級 | `最低`／`標準`／`高`／`超高畫質`／`原片` | `low`／`standard`／`high`／`ultra`／`source`。不再指定 Mbps：第二層轉碼依畫質等級決定每格 QP（`32`／`26`／`22`／`18`），實際位元率由畫質等級與畫面內容決定；開關開啟時，`原片` 等級、或片源位元率不高於該等級換算的位元率時走第一層原片直送（passthrough-transcode.md §1），否則轉碼（`原片` 以 `超高畫質` 轉）。第三層保底時依解析度與畫質等級換算位元率 |
+| 畫質等級 | `最低`／`標準`／`高`／`超高畫質`／`原片` | `low`／`standard`／`high`／`ultra`／`source`。不再指定 Mbps：第二層轉碼依畫質等級決定每格 QP（`32`／`26`／`22`／`18`），實際位元率由畫質等級與畫面內容決定。**只有開關開啟且等級為 `原片`**（解析度、FPS 也不低於片源）才走第一層原片直送；其餘等級一律先試第二層轉碼，第二層不可用才退第三層；開關關閉時絕不送原片（`原片` 以 `超高畫質` 轉）（使用者 2026-12-09 決定，passthrough-transcode.md §1）。第三層保底時依解析度與畫質等級換算位元率 |
 | FPS | `24`／`30`／`60`／`原片` | `maxFramerate`；`原片` 不設上限，沿用片源幀率 |
 
 - 預設 `1080P`、`標準`（`standard`）、`30`（`DEFAULT_QUALITY`）。高畫質由房主自己選（ADR 0004、T-151）。
 - 房間只記住**檔位**（protocol.md 的 `Quality`）。實際編碼參數由房主端 `resolveQuality(quality, sourceBitrate, sourceHeight?)` 算出 `EncodingTarget { targetHeight | null, maxBitrate, minBitrate, maxFramerate | null }` 再交給第三層傳輸層。`targetHeight: null` 代表「原片」解析度（不縮放）；**不可**在房間層先換成片源高度，否則換片時傳輸層會拿新 track 的高度配舊的目標高度（§9）。
-- **第三層保底位元率換算與下限（T-151）**：
-  - 依實際解析度級距與畫質等級換算第三層 `maxBitrate`（同時作為第二層不支援 quantizer 時的 VBR 參考位元率）：
-
-    | 解析度級距 | 保底下限（`minBitrate`） | `最低`（low） | `標準`（standard） | `高`（high） | `超高畫質`（ultra） |
-    | --- | ---: | ---: | ---: | ---: | ---: |
-    | ≤ 720P | 1 Mbps | 2 Mbps | 4 Mbps | 6 Mbps | 10 Mbps |
-    | 721–900P | 2 Mbps | 3 Mbps | 6 Mbps | 9 Mbps | 14 Mbps |
-    | 901–1080P | 3 Mbps | 4 Mbps | 8 Mbps | 12 Mbps | 20 Mbps |
-    | 1081–1440P（2K） | 6 Mbps | 7 Mbps | 12 Mbps | 20 Mbps | 30 Mbps |
-    | > 1440P（4K） | 9 Mbps | 12 Mbps | 20 Mbps | 32 Mbps | 45 Mbps |
-
-  - 使用者決定的下限只有 720P／1080P／2K／4K 四級；721–900P 未指定，依像素數內插取 2 Mbps。
-  - `level === 'source'` 時，`maxBitrate` 取 `max(sourceBitrateOrFallback(sourceBitrate), minBitrate)`（最高 `SOURCE_BITRATE_MAX = 50 Mbps`）。
-  - **原片位元率**：選檔後以 `檔案大小 × 8 ÷ 片長` 估計（含音軌，`estimateSourceBitrate`）。量不到時用 15 Mbps（`SOURCE_BITRATE_FALLBACK`），最高 50 Mbps（`SOURCE_BITRATE_MAX`）。檔位是「原片」時換片會依新片重新估計並套用。
-  - **第三層下限實作（本機 answer SDP 調整）**：WebRTC `RTCRtpEncodingParameters` 沒有標準 `minBitrate` 欄位，房主在套用對端 answer（P2P 與 WHIP）前，以 `withVideoBitrateFloor(sdp, { minBitrateBps, maxBitrateBps })`（`common/answer-tuning.ts`）於本機 answer 的 video codec `a=fmtp` 寫入 Chrome 支援的 `x-google-min-bitrate`（`min(minBitrate, maxBitrate)`，單位 kbps）與 `x-google-start-bitrate`（`min(max(minBitrate × 1.25, minBitrate), maxBitrate)`，單位 kbps），只改房主本機 `setRemoteDescription`，不送給任何人。下限依**協商當下** video track 的實際送出高度計算。
-  - **限制**：此為 Chrome／libwebrtc 專有參數，只在建連／重新協商套用 answer 時寫入；直播中改畫質只以 `setParameters` 改 `maxBitrate`，不重寫 SDP，下限維持協商時的值。它設的是頻寬估計與編碼目標的下限，不是編碼器輸出：畫面好壓時硬體編碼器本來就送不滿目標，網路頻寬不足或硬體編碼器保守（如 Windows NVENC D3D12）時也無法保證。
-  - **實測結論**（T-151，數字見 [quality-measurements.md](quality-measurements.md)）：1080P 3 Mbps 下限從第 1 秒起做到（`targetBitrate`）；**4K 9 Mbps 下限開頭約 10 秒做不到**（起跳約 4.5 Mbps），之後可維持；直播中降畫質時以新的 `maxBitrate` 為準，舊下限不會撐住位元率。
-- **房主端即時顯示實際送出的 Mbps（T-151）**：第二層轉碼時取最近已轉出時段的實際輸出位元率（影像＋音訊）；第三層即時轉播時取房主 `outbound-rtp` 統計的單路實際送出位元率；第一層原片直送時取原片平均位元率。畫質面板內即時顯示目前實際送出 Mbps（尚未開播且無轉碼輸出時顯示說明文字）。
+- **第三層保底位元率換算、下限與上傳顯示（T-151）**：見 [quality-levels.md](quality-levels.md)（從本節搬出）。重點：
+  - 依實際送出高度級距與畫質等級換算第三層 `maxBitrate`；保底下限 720P ≥ 1、900P ≥ 2、1080P ≥ 3、2K ≥ 6、4K ≥ 9 Mbps，以本機 answer SDP 的 `x-google-min-bitrate` 實作。
+  - **經 TURN 的例外**：經 TURN 的收看者維持 8 Mbps 上限，下限不超過上限（下限只對直連的人成立）。
+  - P2P 直播中下限改變時在同一條連線重新協商；轉發（WHIP）不能重新協商，下限停在開播時的值（已知限制）。
+  - 畫質面板「實際上傳」是全房實際送出位元組（第一、二層 `pt-data` 3 秒時間窗＋第三層 `outbound-rtp` 加總）；開播前的總上傳提醒用單路預估 × 人數。
 - 調整時房主送 `room:update { quality }`，收到 `room:updated` 後對現有傳輸 `setQuality(encodingTarget)`（`setParameters`，不重建連線）。開播、停播、切換傳送方式或斷線同步中暫時停用畫質面板。
 - **連續調整以「最後的選擇」為準**（`host-session-quality.ts`）：每次放開滑桿都與「最後的選擇」比較（不是與廣播來的舊值比較）後送出；面板保留最後的選擇，直到依序收到相符的畫質廣播，且最後一筆請求已獲伺服器接受。鎖房或換邀請碼等無關廣播不影響尚未確認的選擇。最後一筆請求被拒絕或逾時時，面板顯示房間目前的畫質，並回報錯誤。重新驗證、斷線或等待畫質廣播逾 10 秒也會清除尚未確認的選擇。
 - **滑桿位置就是房間設定的檔位，不因片源而被夾住。** 房間設定不因片源而被改寫：片源 1000P、設定 1080P 時，解析度滑桿停在 1080P、右上角顯示實際送出的「1000P（片源）」，可選檔位只有 720P／900P，往左拉到 900P 就是一次可提交的變更；高於片源的檔位淡化且拉過去會被夾回。片源只有 720P 以上、900P 以下時只有 720P 可選，一樣能從 1080P 設定直接選到 720P。
@@ -182,7 +169,7 @@ Windows、多位收看者、實際送滿 8 Mbps、分頁在背景時的表現列
 - 收看者不顯示畫質控制。
 - **縮放與降級策略**（`videoEncodingPolicy(sourceHeight, targetHeight)`，ADR 0004 D3）：
   - `scaleResolutionDownBy = max(1, 片源高度 / 目標高度)`；`targetHeight` 為 null（原片）或片源高度未知時為 1。4K 片源選 1080P 以下時一定要縮放，否則會以 4K 編碼。
-  - **實際送出高度**（`sentVideoHeight`）= `min(片源高度, 目標高度)`，原片時為片源高度。**> 1080 時 `degradationPreference = 'maintain-resolution'`**（頻寬或 CPU 不夠時掉幀，不降解析度，收看端從第一格起就是所選解析度），≤ 1080 維持 `'maintain-framerate'`。換片、補回 video track 或 `setQuality` 時都依當下的片源高度重算。**例外**：P2P 傳輸層有原片直送掛勾時（T-152 起 P2P 一律有）不論高度都用 `'maintain-resolution'`，第三層是第一、二層的退路，要照房間解析度送（passthrough-transcode.md §6）；轉發模式照本條。
+  - **實際送出高度**（`sentVideoHeight`）= `min(片源高度, 目標高度)`，原片時為片源高度。**> 1080 時 `degradationPreference = 'maintain-resolution'`**（頻寬或 CPU 不夠時掉幀，不降解析度，收看端從第一格起就是所選解析度），≤ 1080 維持 `'maintain-framerate'`。換片、補回 video track 或 `setQuality` 時都依當下的片源高度重算。**例外（使用者 2026-12-09 決定）**：P2P 傳輸層有原片直送掛勾時（T-152 起 P2P 一律有）不論高度都用 `'maintain-resolution'`，第三層是第一、二層的退路，要照房間解析度送；本條的 ≤ 1080 `maintain-framerate` 只剩轉發模式適用。審查建議維持舊規則，使用者決定改（quality-levels.md §3）。
   - 實測：`maintain-framerate` 下選 4K，Chrome 的頻寬估計約 30 秒才爬到 30 Mbps，這段期間只送 1440P；頻寬不足時會一直停在 1440P，和面板顯示不一致（ADR 0004 實測 2）。
 - `videoTrack.contentHint = 'motion'`。
 - Codec 偏好：**H.264 優先**（收看端 Android 硬體解碼最普遍），其次 VP8。用 `RTCRtpTransceiver.setCodecPreferences` 設定。高畫質也不改用 VP9／AV1（Chrome 為軟體編碼，CPU 是硬體 H.264 的 3～5 倍）或 H.265（收看端不一定能解）。
@@ -228,13 +215,14 @@ Windows、多位收看者、實際送滿 8 Mbps、分頁在背景時的表現列
 ### P2P 總頻寬保護
 
 - 一般 3 位收看者，上限 7 位。
-- 預估總上傳量 = 單路實際送出位元率（尚無量測值時以 `EncodingTarget.maxBitrate` 估計）× 收看人數；超過 60 Mbps 時提示房主調低畫質或改用「轉發」模式，但不強制。
+- **開播前**（尚未開播或等待收看者）：預估總上傳量 = 單路預估（`perViewerUploadEstimate`：可送原片時是原片位元率，否則是等級換算位元率；不用量測值）× 收看人數；超過 60 Mbps 時提示房主調低畫質或改用「轉發」模式，但不強制。
+- **直播中**：各路的層可能不同，每路成本不同，不再用人數相乘；畫質面板顯示全房「實際上傳」（quality-levels.md §4）。
 - 轉發模式只上傳一路、只編碼一次，與人數無關。Cloudflare Realtime 文件沒有寫單一 track 的位元率或解析度上限；計費只算 Cloudflare 送出的流量（4K 25 Mbps 約每位收看者每小時 11 GB）。見 ADR 0004 實測 4。
 
 ### 實作位置
 
 - 編碼參數、codec 偏好：`features/transport/common/encoding.ts`（`applyVideoEncoding`、`applyAudioEncoding`、`applyCodecPreferences`、`preferredVideoCodecs`／`preferredAudioCodecs`、`selectNegotiatedVideoCodec`、`browserCodecCapabilities`／`browserReceiverCodecCapabilities`）與 `features/transport/common/h264-sdp.ts`（`mapH264BaselineOffer`、`restoreH264BaselineAnswer`）、`features/transport/common/answer-tuning.ts`（`withoutAudioTransportCc`、`withVideoBitrateFloor`）。縮放與降級策略的純函式在 shared 的 `videoEncodingPolicy`／`sentVideoHeight`，p2p／relay 都經由 `applyVideoEncoding` 套用。
-- 總頻寬預估：`features/transport/common/stats.ts`（`estimateTotalUploadBitrate`、`shouldWarnTotalUpload`）。
+- 總頻寬預估：`features/transport/common/stats.ts`（`estimateTotalUploadBitrate`、`shouldWarnTotalUpload`）；單路預估 `features/room/room-state.ts`（`perViewerUploadEstimate`、`uploadHint`）。實際上傳：`features/passthrough/host/send-meter.ts`（第一、二層）、`features/room/sender-stats.ts`（第三層）。
 - 畫質檔位、預設值與解析：`packages/shared/src/quality.ts`（`DEFAULT_QUALITY`、`QUALITY_LEVEL_QP`、`resolveQuality`、`minBitrateForHeight`、`bitrateForLevel`、`transcodeQualityLevel`、`estimateSourceBitrate`、`videoEncodingPolicy`、`sentVideoHeight`、`MAINTAIN_RESOLUTION_ABOVE_HEIGHT`、`HIGH_RESOLUTION_HINT_ABOVE_HEIGHT`）；檔位常數與 schema 在 `schemas/common.ts`（`RESOLUTION_STEPS`、`QUALITY_LEVELS`、`TRANSCODE_QUALITY_LEVELS`、`FRAMERATE_STEPS`、`qualitySchema`）。
 
 ## 3. P2P 模式（`features/transport/p2p/`）

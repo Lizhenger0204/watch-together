@@ -107,6 +107,8 @@ P2P 是 mesh，每個 sender 各有一個編碼器。同一條 4K track 送給 N
 - B：全部維持 `maintain-framerate`。實作最少，但收看端前約 30 秒只有 1440P，頻寬不足時一直停在 1440P，面板顯示的解析度不一定是收看端看到的。E2E 只能等 30 秒以上，容易不穩。
 - C：`balanced`。實測 45 秒內幾乎都停在 1440P，不建議。
 
+> **2026-12-09 修訂（使用者決定，T-151／T-152）**：P2P 第三層不論解析度一律 `maintain-resolution`（第三層是原片直送／轉碼的退路，要照房間解析度送）；本條的「≤ 1080 維持 `maintain-framerate`」只剩轉發模式適用。審查建議維持原規則，使用者選擇改。見 [quality-levels.md](../specs/quality-levels.md) §3。
+
 ### D4. Codec
 
 維持 **H.264 優先 → VP8**，高畫質不改用 VP9／AV1／H.265（理由見實測 1、5）。

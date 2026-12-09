@@ -1,6 +1,6 @@
 # 實測：畫質等級與第三層保底（T-151）
 
-> 規則在 [streaming.md](streaming.md) §2 與 [passthrough-transcode.md](passthrough-transcode.md)；本檔只記錄量測數字，換機器或換 Chrome 版本要重量。
+> 規則在 [quality-levels.md](quality-levels.md)（streaming.md §2）與 [passthrough-transcode.md](passthrough-transcode.md)；本檔只記錄量測數字，換機器或換 Chrome 版本要重量。
 > 重量方法：`e2e/p2p-quality-measure.spec.ts`（設 `T151_MEASURE_FILES` 才會跑，素材不 commit）。
 
 ## 環境與片源

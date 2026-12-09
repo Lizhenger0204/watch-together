@@ -87,7 +87,7 @@
 ## 9. 經 TURN（中繼）的上限與提示（T-148，ADR 0007 附錄 H）
 
 - **路徑判定只有一份**：`features/transport/common/rtc.ts` 的 `peerPath(pc, restarting)`（ICE 連通且選中的 pair 兩端都不是 `relay` ⇒ `direct`；任一端 `relay` ⇒ `relay`；ICE restart 中、沒連通或讀不到 ⇒ `unknown`）。房主的原片閘門（`HostPeerLink.path()`）、第三層上限與收看端的 `ViewerPeerLink.path()` 都用它。
-- **第三層經 TURN 的影像上限**：P2P 傳輸層有 `passthrough` 選項時，某位收看者的路徑判為 `relay`，房主就把他的影像 `maxBitrate` 壓到 `min(房間畫質, 8 Mbps)`（shared 的 `RELAY_MAX_BITRATE`，與第二層的 `RELAY_VIDEO_BPS` 是同一個值）；判為 `direct` 時恢復房間畫質；`unknown`（ICE restart、斷線中）維持上一次的判斷。換片 `replaceTrack`、`setQuality`、ICE restart 的 offer 都經過同一個套用函式，所以上限不會被覆蓋。T-152 起 P2P 一律有 `passthrough` 選項，所以開關關閉時也套用這個上限（轉發模式不變）。
+- **第三層經 TURN 的影像上限**：P2P 傳輸層有 `passthrough` 選項時，某位收看者的路徑判為 `relay`，房主就把他的影像 `maxBitrate` 壓到 `min(房間畫質, 8 Mbps)`（shared 的 `RELAY_MAX_BITRATE`，與第二層的 `RELAY_VIDEO_BPS` 是同一個值）；判為 `direct` 時恢復房間畫質；`unknown`（ICE restart、斷線中）維持上一次的判斷。**第三層保底下限的例外（使用者 2026-12-09 決定）**：經 TURN 時維持這個 8 Mbps 上限，下限不超過上限（4K ≥ 9 Mbps 等下限只對直連的人成立；quality-levels.md §2）；路徑改變使寫入的下限改變時同一條連線重新協商。換片 `replaceTrack`、`setQuality`、ICE restart 的 offer 都經過同一個套用函式，所以上限不會被覆蓋。T-152 起 P2P 一律有 `passthrough` 選項，所以開關關閉時也套用這個上限（轉發模式不變）。
 - **房主成員列表**：路徑為 `relay` 的收看者顯示「中繼・轉碼 {解析度}」或「中繼・即時轉播 {解析度}」。解析度：第二層取轉碼目標高度；第三層取房間畫質的目標高度（「原片」時取片源高度），格式 `1080P`。中繼的判斷只在房主本機。
 - **收看端提示**：自己對房主的路徑是 `relay`、而且房主已送過 `config`（第二層或第三層）時，在畫面上方顯示：
   - 第二層：「你的網路無法和房主直接連線，正透過中繼伺服器觀看，畫質改為 {解析度}・{位元率}（轉碼）。」解析度、位元率取 `config` 的 `height`、`videoBitrate`。
