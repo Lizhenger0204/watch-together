@@ -25,6 +25,7 @@ function fakeCodecs(opts: {
   decoderAccels?: Accel[];
   decoderStalls?: Accel[];
   decoderFramesBeforeStall?: number;
+  decoderSurfaceLimit?: number;
   probing?: { phase: "decode" | "encode"; gate: Promise<void> };
   encoderAccels?: Accel[];
   /** 這種加速方式的編碼器在第一次 encode 時出錯（模擬 NVENC 工作階段用完）。 */
@@ -44,6 +45,10 @@ function fakeCodecs(opts: {
     decodeQueueSize = 0;
     private accel: Accel;
     private submitted = 0;
+    private pending: { timestamp: number; duration: number }[] = [];
+    private held = 0;
+    private draining = false;
+    private drained: (() => void) | null = null;
     constructor(private readonly init: { output: (frame: unknown) => void }) {}
     static async isConfigSupported(config: VideoDecoderConfig) {
       if (opts.probing?.phase === "decode") await opts.probing.gate;
@@ -67,13 +72,36 @@ function fakeCodecs(opts: {
         this.decodeQueueSize++;
         return;
       }
-      this.init.output({
-        timestamp: chunk.timestamp,
-        duration: chunk.duration,
-        close() {},
-      });
+      this.pending.push(chunk);
+      this.decodeQueueSize++;
+      this.drain();
     }
-    async flush() {}
+    private drain() {
+      if (this.draining || this.state === "closed") return;
+      this.draining = true;
+      while (
+        this.pending.length &&
+        this.held < (opts.decoderSurfaceLimit ?? Infinity)
+      ) {
+        const chunk = this.pending.shift()!;
+        this.decodeQueueSize--;
+        this.held++;
+        this.init.output({
+          timestamp: chunk.timestamp,
+          duration: chunk.duration,
+          close: () => {
+            this.held--;
+            if (opts.decoderSurfaceLimit) queueMicrotask(() => this.drain());
+          },
+        });
+      }
+      this.draining = false;
+      if (!this.pending.length) this.drained?.();
+    }
+    async flush() {
+      if (this.pending.length)
+        await new Promise<void>((resolve) => (this.drained = resolve));
+    }
     close() {
       this.state = "closed";
     }
@@ -393,6 +421,43 @@ it("重開解碼器後仍沒有輸出時回報專用原因", async () => {
     "transcode-decoder-no-output",
   );
   expect(decoderStarted).toEqual(["prefer-hardware", "prefer-hardware"]);
+});
+
+it("解碼表面少於單段影格時，仍可轉完整段、續段及片尾", async () => {
+  const src = await model();
+  const pts = [0, 100, 200, 300, 400, 500, 600, 700, 800, 900, 1000, 1100];
+  src.video = {
+    ...src.video,
+    timescale: 1000,
+    samples: pts.map((tick, i) => ({
+      pts: tick,
+      dts: tick,
+      duration: 100,
+      key: i === 0,
+      size: 1,
+    })),
+    readSlice: async (_first, count) =>
+      Array.from({ length: count }, () => Uint8Array.of(1)),
+  };
+  src.plan = {
+    rows: [
+      [0, 0.4, 1],
+      [0.4, 0.8, 0],
+      [0.8, 1.2, 2],
+    ],
+    video: [0, 4, 8].map((first) => ({ first, count: 4, bytes: 4 })),
+    audio: null,
+  };
+  const { codecs } = fakeCodecs({ decoderSurfaceLimit: 2 });
+  const encoder = new SlotEncoder(src, { ...target, maxFramerate: 5 }, codecs);
+  for (let slot = 0; slot < 3; slot++) {
+    const { frames } = await encoder.encode(slot);
+    expect(frames.map(({ timestamp, key }) => [timestamp, key])).toEqual([
+      [slot * 400_000, true],
+      [slot * 400_000 + 200_000, false],
+    ]);
+  }
+  encoder.close();
 });
 
 it.each(["decode", "encode"] as const)(

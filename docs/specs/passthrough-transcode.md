@@ -21,7 +21,8 @@
 
 ## 3. 轉碼管線（`transcode/slot-encoder.ts`、`transcode/codec-setup.ts`）
 
-- **解碼**：WebCodecs 解碼（優先硬體；逾期仍未解碼跨過該段結尾時從入口重開一次，優先用支援的軟體設定，其次用不指定加速設定；仍受 15 秒試轉期限限制）→ `OffscreenCanvas` 縮放（兼 10-bit 轉 8-bit）。
+- **解碼**：WebCodecs 解碼（優先硬體）→ `OffscreenCanvas` 縮放（兼 10-bit 轉 8-bit）。依樣本的呈現時間戳計算每段應解出的格數。解出當段影格時立即選格、縮放並交給編碼器，隨即關閉解碼器的 `VideoFrame`，避免持有整段影格耗盡硬體解碼緩衝。下一段已輸出的畫面留待該段處理。末尾只送出一次 `flush` 取出仍在解碼器內的影格；各段收齊自身影格即可繼續。
+- **解碼失敗（BUG-013）**：若超過原有的 2 秒等待、已輸出後段影格或排空後仍缺當段影格，依當段是否有輸出區分 `decoder-no-output` 與 `decoder-incomplete`。從入口重開一次，優先用支援的軟體設定，其次用不指定加速設定。兩次皆失敗才退第三層，仍受 15 秒試轉期限限制。
 - **編碼**：`VideoEncoder`（H.264 High，≤ 1080P 用 `avc1.64002a`、更大用 `avc1.640033`，`latencyMode: 'quality'`、`avc: { format: 'avc' }`、`framerate` 為房間 FPS）。依序用 `isConfigSupported` 問下列候選，只留支援的，用第一個；**途中出錯就換下一個從入口重開**：
   1. 硬體 `prefer-hardware`＋`bitrateMode: 'quantizer'`（不帶 `bitrate`，每格 `encode(frame, { keyFrame, avc: { quantizer: QP } })`）；
   2. 硬體＋`bitrateMode: 'variable'`，`bitrate = min(參考位元率, 安全上限)`（硬體不支援 QP 時的退路）；

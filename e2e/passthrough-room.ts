@@ -1,4 +1,5 @@
 import { fileURLToPath } from "node:url";
+import { basename } from "node:path";
 import { expect, type Page } from "@playwright/test";
 import { submitJoin } from "./join-room";
 import { setRoomQuality } from "./passthrough-traffic";
@@ -9,7 +10,13 @@ const fixturePath = (name: string) =>
 
 export async function hostRoom(
   host: Page,
-  name = "h264-gop2-30s-aac",
+  source:
+    | string
+    | {
+        localPath: string;
+        quality: Parameters<typeof setRoomQuality>[1];
+        startPaused?: boolean;
+      } = "h264-gop2-30s-aac",
   beforePlay?: () => Promise<void>,
 ) {
   await host.goto("/");
@@ -20,8 +27,13 @@ export async function hostRoom(
   await host.getByTestId("passthrough-switch").check();
   // 只有畫質等級「原片」才送原片（使用者 2026-12-09 決定）；預設「標準」會走第二層。
   // 選片前就設好，避免選片後才改畫質而多開一次試轉。
-  await setRoomQuality(host, { level: "原片" });
-  await host.getByLabel("選擇影片").setInputFiles(fixturePath(name));
+  await setRoomQuality(
+    host,
+    typeof source === "string" ? { level: "原片" } : source.quality,
+  );
+  const path =
+    typeof source === "string" ? fixturePath(source) : source.localPath;
+  await host.getByLabel("選擇影片").setInputFiles(path);
   await expect(host.getByText("檢查通過，可以播放。")).toBeVisible({
     timeout: 20_000,
   });
@@ -31,9 +43,11 @@ export async function hostRoom(
   await host.locator("video").evaluate((video: HTMLVideoElement) => {
     video.loop = true;
   });
-  await host.getByRole("button", { name: "播放", exact: true }).click();
+  if (typeof source === "string" || !source.startPaused)
+    await host.getByRole("button", { name: "播放", exact: true }).click();
   await host.getByRole("button", { name: "開始直播", exact: true }).click();
-  const title = name.split("/").at(-1) ?? name;
+  const name = basename(path);
+  const title = name.replace(/\.[^.]+$/, "") || name;
   await expect(
     host.getByRole("heading", {
       name: `直播中：${title}`,
