@@ -12,7 +12,6 @@ describe("relay hints on the host", () => {
         targetHeight: 1080,
         maxBitrate: 25_000_000,
         level: "source",
-        allowOriginal: true,
       });
       await host.setFile(fixture("h264-2160p-aac.mp4"));
       const h = harness("relay");
@@ -46,7 +45,6 @@ describe("relay hints on the host", () => {
     const [transcoded] = configMessages(
       {
         ...original,
-        tier: "transcode",
         videoHeight: 720,
         videoBitrate: 4_000_000,
       },

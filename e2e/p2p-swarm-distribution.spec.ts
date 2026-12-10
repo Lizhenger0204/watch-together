@@ -13,18 +13,18 @@ import { instrumentSwarm, swarmCounters } from "./swarm-instrument";
 // 其中一位收看者竄改他轉送的資料，其他人驗證失敗後改向房主補拿，壞塊不能附加到 MSE、也不能再轉送。
 
 /**
- * 30 秒 fixture 平均 0.177 Mbps，一份 p ≈ 0.195 Mbps。上傳 0.68 Mbps → B = 0.476、0.8B = 0.381：
+ * 30 秒片源以低上傳設定轉碼。上傳 1.4 Mbps → B = 0.98 Mbps、0.8B = 0.784 Mbps：
  * 房主只放得下 1 份直送（k = 1），其他人要靠轉送（附錄 D §8）。選單沒有這麼小的選項，測試自己加一個。
  */
 async function limitHostUpload(host: Page) {
   const select = host.getByTestId("passthrough-upload");
   await select.evaluate((element: HTMLSelectElement) => {
     const option = document.createElement("option");
-    option.value = "0.68";
-    option.textContent = "0.68 Mbps（測試）";
+    option.value = "1.4";
+    option.textContent = "1.4 Mbps（測試）";
     element.append(option);
   });
-  await select.selectOption("0.68");
+  await select.selectOption("1.4");
 }
 
 /** 進房、點「開始觀看」，等 MSE 接上（房主暫停中，所以不等畫面前進）。 */

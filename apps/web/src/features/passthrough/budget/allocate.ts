@@ -4,12 +4,12 @@ import { RELAY_MAX_BITRATE } from "@project/shared";
  * 房間預算分配（ADR 0007 附錄 C §5；未開種子式散布時）。位元率一律 bit/s。
  *
  * - `B = 房主選的上傳頻寬 × 0.7`，涵蓋全部上傳（DataChannel 與第三層 RTP）。
- * - 穩態預留（含 10% 協定開銷）：第一層 `1.1 b`、第二層 `1.1 (轉碼影像 + 原音軌)`、
+ * - 穩態預留（含 10% 協定開銷）：第二層 `1.1 (轉碼影像 + 原音軌)`、
  *   第三層 `1.1 (現行 P2P maxBitrate + 128 kbps)`。
  * - 依加入順序放進候選層，總預留超過 `0.8 B` 就改放下一層；第二層不可用時直接第三層。
  *   第三層一定放得下名額（總預留可能超過 B，照現行 P2P 軟限制只提示）。
  */
-export type Tier = 1 | 2 | 3;
+export type Tier = 2 | 3;
 
 export const BUDGET = {
   uploadShare: 0.7,
@@ -24,15 +24,13 @@ export interface BudgetViewer {
   candidate: Tier;
   /** 目前正在快速補。 */
   catchingUp: boolean;
-  /** 經 TURN（原片閘門關著，附錄 H）：不收原片，先扣第二層預留 `R_T`，放不下就第三層。 */
+  /** 經 TURN（附錄 H）：先扣第二層預留 `R_T`，放不下就第三層。 */
   relayed?: boolean;
 }
 
 export interface BudgetInput {
   uploadBps: number;
-  /** 片源平均位元率（已含音軌）。 */
-  sourceBps: number;
-  /** 第二層轉碼影像位元率＋原音軌位元率；null = 第二層不可用（T-144 前）。 */
+  /** 第二層轉碼影像位元率＋原音軌位元率；null = 第二層不可用。 */
   transcodeBps: number | null;
   /** 第三層現行 P2P 的 maxBitrate。 */
   liveMaxBitrate: number;
@@ -47,7 +45,7 @@ export interface BudgetSeat {
   tier: Tier;
   reserveBps: number;
   /**
-   * 第一、二層的配速上限（穩態預留 + A 份額；經 TURN 為穩態預留）；實際配速是
+   * 第二層的配速上限（穩態預留 + A 份額；經 TURN 為穩態預留）；實際配速是
    * 依雙水位決定（附錄 C §4 條件 1）。第三層為 null（WebRTC 頻寬估計自行調整）。
    */
   rateBps: number | null;
@@ -62,7 +60,6 @@ export interface BudgetResult {
 }
 
 export function reserveFor(tier: Tier, input: BudgetInput): number {
-  if (tier === 1) return BUDGET.overhead * input.sourceBps;
   if (tier === 2) return BUDGET.overhead * (input.transcodeBps ?? 0);
   return BUDGET.overhead * (input.liveMaxBitrate + BUDGET.liveAudioBps);
 }
@@ -93,7 +90,7 @@ export function allocateBudget(input: BudgetInput): BudgetResult {
   for (const viewer of input.viewers) {
     if (!viewer.relayed) continue;
     const t2 = relayBps === null ? null : BUDGET.overhead * relayBps;
-    // 候選層照樣遵守（降層紀錄不會被升回第二層）；經 TURN 一律不給第一層。
+    // 候選層照樣遵守（降層紀錄不會被升回第二層）。
     const tier: Tier =
       viewer.candidate <= 2 && t2 !== null && total + t2 <= limit ? 2 : 3;
     const reserve = tier === 2 ? t2! : reserveFor(3, relayLive);
@@ -103,17 +100,12 @@ export function allocateBudget(input: BudgetInput): BudgetResult {
   // 2. 其他人依加入順序放進候選層。
   for (const viewer of input.viewers) {
     if (viewer.relayed) continue;
-    let tier = viewer.candidate;
-    for (;;) {
-      if (tier === 2 && input.transcodeBps === null) tier = 3;
-      const reserve = reserveFor(tier, input);
-      if (tier === 3 || total + reserve <= limit) {
-        placed.set(viewer, { tier, reserve, relayed: false });
-        total += reserve;
-        break;
-      }
-      tier = (tier + 1) as Tier;
-    }
+    const t2 = input.transcodeBps === null ? null : reserveFor(2, input);
+    const tier =
+      viewer.candidate === 2 && t2 !== null && total + t2 <= limit ? 2 : 3;
+    const reserve = tier === 2 ? t2! : reserveFor(3, input);
+    placed.set(viewer, { tier, reserve, relayed: false });
+    total += reserve;
   }
   const spare = Math.max(0, budgetBps - total);
   const paced = [...placed]

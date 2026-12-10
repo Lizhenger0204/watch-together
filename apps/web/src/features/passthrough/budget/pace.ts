@@ -15,6 +15,8 @@ import type { SegRow } from "../segment/segtable";
  * 掉包與 RTO 指數退避（實測停頓 9 秒以上），連帶把共用的 `pt-ctl` 鎖死（BUG-005）。快速補也不超過它。
  */
 export const MAX_CHANNEL_RATE_BPS = 100_000_000;
+/** 限制多人快補及 SCTP 自動重建後的突發量（BUG-010）。 */
+export const SHARED_CHANNEL_RATE_BPS = 60_000_000;
 
 export const PACE = {
   /** 下限的上界（秒），實際為 `min(10, LEAD_S)`。 */

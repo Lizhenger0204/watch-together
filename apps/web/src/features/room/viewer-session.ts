@@ -121,7 +121,7 @@ export class ViewerSession {
   };
   private readonly listeners = new Set<() => void>();
   private readonly createTransport: CreateViewerTransport;
-  /** 原片直送（ADR 0007）：P2P 連線一律接上；房主沒開時不會送 probe，維持第三層。 */
+  /** P2P 轉碼（ADR 0007）：P2P 連線一律接上。 */
   readonly passthrough = new PassthroughViewer();
   readonly swarm: ViewerSwarm;
   private readonly timers: SessionTimers;
@@ -484,7 +484,7 @@ export class ViewerSession {
       if (this.stats.packetLoss !== undefined)
         status.packetLoss = this.stats.packetLoss;
     }
-    // 原片直送（ADR 0007）：tier、driftMs；第一層的 bitrateKbps 取 pt-data 收到速率。
+    // P2P 轉碼（ADR 0007）：tier、driftMs；第二層的 bitrateKbps 取 pt-data 收到速率。
     const passthrough = this.passthrough.report();
     Object.assign(status, passthrough);
     this.lastReported = this.statusKey(state);

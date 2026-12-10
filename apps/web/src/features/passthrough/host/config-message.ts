@@ -32,9 +32,9 @@ export function configMessages(
     {
       type: "config",
       config: source.config,
-      tier: source.tier ?? "passthrough",
+      tier: "transcode",
       chunk,
-      video: conf(0, source.videoMime ?? model.video.mime),
+      video: conf(0, source.videoMime),
       ...(model.audio ? { audio: conf(1, model.audio.mime) } : {}),
       offset: model.timeline.offset,
       start: interval.start,

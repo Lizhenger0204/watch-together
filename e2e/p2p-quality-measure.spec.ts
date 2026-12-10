@@ -63,7 +63,7 @@ test("第二層：四個畫質等級的實際位元率與編碼器", async ({ pa
         const { openSource } = (await load(
           "/src/features/passthrough/host/source-model.ts",
         )) as typeof import("../apps/web/src/features/passthrough/host/source-model");
-        const { SegmentStore } = (await load(
+        const { audioSegments } = (await load(
           "/src/features/passthrough/host/segment-store.ts",
         )) as typeof import("../apps/web/src/features/passthrough/host/segment-store");
         const { TranscodeStore } = (await load(
@@ -94,7 +94,7 @@ test("第二層：四個畫質等級的實際位元率與編碼器", async ({ pa
             }).catch(() => ({ supported: false }));
             support[`${hw}/${mode}`] = r.supported === true;
           }
-        const original = new SegmentStore(model);
+        const original = audioSegments(model);
         const rows = model.plan.rows;
         const count = Math.min(segments, rows.length);
         const levels = [];
@@ -179,12 +179,14 @@ async function hostLive(
         return set.call(this, desc && { ...desc, sdp });
       };
     });
+  await host.addInitScript(() => {
+    delete (globalThis as { VideoEncoder?: unknown }).VideoEncoder;
+  });
   await host.goto("/");
   await host.getByLabel("你的暱稱").first().fill("房主");
   await host.getByRole("button", { name: "建立房間", exact: true }).click();
   const code = host.getByTestId("invite-code");
   await expect(code).toHaveText(/^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
-  await expect(host.getByTestId("passthrough-switch")).not.toBeChecked();
   await host.getByLabel("選擇影片").setInputFiles(path);
   await expect(host.getByText("檢查通過，可以播放。")).toBeVisible({
     timeout: 120_000,

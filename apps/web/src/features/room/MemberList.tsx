@@ -22,7 +22,7 @@ export function MemberList({
   tierLabels,
   onKick,
 }: {
-  /** 房主本機的原片直送層級標籤（ADR 0007 D8），依 memberId。 */
+  /** 房主本機的P2P 轉碼層級標籤（ADR 0007 D8），依 memberId。 */
   tierLabels?: Readonly<Record<string, string>>;
   members: Member[];
   youId: string;

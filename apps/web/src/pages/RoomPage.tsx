@@ -102,14 +102,12 @@ function HostView({
   const passthrough = usePassthroughHost(
     host,
     source,
-    session.passthrough,
     view.room?.mode === "p2p",
-    phase === "idle",
     view.members,
   );
   const busy =
     phase === "starting" || phase === "stopping" || phase === "switching";
-  // 實際上傳（全房）：第一、二層 pt-data 實送 + 第三層各路 outbound-rtp（streaming.md §2）。
+  // 實際上傳（全房）：第二層 pt-data 實送 + 第三層各路 outbound-rtp（streaming.md §2）。
   const actualSendBps =
     passthrough.sentBps === null && session.actualSendBps === null
       ? null
@@ -288,7 +286,7 @@ function HostView({
                 busy={busy || !online}
                 onModeChange={(mode) => host.setMode(mode)}
                 onLockedChange={(locked) => run(actions.updateRoom({ locked }))}
-                passthrough={passthrough.switchProps}
+                passthrough={passthrough.streamSettings}
               />
             )}
           </div>

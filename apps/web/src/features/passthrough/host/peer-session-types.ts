@@ -15,13 +15,13 @@ export interface PeerSource {
   /** 這一種送出版本的影音位元率（bit/s）。 */
   bitrate: number;
   store: PeerStore;
-  /** 第二層（只轉碼畫面）時為 `transcode`，影像 MIME 改用轉碼輸出的（ADR 0007 D6）。 */
-  tier?: "passthrough" | "transcode";
-  videoMime?: string;
+  /** 「原片」轉碼的影像硬上限。 */
+  sourceVideoCap?: number;
+  videoMime: string;
   videoBitrate?: number;
-  /** 第二層的轉碼目標高度（像素）；原片時省略，用片源高度。 */
+  /** 轉碼目標高度（像素）。 */
   videoHeight?: number;
-  /** 第二層的轉碼畫質等級（T-151）；原片時省略（等同 `"source"`）。 */
+  /** 轉碼畫質等級（T-151）。 */
   videoLevel?: TranscodeQualityLevel;
 }
 
@@ -37,25 +37,17 @@ export interface PeerEnv {
   hostRate?(): number;
   onTier(
     memberId: string,
-    tier: "passthrough" | "transcode" | "live" | "pending",
+    tier: "transcode" | "live" | "pending",
     reason?: string,
   ): void;
   /**
-   * 降一層時的下一個來源（原片 → 第二層）；沒有就 null（第三層）。
-   * `"wait"`：第二層試轉中，引擎稍後會 `setSource` 或 `fallback`。
-   */
-  nextSource?(
-    session: HostPeerSession,
-    current: PeerSource,
-  ): PeerSource | null | "wait";
-  /**
-   * 房間預算（附錄 C §5）：保留這個來源的配速、換用可負擔的來源，或以 `null` 改走第三層。
+   * 房間預算（附錄 C §5）：保留第二層的配速，或以 `null` 改走第三層。
    * 省略時用預設配速（單元測試）。
    */
   budget?(
     session: HostPeerSession,
     catchingUp: boolean,
-  ): number | PeerSource | null | "wait";
+  ): number | null | "wait";
   /** 這位收看者的層級、能力或對齊狀態改變了，請重新分配（附錄 C §5「加入、離開……時重算」）。 */
   onChange?(): void;
   /** 合格的 `status`（全房等待，附錄 I）。 */

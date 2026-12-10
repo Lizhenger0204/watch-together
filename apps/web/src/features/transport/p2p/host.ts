@@ -37,13 +37,20 @@ export const createP2PHostTransport: CreateHostTransport = (options) => {
     peer?.close();
   }
 
-  function request(memberId: string) {
+  function request(memberId: string, recoveringDataChannels = false) {
     removePeer(memberId);
     const peer = new HostPeer(memberId, options, source, {
       state: (state) => events.emit("peerState", { memberId, state }),
       stats: (stats) => events.emit("stats", { memberId, ...stats }),
       error: (error) => events.emit("error", error),
       remove: () => removePeer(memberId),
+      recoveringDataChannels,
+      recoverDataChannels: () => {
+        if (recoveringDataChannels || !run || peers.get(memberId) !== peer)
+          return false;
+        request(memberId, true);
+        return true;
+      },
     });
     peers.set(memberId, peer);
     peer.start();

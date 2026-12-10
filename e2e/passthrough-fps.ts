@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test";
 
-type Segment = { frames: number; ticks: number };
+type Segment = { frames: number; ticks: number; bytes: number };
 
 declare global {
   interface Window {
@@ -45,7 +45,7 @@ export async function observeVideoSegments(page: Page) {
         let ticks = 0;
         for (let i = 0; i < frames; i++)
           ticks += bytes.getUint32(start + 12 + i * 16);
-        segments.push({ frames, ticks });
+        segments.push({ frames, ticks, bytes: bytes.byteLength });
       };
       return buffer;
     };

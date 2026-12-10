@@ -80,7 +80,7 @@ export function ViewerPlayer({
   const fullscreen = useFullscreen(frameRef, videoRef);
   const [fullscreenError, setFullscreenError] = useState("");
   const { remoteStream, state } = view;
-  // 原片直送時 <video> 交給 MSE（ADR 0007），不綁 srcObject。
+  // P2P 轉碼時 <video> 交給 MSE（ADR 0007），不綁 srcObject。
   const { passthrough, waitNotice, tierLabel, relay } = usePassthroughPlayback(
     viewer.passthrough,
     videoRef,
@@ -153,7 +153,7 @@ export function ViewerPlayer({
     if (!armed) return;
     playIfReady(videoRef.current, () => setArmed(false));
     playIfReady(audioRef.current, () => setArmed(false));
-    // 原片直送改回即時轉播時 playableStream 從 null 變成 stream，要再補一次 play()。
+    // P2P 轉碼改回即時轉播時 playableStream 從 null 變成 stream，要再補一次 play()。
   }, [armed, remoteStream, state, playingAudioOnly, playableStream]);
 
   const status = playerStatus({

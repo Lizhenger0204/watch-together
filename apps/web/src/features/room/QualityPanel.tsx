@@ -53,7 +53,7 @@ export function QualityPanel({
   encoderLagging: boolean;
   /** Safari 模式（streaming.md §2，只在房主本機生效）。 */
   safariMode: boolean;
-  /** 全房最近幾秒實際上傳（bps，第一～三層合計，streaming.md §2）；沒有連線在送時為 null。 */
+  /** 全房最近幾秒實際上傳（bps，第二、三層合計，streaming.md §2）；沒有連線在送時為 null。 */
   uploadBps?: number | null;
   onChange: (quality: Quality) => void;
   onSafariModeChange: (on: boolean) => void;
@@ -82,6 +82,11 @@ export function QualityPanel({
             strokeWidth={1.75}
           />
           <span>{ENCODER_LAG_MESSAGE}</span>
+        </p>
+      )}
+      {mode === "p2p" && shown.level === "source" && (
+        <p className="text-xs text-white/70">
+          原片等級依片源的解析度與 FPS 轉碼，位元率以片源為上限。
         </p>
       )}
       {FIELDS.map(({ field, label }) => {

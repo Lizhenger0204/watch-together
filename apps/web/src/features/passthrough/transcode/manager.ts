@@ -1,22 +1,14 @@
-/**
- * 房主端第二層的生命週期（ADR 0007 D6、D8、T-151、T-152）：依房間解析度與畫質等級建轉碼倉庫、試轉、
- * 配發 config、回報實際位元率，太慢或要重新產生已公布的段時通知引擎。一種畫質只轉一份，需要的人共用。
- *
- * 只在需要時才試轉：房間畫質低於片源或不允許原片（全房第二層），或有收看者因能力／預算要降到第二層
- * （`demand()`）。不能用時 `issue` 記下原因碼（passthrough.md §8）與診斷字串。
- */
+/** 房主選片與畫質變更時，試轉一份供全房共用的第二層影片。 */
 import {
   bitrateForLevel,
   QUALITY_LEVEL_QP,
-  RELAY_MAX_BITRATE,
   safeTranscodeVideoBps,
   transcodeQualityLevel,
 } from "@project/shared";
 import type { PeerSource } from "../host/peer-session";
-import type { SegmentStore } from "../host/segment-store";
+import { audioSegments, type TrackSegmentStore } from "../host/segment-store";
 import type { SourceModel } from "../host/source-model";
 import {
-  belowSource,
   frameRateLimit,
   sameRoomTarget,
   type RoomTarget,
@@ -27,15 +19,6 @@ import { errorCode, failureReason } from "./codec-setup";
 import type { TranscodeTarget } from "./slot-encoder";
 import { TRANSCODE, TranscodeStore } from "./transcode-store";
 
-/**
- * 房間畫質是「原片」（可送原片）而有人需要第二層時的降階目標：1080P、「高」畫質，安全上限另受附錄 H 的
- * 8 Mbps 約束（經 TURN 的人也能共用同一份）。
- */
-export const FALLBACK_TARGET = {
-  height: 1080,
-  level: "high",
-  maxVideoBitrate: RELAY_MAX_BITRATE,
-} as const;
 const TRIAL_TIMEOUT_MS = 15_000;
 /** 播放中實測預估與上次分配時的值差超過這個比例才重新分配預算（避免每段都重新分配）。 */
 const ESTIMATE_STEP = 0.15;
@@ -49,14 +32,14 @@ export interface TranscodeIssue {
 export type TranscodeStoreFactory = (
   model: SourceModel,
   target: TranscodeTarget,
-  original: SegmentStore,
+  audio: TrackSegmentStore | null,
 ) => TranscodeStore;
 
 export class TranscodeManager {
   private store: TranscodeStore | null = null;
   private target: RoomTarget | null = null;
   private model: SourceModel | null = null;
-  private original: SegmentStore | null = null;
+  private audio: TrackSegmentStore | null = null;
   private token = 0;
   private trialTimer: ReturnType<typeof setTimeout> | null = null;
   /** 這個片源與畫質已試過且不能用（試轉太慢、失敗或播放中太慢）；原因與診斷。 */
@@ -93,17 +76,6 @@ export class TranscodeManager {
     if (!!this.failure || !this.model || !this.target) return null;
     const target = this.encodeTarget();
     return this.mediaBitrate(Math.min(target.bitrate, target.maxVideoBitrate));
-  }
-
-  required(): boolean {
-    return (
-      !!this.model && !!this.target && belowSource(this.model, this.target)
-    );
-  }
-
-  /** 還能用（已可用、試轉中或還沒試）。 */
-  get available(): boolean {
-    return !this.failure && !!this.model && !!this.target;
   }
 
   get issue(): TranscodeIssue | null {
@@ -156,40 +128,29 @@ export class TranscodeManager {
     this.restart();
   }
 
-  setSource(model: SourceModel | null, original: SegmentStore | null) {
+  setSource(model: SourceModel | null) {
     this.model = model;
-    this.original = original;
+    this.audio = model && audioSegments(model);
     this.restart();
   }
 
-  /**
-   * 有收看者需要第二層：還沒試轉就開始。回傳 true = 已可用或試轉中（呼叫端等 `onChange`），
-   * false = 不能用（改第三層）。
-   */
-  demand(): boolean {
-    if (this.source || this.pending) return true;
-    if (!this.available) return false;
-    this.start();
-    return this.pending || !!this.source;
+  /** 「原片」以所選影音軌平均位元率扣除沿用的音訊。 */
+  get sourceVideoCap(): number | undefined {
+    if (!this.model || this.target?.level !== "source") return undefined;
+    return Math.max(1, this.model.bitrate - this.audioBitrate());
   }
 
-  /**
-   * 全房第二層照房間解析度（不超過片源）與畫質等級（「原片」等級以超高畫質轉）；
-   * 只有個別收看者降層時用降階目標。安全上限見 `safeTranscodeVideoBps`。
-   */
   private encodeTarget(): TranscodeTarget {
     const model = this.model!;
     const target = this.target!;
     const sourceHeight =
       model.video.entry.kind === "video" ? model.video.entry.height : 0;
-    const fallback = !this.required();
-    const height = Math.min(
-      fallback ? FALLBACK_TARGET.height : (target.targetHeight ?? sourceHeight),
-      sourceHeight,
-    );
-    const level = fallback
-      ? FALLBACK_TARGET.level
-      : transcodeQualityLevel(target.level);
+    const height =
+      target.level === "source"
+        ? sourceHeight
+        : Math.min(target.targetHeight ?? sourceHeight, sourceHeight);
+    const level = transcodeQualityLevel(target.level);
+    const sourceVideoCap = this.sourceVideoCap;
     const safe = safeTranscodeVideoBps(
       this.uploadBps,
       height,
@@ -200,10 +161,9 @@ export class TranscodeManager {
       level,
       qp: QUALITY_LEVEL_QP[level],
       bitrate: bitrateForLevel(height, level),
-      maxVideoBitrate: fallback
-        ? Math.min(safe, FALLBACK_TARGET.maxVideoBitrate)
-        : safe,
-      ...(fallback ? {} : { maxFramerate: frameRateLimit(model, target) }),
+      maxVideoBitrate: Math.min(safe, sourceVideoCap ?? Infinity),
+      sourceVideoCap,
+      maxFramerate: frameRateLimit(model, target),
     };
   }
 
@@ -233,8 +193,7 @@ export class TranscodeManager {
     this.store?.close();
     this.store = null;
     this.source = null;
-    if (this.required()) this.start();
-    else this.onChange?.();
+    this.start();
   }
 
   /**
@@ -270,15 +229,15 @@ export class TranscodeManager {
   private start() {
     const token = ++this.token;
     this.clearTrialTimer();
-    const { model, original, target } = this;
-    if (!model || !original || !target) {
+    const { model, audio, target } = this;
+    if (!model || !target) {
       this.onChange?.();
       return;
     }
     const encodeTarget = this.encodeTarget();
     let store: TranscodeStore;
     try {
-      store = this.createStore(model, encodeTarget, original);
+      store = this.createStore(model, encodeTarget, audio);
     } catch (error) {
       const reason = failureReason(error);
       // 不是編解碼器本身的問題（例如沒有 OffscreenCanvas）：歸為「不可用」。
@@ -365,7 +324,7 @@ export class TranscodeManager {
             model: transcodeModel,
             bitrate: this.mediaBitrate(videoBitrate),
             store,
-            tier: "transcode",
+            sourceVideoCap: encodeTarget.sourceVideoCap,
             videoMime: store.mime,
             videoBitrate,
             videoHeight: encodeTarget.height,

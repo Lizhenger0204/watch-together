@@ -245,7 +245,7 @@ export class SwarmHost {
     );
     this.syncMode();
     this.pairs.update();
-    this.roster.get(degraded)?.demote("budget");
+    this.roster.get(degraded)?.fallback("budget");
     this.env.rebalance();
   }
 

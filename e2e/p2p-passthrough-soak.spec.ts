@@ -51,7 +51,7 @@ function continuousAfter(samples: readonly RateSample[], reached: RateSample) {
   const stretch: RateSample[] = [];
   for (const s of after) {
     if (
-      s.tier !== "passthrough" ||
+      s.tier !== "transcode" ||
       s.config !== reached.config ||
       s.epoch !== reached.epoch ||
       s.stalls !== reached.stalls ||
@@ -64,7 +64,7 @@ function continuousAfter(samples: readonly RateSample[], reached: RateSample) {
 }
 
 function summarize(trace: RateTrace) {
-  const pt = trace.samples.filter((s) => s.tier === "passthrough");
+  const pt = trace.samples.filter((s) => s.tier === "transcode");
   const started = trace.starts[0]?.at;
   const playing = pt.filter((s) => started !== undefined && s.at >= started);
   const reached = playing.find(
@@ -83,8 +83,7 @@ function summarize(trace: RateTrace) {
       : 0;
   return {
     bitrate: trace.bitrate,
-    tier:
-      trace.samples.at(-1)?.tier === "passthrough" ? "passthrough" : "other",
+    tier: trace.samples.at(-1)?.tier === "transcode" ? "transcode" : "other",
     reach10FromStartS:
       started !== undefined && reached
         ? +((reached.at - started) / 1000).toFixed(1)
@@ -132,7 +131,7 @@ function summarize(trace: RateTrace) {
   };
 }
 
-test("原片直送長時間雙水位配速（BUG-006 實測）", async ({ newRoomPage }) => {
+test("P2P 轉碼長時間雙水位配速（BUG-006 實測）", async ({ newRoomPage }) => {
   test.skip(!file, "沒有設定 PT_SOAK_FILE");
   test.setTimeout((seconds + 300) * 1000);
   const host = await newRoomPage();
@@ -147,7 +146,6 @@ test("原片直送長時間雙水位配速（BUG-006 實測）", async ({ newRoo
   await host.getByRole("button", { name: "建立房間", exact: true }).click();
   const code = host.getByTestId("invite-code");
   await expect(code).toHaveText(/^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
-  await host.getByTestId("passthrough-switch").check();
   if (uploadMbps && Number.isFinite(uploadMbps))
     await host
       .getByTestId("passthrough-upload")
@@ -161,7 +159,7 @@ test("原片直送長時間雙水位配速（BUG-006 實測）", async ({ newRoo
     timeout: 120_000,
   });
   const analyzeMs = Date.now() - analyzeStart;
-  // 房間畫質低於原片時不送原片（BUG-012）：解析度、畫質等級、FPS 都調到「原片」。
+  // 以片源解析度與 FPS 轉碼。
   await host.getByRole("button", { name: /^畫質/ }).click();
   const panel = host.getByRole("dialog", { name: "畫質" });
   for (const label of ["解析度", "畫質等級", "FPS"])
@@ -179,7 +177,7 @@ test("原片直送長時間雙水位配速（BUG-006 實測）", async ({ newRoo
     viewers.map((viewer, i) => joinAndWatch(viewer, invite, `朋友${i + 1}`)),
   );
   for (const viewer of viewers)
-    await expect(viewer.getByTestId("viewer-tier")).toHaveText("原片直送", {
+    await expect(viewer.getByTestId("viewer-tier")).toHaveText("轉碼", {
       timeout: 60_000,
     });
   // 片長要夠：從開播位置起至少還有整段實測時間（加 30 秒餘量）。
@@ -203,7 +201,7 @@ test("原片直送長時間雙水位配速（BUG-006 實測）", async ({ newRoo
     await host.waitForTimeout(10_000);
     for (const [v, viewer] of viewers.entries()) {
       const trace = await readRateTrace(viewer);
-      const pt = trace.samples.filter((s) => s.tier === "passthrough");
+      const pt = trace.samples.filter((s) => s.tier === "transcode");
       const last = trace.samples.at(-1)!;
       const prevIndex = seen[v]!;
       const prev = trace.samples[prevIndex - 1];
@@ -228,7 +226,7 @@ test("原片直送長時間雙水位配速（BUG-006 實測）", async ({ newRoo
       const row = {
         v,
         t: Math.round((Date.now() - started) / 1000),
-        tier: last.tier === "passthrough" ? "passthrough" : "other",
+        tier: last.tier === "transcode" ? "transcode" : "other",
         validWindow: fresh ? 1 : 0,
         ahead: +last.ahead.toFixed(2),
         recv10sMbps: fresh ? +(fresh.recvBps / 1e6).toFixed(2) : null,
@@ -282,7 +280,7 @@ test("原片直送長時間雙水位配速（BUG-006 實測）", async ({ newRoo
     expect(s.silent).toBe(0);
     expect(s.demotions).toBe(0);
     expect(s.liveReasons).toEqual([]);
-    expect(s.tier).toBe("passthrough");
+    expect(s.tier).toBe("transcode");
     expect(s.dupReqs).toBe(0);
     if (minAhead > 0) expect(s.reach10FromStartS).not.toBeNull();
     // 上限生效：不超過 LEAD_S 加一段（2 秒）的整段附加誤差。

@@ -3,7 +3,7 @@ import { expectPlaying, observePeers } from "./p2p-media";
 import { hostRoom, joinAndWatch } from "./passthrough-room";
 import {
   armQualityTraffic,
-  expectNoOriginalAfterQuality,
+  expectNoOldConfigAfterQuality,
   hostVideoParameters,
   ptTraffic,
   setRoomQuality,
@@ -12,7 +12,7 @@ import {
 import { observeVideoSegments, videoSegments } from "./passthrough-fps";
 import { test } from "./room-pages";
 
-const ORIGINAL = { height: "原片", level: "原片", fps: "原片" };
+const INITIAL = { height: "原片", level: "高", fps: "原片" };
 const DOWNGRADE_REASONS = new Set([
   "room-quality",
   "transcode-pending",
@@ -41,7 +41,7 @@ function videoSample(viewer: Page) {
 // 4K 降解析度同時驗成功切層與強制保底，FPS 案例只動一條滑桿。
 for (const scenario of [
   {
-    name: "4K 降到 1080P（標準，第三層 8 Mbps）後成功切到第二層",
+    name: "4K 轉碼調到 1080P（標準）",
     fpsOnly: false,
     disableEncoder: false,
   },
@@ -85,28 +85,33 @@ for (const scenario of [
       ),
     ]);
     if (scenario.fpsOnly) await observeVideoSegments(viewer);
-    if (scenario.disableEncoder) {
-      await host.addInitScript(() => {
-        delete (globalThis as { VideoEncoder?: unknown }).VideoEncoder;
-      });
-    }
-    const invite = await hostRoom(
-      host,
-      scenario.fpsOnly
-        ? "passthrough/h264-1080p60-36s-aac"
-        : "passthrough/h264-2160p-40s-aac",
-      () => setRoomQuality(host, ORIGINAL),
-    );
+    const file = scenario.fpsOnly
+      ? "h264-1080p60-36s-aac"
+      : "h264-2160p-40s-aac";
+    const invite = await hostRoom(host, {
+      localPath: new URL(
+        "./fixtures/passthrough/" + file + ".mp4",
+        import.meta.url,
+      ).pathname,
+      quality: INITIAL,
+    });
     await joinAndWatch(viewer, invite, "朋友甲");
     const tier = viewer.getByTestId("viewer-tier");
-    await expect(tier).toHaveText("原片直送");
+    await expect(tier).toHaveText("轉碼");
     await expect
       .poll(async () => (await videoSample(viewer)).height)
       .toBe(scenario.fpsOnly ? 1080 : 2160);
     await expectPlaying(viewer);
-    await tier.screenshot({ path: info.outputPath("1-original.png") });
+    await tier.screenshot({ path: info.outputPath("1-initial.png") });
 
+    // 換畫質前暫停房主，使新轉碼能從同一播放位置完成定位。
+    await host.getByRole("button", { name: "暫停", exact: true }).click();
     await armQualityTraffic(host);
+    if (scenario.disableEncoder) {
+      await host.evaluate(() => {
+        delete (globalThis as { VideoEncoder?: unknown }).VideoEncoder;
+      });
+    }
     await setRoomQuality(
       host,
       scenario.fpsOnly ? { fps: "24 FPS" } : { height: "1080P", level: "標準" },
@@ -118,12 +123,13 @@ for (const scenario of [
       ? "即時轉播（房主電腦的 H.264 編碼器無法使用）"
       : "轉碼";
     await expect(tier).toHaveText(finalTier, { timeout: 30_000 });
+    await host.getByRole("button", { name: "播放", exact: true }).click();
     await expect
       .poll(() => videoSample(viewer))
       .toMatchObject({ height: 1080, live: scenario.disableEncoder });
     const before = await ptTraffic(viewer);
-    expect(before.passthrough).toBeGreaterThan(0);
-    expect((await ptTraffic(host)).passthrough).toBeGreaterThan(0);
+    expect(before.transcode).toBeGreaterThan(0);
+    expect((await ptTraffic(host)).transcode).toBeGreaterThan(0);
     expect(before.unknown).toBe(0);
     await expectPlaying(viewer);
 
@@ -131,7 +137,7 @@ for (const scenario of [
     const sample = await videoSample(viewer);
     if (scenario.disableEncoder) {
       expect(reasons).toContain("room-quality");
-      expect(reasons).not.toContain("transcode-pending");
+
       await expect(
         host.getByTestId("passthrough-fallback-notice"),
       ).toContainText(selectedTier.match(/（(.+)）/)?.[1] ?? selectedTier);
@@ -165,13 +171,12 @@ for (const scenario of [
       }
     }
     expect(await ptTraffic(viewer)).toMatchObject({
-      passthrough: before.passthrough,
       unknown: 0,
     });
     expect(reasons.filter((reason) => !DOWNGRADE_REASONS.has(reason))).toEqual(
       [],
     );
-    await expectNoOriginalAfterQuality(host);
+    await expectNoOldConfigAfterQuality(host);
     expect(errors).toBe(0);
     await expect(tier).toHaveText(selectedTier);
     await tier.screenshot({ path: info.outputPath("3-downgraded.png") });
@@ -180,7 +185,7 @@ for (const scenario of [
         reasons,
         height: after.height,
         fps,
-        originalBytes: before.passthrough,
+        bytes: before.transcode,
       }),
     );
   });

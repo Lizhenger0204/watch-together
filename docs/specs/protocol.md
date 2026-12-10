@@ -10,7 +10,7 @@
 - REST 錯誤格式：`{ error: { code: ErrorCode, message: string } }`。`message` 給人看，程式判斷只看 `code`。
 - `ErrorCode`：`BAD_REQUEST`、`UNAUTHORIZED`、`FORBIDDEN`、`ROOM_NOT_FOUND`、`ROOM_FULL`、`RATE_LIMITED`、`STREAM_NOT_LIVE`、`RELAY_UNAVAILABLE`、`INTERNAL`。
 
-- 原片直送的 `pt-ctl` 第三層原因依 [passthrough.md §8](passthrough.md#8-第二層只轉碼畫面t-144adr-0007-d6)。舊資料頻道超過房間畫質且當下無試轉時使用 `room-quality`（shared 的 `ROOM_QUALITY_FALLBACK_REASON`）。
+- P2P 轉碼的 `pt-ctl` 第三層原因依 [passthrough.md §8](passthrough-transcode.md)。舊資料頻道超過房間畫質且當下無試轉時使用 `room-quality`（shared 的 `ROOM_QUALITY_FALLBACK_REASON`）。
 
 ## REST（apps/signal）
 
@@ -155,8 +155,8 @@ type MemberStatus = {
   bitrateKbps?: number;
   rttMs?: number;
   packetLoss?: number; // 0–1
-  // 原片直送（ADR 0007，T-143）：收看端目前的層級與相對房主的偏差。選填，舊版略過，不升版。
-  tier?: 'passthrough' | 'transcode' | 'live';
+  // P2P 收看端目前的層級與相對房主的偏差。
+  tier?: 'transcode' | 'live';
   driftMs?: number; // 正值＝收看端超前房主；|driftMs| ≤ 600000
   // 連線失敗原因與自動重試（BUG-007，streaming.md §3）。選填，舊版略過，不升版。
   reason?: 'no_direct_connection' | 'ice_failed' | 'no_offer'; // 最近一次失敗的原因
@@ -190,8 +190,7 @@ type ChatMessage = {
 
 `PROTOCOL_VERSION` 各版內容見 [protocol-versions.md](protocol-versions.md)。
 
-
-### 原片直送資料頻道
+### P2P 轉碼資料頻道
 
 `pt-ctl`、`pt-data` 與散布頻道是瀏覽器間的協定，見 [ADR 0007 附錄 F](../decisions/0007-appendix-f-swarm-protocol.md)。
 雙水位急件使用選填的 `status.need`。換來源時以選填的 `cancel.drain` 請求資料頻道上的排空確認。

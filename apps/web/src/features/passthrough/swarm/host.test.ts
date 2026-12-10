@@ -13,16 +13,16 @@ function viewer(id: string) {
   const session = {
     link: { memberId: id, path: () => "direct" },
     canSwarm: true,
-    tier: "passthrough",
+    tier: "transcode",
     currentEpoch: 1,
     currentSource: { config: 1, bitrate: 40 * M },
     sendSwarm: (m: HostMessage) => sent.push(m),
-    demote: vi.fn(),
+    fallback: vi.fn(),
   };
   return {
     session: session as unknown as HostPeerSession,
     sent,
-    demote: session.demote,
+    fallback: session.fallback,
   };
 }
 
@@ -78,7 +78,7 @@ async function room(ids: string[]) {
   return { host, viewers, status, tick: (ms: number) => (now += ms) };
 }
 
-it("demotes the viewer picked by a shortage instead of only dropping them from the swarm", async () => {
+it("fallbacks the viewer picked by a shortage instead of only dropping them from the swarm", async () => {
   const { host, viewers, status, tick } = await room(["a", "b", "c"]);
   const relay = (id: string, on: boolean, upMbps: number) =>
     host.control(viewers.get(id)!.session, {
@@ -95,10 +95,10 @@ it("demotes the viewer picked by a shortage instead of only dropping them from t
     tick(10_000);
     status("a");
   }
-  expect(viewers.get("a")!.demote).toHaveBeenCalledWith("budget");
+  expect(viewers.get("a")!.fallback).toHaveBeenCalledWith("budget");
   expect(viewers.get("a")!.sent.at(-1)).toEqual({
     type: "swarmMode",
     on: false,
   });
-  expect(viewers.get("b")!.demote).not.toHaveBeenCalled();
+  expect(viewers.get("b")!.fallback).not.toHaveBeenCalled();
 });

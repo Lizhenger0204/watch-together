@@ -1,5 +1,5 @@
 /**
- * 收看端對一條連線的原片直送協定（附錄 B §4、F §2；docs/specs/passthrough.md §5）。
+ * 收看端對一條連線的 P2P 轉碼協定（附錄 B §4、F §2；docs/specs/passthrough.md §5）。
  * `config { tier: 'live' }`、`pt-ctl` 關閉、或 5 秒沒有 `state`／`pong` 時改回 `srcObject`（第三層）。
  */
 import { ptLog } from "../protocol/debug";
@@ -32,7 +32,7 @@ import {
 import { WaitDriver } from "./wait-driver";
 import { SyncDriver, type SyncResult } from "./sync-driver";
 
-export type ViewerTier = "pending" | "passthrough" | "live";
+export type ViewerTier = "pending" | "transcode" | "live";
 
 const SILENCE_MS = 5_000;
 const READY_RETRY_MS = 2_000;
@@ -238,7 +238,7 @@ export class ViewerLinkSession {
     this.sinkReady = false;
     this.streamingOff = false;
     this.sink.onStreaming = (on) => this.onStreaming(on);
-    this.setTier("passthrough");
+    this.setTier("transcode");
     // 靜默檢查與對時從收到 config 就開始（附錄 F §2）。
     this.startTimers();
     this.attachVideo();
@@ -247,7 +247,7 @@ export class ViewerLinkSession {
   /** 播放器換了 `<video>`（或第一次掛上）。 */
   attachVideo() {
     const video = this.env.video();
-    if (!video || !this.sink || this.tier !== "passthrough") return;
+    if (!video || !this.sink || this.tier !== "transcode") return;
     this.sync?.destroy();
     this.sync = new SyncDriver(video);
     this.sync.armed = this.env.armed();
@@ -375,14 +375,9 @@ export class ViewerLinkSession {
 
   private entryLatch = { epoch: -1 };
 
-  /** MSE 模式時是原片還是第二層轉碼（ADR 0007 D6）。 */
-  mseTier(): "passthrough" | "transcode" {
-    return this.config?.tier === "transcode" ? "transcode" : "passthrough";
-  }
-
   /** 全房等待中（給播放器顯示）。 */
   waitNotice(): "self" | "others" | null {
-    return this.tier === "passthrough" ? this.wait.notice() : null;
+    return this.tier === "transcode" ? this.wait.notice() : null;
   }
 
   /** ManagedMediaSource（附錄 F §2）：startstreaming 時 E 不在緩衝內就開新 epoch。 */
@@ -417,7 +412,7 @@ export class ViewerLinkSession {
   }
 
   private loop() {
-    if (this.closed || this.tier !== "passthrough" || !this.config) return;
+    if (this.closed || this.tier !== "transcode" || !this.config) return;
     if (now() - this.lastHeard > SILENCE_MS) return this.goLive("silent");
     const sync = this.sync;
     const sink = this.sink;
@@ -547,12 +542,12 @@ export class ViewerLinkSession {
     this.failTimer = setTimeout(() => this.goLive(reason), FAIL_WAIT_MS);
   }
 
-  /** 換 config 時也通知，讓播放器更新「原片直送／轉碼／即時轉播（原因）」標籤。 */
+  /** 換 config 時也通知，讓播放器更新「轉碼／即時轉播（原因）」標籤。 */
   private setTier(tier: ViewerTier, reason?: string) {
     const nextReason = tier === "live" ? (reason ?? null) : null;
     if (
       this.tier === tier &&
-      tier !== "passthrough" &&
+      tier !== "transcode" &&
       this.liveReason === nextReason
     )
       return;

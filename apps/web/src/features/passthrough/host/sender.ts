@@ -5,8 +5,8 @@
  * - 配速：`vt` 不超前現在 15 ms 以上；每塊送出後 `vt += bytes × 8 / rate`；`vt` 最多落後現在 50 ms。
  *   雙水位（附錄 C §4 條件 1）：`fill` 用 `min(capBps, 100 Mbps)`；`steady` 用
  *   `min(請求的局部位元率 b_k, capBps, 100 Mbps)`；`pause` 不開始新的小塊（已開始的送完）。
- * - 背壓：`bufferedAmount > 256 KiB` 時等 `bufferedamountlow`（門檻 64 KiB），且 `pt-ctl` 有待送資料時禮讓。
- * - `cancel` 在下一個小塊邊界生效；閘門關著時不送任何原片資料（附錄 H）。
+ * - 背壓：下一則訊框加總會超過 256 KiB 時等 `bufferedamountlow`（門檻 64 KiB），且 `pt-ctl` 有待送資料時禮讓。
+ * - `cancel` 在下一個小塊邊界生效；閘門關著時不送任何轉碼片段（附錄 H）。
  */
 import type { RtcDataChannel } from "../../transport";
 import {
@@ -54,6 +54,7 @@ const HIGH_WATER = 256 * KiB;
 const LOW_WATER = 64 * KiB;
 /** `pt-ctl` 有待送資料時，每次禮讓等候的間隔（ms）。 */
 const CONTROL_YIELD_MS = 10;
+const STALL_MS = 2_000;
 
 export class DataSender {
   private queue: SendRequest[] = [];
@@ -75,20 +76,15 @@ export class DataSender {
   private drainMarkers: number[] = [];
 
   constructor(
-    private channel: RtcDataChannel,
+    private readonly channel: RtcDataChannel,
     private chunk: number,
     private readonly clock: SenderClock,
     private readonly paceShared?: (bytes: number) => Promise<void>,
     private readonly control?: Pick<RtcDataChannel, "bufferedAmount">,
     /** 每幀交給頻道後回報位元組數（含幀標頭；房主「實際上傳」，send-meter.ts）。 */
     private readonly onWire?: (bytes: number) => void,
+    private readonly onStall?: () => void,
   ) {
-    channel.bufferedAmountLowThreshold = LOW_WATER;
-  }
-
-  /** 換新的 `pt-data`（`dataSwitch`）：舊頻道上的請求由呼叫端取消。 */
-  setChannel(channel: RtcDataChannel) {
-    this.channel = channel;
     channel.bufferedAmountLowThreshold = LOW_WATER;
   }
 
@@ -167,7 +163,8 @@ export class DataSender {
   }
 
   private pump() {
-    if (this.running || this.stopped) return;
+    if (this.running || this.stopped || this.channel.readyState !== "open")
+      return;
     this.running = true;
     void this.run().finally(() => {
       this.running = false;
@@ -177,17 +174,30 @@ export class DataSender {
     });
   }
 
-  private async waitDrain() {
+  private async waitDrain(frameBytes: number, channel: RtcDataChannel) {
+    let quietSince = this.clock.now();
+    let previous = channel.bufferedAmount + (this.control?.bufferedAmount ?? 0);
     while (
       !this.stopped &&
-      (this.channel.bufferedAmount > HIGH_WATER ||
+      this.channel === channel &&
+      channel.readyState === "open" &&
+      (channel.bufferedAmount + frameBytes > HIGH_WATER ||
         (this.control?.bufferedAmount ?? 0) > 0)
     ) {
+      const buffered =
+        channel.bufferedAmount + (this.control?.bufferedAmount ?? 0);
+      const now = this.clock.now();
+      if (buffered < previous) quietSince = now;
+      previous = buffered;
+      if (this.onStall && now - quietSince >= STALL_MS) {
+        this.stop();
+        this.onStall();
+        return;
+      }
       if ((this.control?.bufferedAmount ?? 0) > 0) {
         await this.clock.sleep(CONTROL_YIELD_MS);
         continue;
       }
-      const channel = this.channel;
       await new Promise<void>((resolve) => {
         const done = () => {
           if (channel.onbufferedamountlow === done)
@@ -196,7 +206,7 @@ export class DataSender {
         };
         channel.onbufferedamountlow = done;
         // 頻道關閉時不會再有 bufferedamountlow。
-        void this.clock.sleep(1000).then(done);
+        void this.clock.sleep(250).then(done);
       });
     }
   }
@@ -287,7 +297,7 @@ export class DataSender {
         const payloadBytes = Math.max(0, frame.byteLength - FRAME_HEADER_BYTES);
         await this.pace(payloadBytes, request);
         if (this.paceShared) await this.paceShared(payloadBytes);
-        await this.waitDrain();
+        await this.waitDrain(frame.byteLength, channel);
         if (
           this.stopped ||
           this.channel !== channel ||

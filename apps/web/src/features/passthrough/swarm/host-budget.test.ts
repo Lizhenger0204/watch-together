@@ -6,7 +6,7 @@ import { SwarmRoomBudget } from "./host-budget";
 const M = 1_000_000;
 const session = (config = 1, bitrate = 40 * M) =>
   ({
-    tier: "passthrough",
+    tier: "transcode",
     currentSource: { config, bitrate },
     link: { path: () => "direct" },
   }) as unknown as HostPeerSession;

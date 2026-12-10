@@ -87,13 +87,13 @@ export interface RtcPeerConnection {
   addIceCandidate(candidate: RtcIceCandidate | null): Promise<void>;
   getStats(): Promise<RTCStatsReport>;
   close(): void;
-  /** 原片直送（ADR 0007）：房主在第一次 offer 前開 `pt-ctl`，之後可再開 `pt-data`。 */
+  /** P2P 轉碼（ADR 0007）：房主在第一次 offer 前開 `pt-ctl`，之後可再開 `pt-data`。 */
   createDataChannel(label: string, init?: RTCDataChannelInit): RtcDataChannel;
   /** SCTP 協商後的單則上限；尚未協商或不支援時為 null。 */
   readonly sctpMaxMessageSize: number | null;
   /**
    * 承載 DataChannel（沒有時是第一個 sender）的 ICE transport 目前選中的 candidate pair 類型
-   * （`host`／`srflx`／`prflx`／`relay`）；讀不到時 null。原片閘門用（ADR 0007 附錄 H）。
+   * （`host`／`srflx`／`prflx`／`relay`）；讀不到時 null。TURN 閘門用（ADR 0007 附錄 H）。
    */
   selectedCandidatePairTypes(): { local: string; remote: string } | null;
   /** 選中的 pair 改變時通知；回傳取消函式。transport 尚未建立時先記住，建立後才掛上。 */
@@ -120,7 +120,7 @@ export function isIceConnected(pc: RtcPeerConnection) {
   );
 }
 
-/** 連線路徑（ADR 0007 附錄 H）。原片閘門、經 TURN 的上限與收看端提示都用這一份判定。 */
+/** 連線路徑（ADR 0007 附錄 H）。TURN 閘門、經 TURN 的上限與收看端提示都用這一份判定。 */
 export type PeerPath = "direct" | "relay" | "unknown";
 
 /**

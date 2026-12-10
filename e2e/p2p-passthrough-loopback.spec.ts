@@ -42,7 +42,6 @@ async function setup(
     targetHeight: number;
     maxBitrate: number;
     level: "low" | "standard" | "high" | "ultra" | "source";
-    allowOriginal: boolean;
   },
 ) {
   await page.evaluate(
@@ -109,7 +108,9 @@ async function setup(
       };
       viewerVideo.requestVideoFrameCallback(onFrame);
       const host = new PassthroughHost();
-      if (target) host.setRoomTarget(target);
+      host.setRoomTarget(
+        target ?? { targetHeight: null, maxBitrate: 8e6, level: "standard" },
+      );
       host.attachVideo(hostVideo);
       await host.setFile(blob);
       const viewer = new PassthroughViewer();
@@ -232,7 +233,7 @@ for (const name of [
       .poll(() => page.evaluate(() => window.pt.viewerTier()), {
         timeout: 15_000,
       })
-      .toBe("passthrough");
+      .toBe("transcode");
     await expect
       .poll(
         async () => {
@@ -258,13 +259,12 @@ test("loopback 第二層：4K 片源、房間畫質 1080P → 收看端轉碼播
     targetHeight: 1080,
     maxBitrate: 8_000_000,
     level: "standard",
-    allowOriginal: true,
   });
   await expect
     .poll(() => page.evaluate(() => window.pt.viewerTier()), {
       timeout: 20_000,
     })
-    .toBe("passthrough");
+    .toBe("transcode");
   await expect
     .poll(() => page.evaluate(() => window.pt.viewerHeight()), {
       timeout: 20_000,

@@ -6,13 +6,14 @@ import {
   linkFakeChannels,
 } from "../../transport/common/data-channel-fake";
 import type { HostPeerLink } from "../../transport";
+import { PASSTHROUGH_VERSION } from "../protocol/constants";
 import type {
   HostMessage,
   StateMessage,
   ViewerMessage,
 } from "../protocol/messages";
 import { HostPeerSession, type PeerEnv, type PeerSource } from "./peer-session";
-import { SegmentStore } from "./segment-store";
+import { audioSegments, TrackSegmentStore } from "./segment-store";
 import { openSource } from "./source-model";
 
 // HostPeerSession 單元測試共用的假連線與片源。
@@ -26,11 +27,24 @@ export async function source(
 ): Promise<PeerSource> {
   const opened = await openSource(fixture(name));
   if (!opened.ok) throw new Error(opened.reason);
+  const { model } = opened;
+  const video = new TrackSegmentStore(
+    model.video,
+    model.plan.video,
+    model.timeline.offset,
+  );
+  const audio = audioSegments(model);
   return {
     config: 1,
-    model: opened.model,
-    bitrate: opened.model.bitrate,
-    store: new SegmentStore(opened.model),
+    model,
+    bitrate: model.bitrate,
+    videoMime: model.video.mime,
+    store: {
+      tracks: () => (audio ? [0, 1] : [0]),
+      size: (track, index) => (track === 0 ? video : audio)?.size(index) ?? 0,
+      init: (track) => (track === 0 ? video : audio!).init(),
+      segment: (track, index) => (track === 0 ? video : audio!).segment(index),
+    },
   };
 }
 
@@ -128,7 +142,7 @@ export function harness(
 
 export const hello = {
   type: "hello",
-  version: 1,
+  version: PASSTHROUGH_VERSION,
   chunk: 65536,
   caps: { mse: "mse", h264: true, platform: "test" },
 } satisfies ViewerMessage;

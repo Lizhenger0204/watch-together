@@ -53,7 +53,7 @@ export type RateSample = {
   media: number;
   /** 累計送出的媒體段 `req` 次數。 */
   reqs: number;
-  tier: "pending" | "passthrough" | "transcode" | "live";
+  tier: "pending" | "transcode" | "live";
   /** 最近一則 `config` 編號（0 = 尚未收到）。 */
   config: number;
   /** 最近一則 `position` 的 `config:epoch`（收到新 `config` 到 `position` 前為 `${config}:pending`）。 */
@@ -229,12 +229,8 @@ export async function installRateTrace(viewer: Page) {
         if (m.type === "config") {
           if (config !== 0 && (m.config !== config || m.tier !== tier))
             breaks++;
-          if (
-            m.tier === "live" ||
-            m.tier === "transcode" ||
-            m.tier === "passthrough"
-          ) {
-            if (tier === "passthrough" && m.tier !== tier) trace.demotions++;
+          if (m.tier === "live" || m.tier === "transcode") {
+            if (tier === "transcode" && m.tier !== tier) trace.demotions++;
             tier = m.tier;
           }
           if (typeof m.config === "number") {
@@ -360,7 +356,7 @@ export async function installRateTrace(viewer: Page) {
         watched.add(video);
         const onFrame = (_now: number, meta: { mediaTime: number }) => {
           if (
-            tier === "passthrough" &&
+            tier === "transcode" &&
             !trace.firstFrame &&
             getComputedStyle(video).opacity !== "0"
           ) {
@@ -389,7 +385,7 @@ export async function installRateTrace(viewer: Page) {
         (event) => {
           const video = event.target as HTMLVideoElement;
           watchVideo(video);
-          if (tier === "passthrough")
+          if (tier === "transcode")
             trace.starts.push({
               at: performance.now(),
               ahead: aheadOf(video),
@@ -402,7 +398,7 @@ export async function installRateTrace(viewer: Page) {
       document.addEventListener(
         "waiting",
         () => {
-          if (tier === "passthrough") {
+          if (tier === "transcode") {
             stalls++;
             breaks++;
           }
@@ -412,7 +408,7 @@ export async function installRateTrace(viewer: Page) {
       document.addEventListener(
         "seeking",
         () => {
-          if (tier === "passthrough" && trace.starts.length > 0) breaks++;
+          if (tier === "transcode" && trace.starts.length > 0) breaks++;
         },
         true,
       );
@@ -496,7 +492,7 @@ export function rateWindows(
         .slice(i, j + 1)
         .every(
           (s) =>
-            s.tier === "passthrough" &&
+            s.tier === "transcode" &&
             s.config === a.config &&
             s.epoch === a.epoch &&
             s.stalls === a.stalls &&

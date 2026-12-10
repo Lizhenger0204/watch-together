@@ -7,7 +7,9 @@ import { PIECE_BYTES } from "../protocol/constants";
 import { packageSlice, pieceHashes } from "../segment/package";
 import type { SourceModel, SourceTrack } from "./source-model";
 
-/** 房主協定 session 用的片段來源（原片 `SegmentStore` 或第二層 `TranscodeStore`）。 */
+import type { TrackSlice } from "../segment/segtable";
+
+/** 房主協定 session 用的片段來源（第二層 `TranscodeStore`）。 */
 export interface PeerStore {
   tracks(): (0 | 1)[];
   size(track: 0 | 1, index: number): number;
@@ -31,53 +33,42 @@ export interface PackagedSegment {
 
 const CACHE_BYTES = 128 * 1024 * 1024;
 
-export class SegmentStore {
+export class TrackSegmentStore {
   private cache = new Map<string, Promise<PackagedSegment>>();
   private cachedBytes = new Map<string, number>();
   private total = 0;
 
-  constructor(private readonly model: SourceModel) {}
+  constructor(
+    private readonly track: SourceTrack,
+    private readonly slices: readonly TrackSlice[],
+    private readonly offset: number,
+  ) {}
 
-  tracks(): (0 | 1)[] {
-    return this.model.audio ? [0, 1] : [0];
+  size(index: number): number {
+    return this.slices[index]?.bytes ?? 0;
   }
 
-  private track(track: 0 | 1): SourceTrack {
-    const t = track === 0 ? this.model.video : this.model.audio;
-    if (!t) throw new RangeError("沒有這一軌");
-    return t;
-  }
-
-  /** 公布的片段大小（封裝後）；該時段沒有 sample 時為 0。 */
-  size(track: 0 | 1, index: number): number {
-    const slices = track === 0 ? this.model.plan.video : this.model.plan.audio;
-    return slices?.[index]?.bytes ?? 0;
-  }
-
-  init(track: 0 | 1): Promise<PackagedSegment> {
-    return this.cached(`i${track}`, async () => {
-      const t = this.track(track);
-      const bytes = initSegment(t.entry, t.timescale);
+  init(): Promise<PackagedSegment> {
+    return this.cached("init", async () => {
+      const bytes = initSegment(this.track.entry, this.track.timescale);
       return { bytes, pieces: await pieceHashes(bytes, PIECE_BYTES) };
     });
   }
 
-  segment(track: 0 | 1, index: number): Promise<PackagedSegment> {
-    return this.cached(`s${track}:${index}`, async () => {
-      const t = this.track(track);
-      const slices =
-        track === 0 ? this.model.plan.video : this.model.plan.audio;
-      const slice = slices?.[index];
+  segment(index: number): Promise<PackagedSegment> {
+    return this.cached(String(index), async () => {
+      const slice = this.slices[index];
       if (!slice || slice.count === 0) throw new RangeError("這個時段沒有資料");
-      let data: Uint8Array[] | null = null;
+      const { track, offset } = this;
+      let data: Uint8Array[] | undefined;
       const bytes = await packageSlice(
         index,
         slice,
-        t.samples,
-        t.timescale,
-        this.model.timeline.offset,
+        track.samples,
+        track.timescale,
+        offset,
         async (i) => {
-          data ??= await t.readSlice(slice.first, slice.count);
+          data ??= await track.readSlice(slice.first, slice.count);
           return data[i - slice.first]!;
         },
       );
@@ -112,7 +103,7 @@ export class SegmentStore {
   private evict() {
     for (const key of this.cache.keys()) {
       if (this.total <= CACHE_BYTES) break;
-      if (key.startsWith("i")) continue;
+      if (key === "init") continue;
       const size = this.cachedBytes.get(key);
       if (size === undefined) continue;
       this.cache.delete(key);
@@ -120,4 +111,15 @@ export class SegmentStore {
       this.total -= size;
     }
   }
+}
+
+/** 第二層只沿用原音軌。影像片段一律由編碼器產生。 */
+export function audioSegments(model: SourceModel) {
+  return model.audio && model.plan.audio
+    ? new TrackSegmentStore(
+        model.audio,
+        model.plan.audio,
+        model.timeline.offset,
+      )
+    : null;
 }

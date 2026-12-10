@@ -43,6 +43,8 @@ export interface TranscodeTarget {
   bitrate: number;
   /** 自動安全上限（bps，影像）。 */
   maxVideoBitrate: number;
+  /** 原片畫質的片源影像平均位元率上限。 */
+  sourceVideoCap?: number;
   maxFramerate?: number | null;
 }
 
@@ -339,18 +341,25 @@ export class SlotEncoder {
    */
   private async encodeWithinLimit(index: number) {
     const row = this.model.plan.rows[index]!;
+    const seconds = row[1] - row[0];
+    const sourceBytes =
+      this.target.sourceVideoCap === undefined
+        ? Infinity
+        : Math.floor((this.target.sourceVideoCap * seconds) / 8);
+    const maxBytes = Math.min(MAX_SEGMENT_BYTES, sourceBytes);
     for (let attempt = 0; ; attempt++) {
       const frames = await this.encodeSlot(index);
       const payload = frames.reduce((sum, f) => sum + f.data.byteLength, 0);
       const quantizer = this.encoderCandidates[0]?.mode === "quantizer";
-      if (mediaSegmentBytes(frames.length, payload) <= MAX_SEGMENT_BYTES) {
-        const seconds = Math.max(row[1] - row[0], 1e-3);
+      if (mediaSegmentBytes(frames.length, payload) <= maxBytes) {
         this.rate.observe((payload * 8) / seconds, quantizer);
         return frames;
       }
       const before = quantizer ? this.rate.qp : this.rate.vbrBitrate;
       if (!this.rate.shrinkAfterOversize(attempt, quantizer))
-        throw new TranscodeError("error", "segment-too-large");
+        throw sourceBytes < MAX_SEGMENT_BYTES
+          ? new TranscodeError("bitrate", "source-ceiling")
+          : new TranscodeError("error", "segment-too-large");
       ptLog("transcode oversize", index, payload, before);
       this.nextSlot = -1;
     }

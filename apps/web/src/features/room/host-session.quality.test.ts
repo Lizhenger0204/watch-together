@@ -315,15 +315,13 @@ describe("房主編碼健康度（streaming.md §2「編碼跟不上」）", () 
 });
 
 describe("T-151／T-152：即時送出位元率與原片直送開關", () => {
-  test("P2P 模式下即使原片直送開關關閉，仍交出 passthrough hook，房間畫質帶 allowOriginal: false", async () => {
+  test("P2P 一律建立轉碼傳輸掛勾並傳入房間畫質", async () => {
     const t = setup();
     const targetSpy = vi.spyOn(t.session.passthrough, "setRoomTarget");
-    expect(t.session.getView().passthrough).toBe(false);
     const transport = await t.goLive();
-    // 開關關閉時仍交出 hook（第二層經 DataChannel 運作），只是不允許送原片。
     expect(transport.options.passthrough).toBeDefined();
     expect(targetSpy).toHaveBeenLastCalledWith(
-      expect.objectContaining({ allowOriginal: false, level: "standard" }),
+      expect.objectContaining({ level: "standard" }),
     );
   });
 

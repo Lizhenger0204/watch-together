@@ -1,10 +1,10 @@
 /**
- * 房主端拆檔：把片源 Blob 變成原片直送需要的模型（時間軸、片段表、每軌的 init 與樣本讀取）。
+ * 房主端拆檔：把片源 Blob 變成P2P 轉碼需要的模型（時間軸、片段表、每軌的 init 與樣本讀取）。
  *
  * - MP4／MOV：自己讀 `moov` 樣本表（附錄 B §3 需要 DTS 與 edit list），樣本資料以 `Blob.slice` 讀。
  * - MKV／WebM：用 mediabunny 讀檔頭與軌道設定，搭配單次串流 Cluster 掃描器建樣本偏移表，
  *   以 `Blob.slice` 隨機讀取（零 Cluster 記憶體常駐），DTS 依附錄 B §3 推導。
- * 驗證不過就回原因，該片源停用第一、二層（第三層照常）。
+ * 驗證不過就回原因，該片源停用第二層（第三層照常）。
  */
 import {
   ALL_FORMATS,
@@ -17,6 +17,7 @@ import {
   avcCodecString,
   hevcCodecString,
 } from "../fmp4/codec-string";
+import { mediaSegmentBytes } from "../fmp4/segment";
 import type { TrackEntry } from "../fmp4/sample-entry";
 import { planSegments, type SegmentPlan } from "../segment/segtable";
 import {
@@ -60,7 +61,7 @@ export interface SourceModel {
   audioNotice: string | null;
   timeline: Timeline;
   plan: SegmentPlan;
-  /** 片源平均位元率（bit/s，含音軌）。 */
+  /** 選用影音樣本的原始平均位元率（bit/s，不含容器開銷）。 */
   bitrate: number;
 }
 
@@ -117,10 +118,14 @@ function finish(
     0.001,
     timeline.interval.end - timeline.interval.start,
   );
-  // 以實際選用的影音軌封裝大小計算平均位元率，不被 MKV 未選用的多音軌或字幕灌水。
+  // 只計實際選用的影音樣本，扣掉估算片段大小時加上的 fMP4 標頭。
   let selectedBytes = 0;
-  for (const slice of plan.plan.video) selectedBytes += slice.bytes;
-  for (const slice of plan.plan.audio ?? []) selectedBytes += slice.bytes;
+  for (const track of [plan.plan.video, plan.plan.audio ?? []]) {
+    for (const slice of track) {
+      if (slice.count > 0)
+        selectedBytes += slice.bytes - mediaSegmentBytes(slice.count, 0);
+    }
+  }
   return {
     ok: true,
     model: {
@@ -140,9 +145,7 @@ function finish(
       audioNotice,
       timeline,
       plan: plan.plan,
-      bitrate: Math.ceil(
-        ((selectedBytes > 0 ? selectedBytes : size) * 8) / seconds,
-      ),
+      bitrate: Math.floor((Math.min(size, selectedBytes) * 8) / seconds),
     },
   };
 }

@@ -2,11 +2,14 @@ import { describe, expect, it } from "vitest";
 import { openSource, type SourceModel } from "./source-model";
 import { sourceFrameRate } from "./source-cadence";
 import { fixture, source } from "./peer-session.fixtures";
-import { belowSource, exceedsTarget, type RoomTarget } from "./source-quality";
+import {
+  frameRateLimit,
+  exceedsTarget,
+  type RoomTarget,
+} from "./source-quality";
 
-const SOURCE: Pick<RoomTarget, "level" | "allowOriginal"> = {
-  level: "source",
-  allowOriginal: true,
+const SOURCE: Pick<RoomTarget, "level"> = {
+  level: "ultra",
 };
 
 function fakeModel(height: number, bitrate: number, fps = 30): SourceModel {
@@ -16,7 +19,7 @@ function fakeModel(height: number, bitrate: number, fps = 30): SourceModel {
   } as unknown as SourceModel;
 }
 
-describe("belowSource", () => {
+describe("frameRateLimit", () => {
   it.each([
     [60, 24, true],
     [60, 60, false],
@@ -26,12 +29,12 @@ describe("belowSource", () => {
     "判斷片源 %s FPS、房間 %s FPS 是否需要轉碼",
     (fps, maxFramerate, expected) => {
       expect(
-        belowSource(fakeModel(1080, 12_000_000, fps), {
+        frameRateLimit(fakeModel(1080, 12_000_000, fps), {
           targetHeight: null,
           maxBitrate: 12_000_000,
           ...SOURCE,
           maxFramerate,
-        }),
+        }) !== null,
       ).toBe(expected);
     },
   );
@@ -45,20 +48,20 @@ describe("belowSource", () => {
     async (label, maxFramerate, expected) => {
       const { model } = await source(`passthrough/h264-fps-${label}.mkv`);
       expect(
-        belowSource(model, {
+        frameRateLimit(model, {
           targetHeight: null,
           maxBitrate: 8_000_000,
           ...SOURCE,
           maxFramerate,
-        }),
+        }) !== null,
       ).toBe(expected);
       expect(
-        belowSource(model, {
+        frameRateLimit(model, {
           targetHeight: null,
           maxBitrate: 8_000_000,
           ...SOURCE,
           maxFramerate: null,
-        }),
+        }) !== null,
       ).toBe(false);
     },
   );
@@ -84,12 +87,12 @@ describe("belowSource", () => {
       if (!opened.ok) throw new Error(opened.reason);
       expect(opened.model.video.samples).toHaveLength(31);
       expect(
-        belowSource(opened.model, {
+        frameRateLimit(opened.model, {
           targetHeight: null,
           maxBitrate: 8_000_000,
           ...SOURCE,
           maxFramerate: 60,
-        }),
+        }) !== null,
       ).toBe(true);
     },
   );
@@ -116,12 +119,12 @@ describe("belowSource", () => {
           },
         );
         expect(
-          belowSource(fakeModel(1080, 8_000_000, frameRate), {
+          frameRateLimit(fakeModel(1080, 8_000_000, frameRate), {
             targetHeight: null,
             maxBitrate: 8_000_000,
             ...SOURCE,
             maxFramerate: 60,
-          }),
+          }) !== null,
           `起始偏移 ${offsetMs} ms`,
         ).toBe(expected);
       }
@@ -148,89 +151,39 @@ describe("belowSource", () => {
       ),
     ).toBeGreaterThan(60);
   });
-
-  it("畫質等級「原片」不和位元率比較，超過 50 Mbps 上限的片源仍可直送", () => {
-    const remux = fakeModel(2160, 65_000_000);
-    expect(
-      belowSource(remux, {
-        targetHeight: null,
-        maxBitrate: 50_000_000,
-        ...SOURCE,
-      }),
-    ).toBe(false);
-    // 解析度明確低於片源時仍判定低於片源。
-    expect(
-      belowSource(remux, {
-        targetHeight: 1080,
-        maxBitrate: 50_000_000,
-        ...SOURCE,
-      }),
-    ).toBe(true);
-  });
-
-  it.each(["low", "standard", "high", "ultra"] as const)(
-    "畫質等級 %s 一律低於原片，即使原片位元率較低（使用者 2026-12-09 決定）",
-    (level) => {
-      expect(
-        belowSource(fakeModel(1080, 2_000_000), {
-          targetHeight: null,
-          maxBitrate: 8_000_000,
-          level,
-          allowOriginal: true,
-        }),
-      ).toBe(true);
-    },
-  );
-
-  it("關閉原片直送時，「原片」也判定低於原片（T-152 走第二層）", () => {
-    expect(
-      belowSource(fakeModel(1080, 8_000_000), {
-        targetHeight: null,
-        maxBitrate: 8_000_000,
-        level: "source",
-        allowOriginal: false,
-      }),
-    ).toBe(true);
-  });
 });
 
 describe("exceedsTarget", () => {
-  const delivered = (level: RoomTarget["level"], height = 1080) => ({
-    height,
-    frameRate: 24,
-    level,
-  });
-  const target = (
-    level: RoomTarget["level"],
-    allowOriginal = true,
-  ): RoomTarget => ({
+  const target: RoomTarget = {
     targetHeight: 1080,
-    maxBitrate: 8_000_000,
-    level,
-    allowOriginal,
+    maxFramerate: 30,
+    level: "high",
+    maxBitrate: 12e6,
+  };
+  const video = {
+    height: 1080,
+    frameRate: 30,
+    level: "high" as const,
+    sourceVideoCap: undefined,
+  };
+  it("較高的解析度、FPS 或畫質等級都超規", () => {
+    expect(exceedsTarget(video, target)).toBe(false);
+    expect(exceedsTarget({ ...video, height: 2160 }, target)).toBe(true);
+    expect(exceedsTarget({ ...video, frameRate: 60 }, target)).toBe(true);
+    expect(exceedsTarget({ ...video, level: "ultra" }, target)).toBe(true);
   });
-
-  it("轉碼等級高於房間等級時超規，等於或較低時合規", () => {
-    expect(exceedsTarget(delivered("ultra"), target("standard"))).toBe(true);
-    expect(exceedsTarget(delivered("standard"), target("standard"))).toBe(
-      false,
-    );
-    expect(exceedsTarget(delivered("low"), target("high"))).toBe(false);
-  });
-
-  it("原片只有在房間等級為原片且允許原片時合規", () => {
-    expect(exceedsTarget(delivered("source"), target("source"))).toBe(false);
-    expect(exceedsTarget(delivered("source"), target("ultra"))).toBe(true);
-    expect(exceedsTarget(delivered("source"), target("source", false))).toBe(
-      true,
-    );
-    // 關閉原片直送時，「原片」等級等於超高畫質轉碼。
-    expect(exceedsTarget(delivered("ultra"), target("source", false))).toBe(
-      false,
-    );
-  });
-
-  it("解析度高於房間檔位時超規", () => {
-    expect(exceedsTarget(delivered("low", 2160), target("ultra"))).toBe(true);
+  it("原片使用片源解析度及 FPS，只接受有相符位元率上限的版本", () => {
+    const original = { ...target, level: "source" } as const;
+    expect(exceedsTarget(video, original, 2e6)).toBe(true);
+    expect(
+      exceedsTarget({ ...video, sourceVideoCap: 3e6 }, original, 2e6),
+    ).toBe(true);
+    expect(
+      exceedsTarget(
+        { ...video, height: 2160, frameRate: 60, sourceVideoCap: 2e6 },
+        original,
+        2e6,
+      ),
+    ).toBe(false);
   });
 });

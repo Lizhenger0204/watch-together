@@ -1,15 +1,10 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { SegmentStore } from "../host/segment-store";
 import { openSource } from "../host/source-model";
 import { SegFlag } from "../segment/segtable";
 import { TranscodeError } from "./codec-setup";
-import {
-  FALLBACK_TARGET,
-  TranscodeManager,
-  trialVideoBitrate,
-} from "./manager";
+import { TranscodeManager, trialVideoBitrate } from "./manager";
 import type { TranscodeTarget } from "./slot-encoder";
 import type { TranscodeStore } from "./transcode-store";
 
@@ -24,62 +19,6 @@ async function model(name: string) {
 }
 
 describe("TranscodeManager", () => {
-  it("does not start a trial while the room quality is the original", async () => {
-    const m = await model("h264-2160p-aac.mp4");
-    const manager = new TranscodeManager(() => 9);
-    const changed = vi.fn();
-    manager.onChange = changed;
-    manager.setTarget({
-      targetHeight: null,
-      level: "source",
-      allowOriginal: true,
-      maxBitrate: 40_000_000,
-    });
-    manager.setSource(m, new SegmentStore(m));
-    expect(manager.required()).toBe(false);
-    expect(manager.pending).toBe(false);
-    expect(manager.source).toBeNull();
-    // 估計值用降階目標（1080P 高畫質，受 8 Mbps 約束），不是原片的 40 Mbps。
-    expect(manager.bitrate).toBeGreaterThanOrEqual(
-      FALLBACK_TARGET.maxVideoBitrate,
-    );
-    expect(manager.bitrate).toBeLessThan(
-      FALLBACK_TARGET.maxVideoBitrate + 1_000_000,
-    );
-  });
-
-  it("starts on demand and reports unavailable when the encoder cannot be built", async () => {
-    const m = await model("h264-aac.mp4");
-    const manager = new TranscodeManager(() => 9);
-    manager.setTarget({
-      targetHeight: null,
-      level: "source",
-      allowOriginal: true,
-      maxBitrate: 40_000_000,
-    });
-    manager.setSource(m, new SegmentStore(m));
-    // Node 沒有 OffscreenCanvas／WebCodecs：建立轉碼器失敗 ⇒ 不能用，呼叫端改第三層。
-    expect(manager.demand()).toBe(false);
-    expect(manager.available).toBe(false);
-    expect(manager.bitrate).toBeNull();
-  });
-
-  it("starts the trial right away when the room quality is below the source", async () => {
-    const m = await model("h264-2160p-aac.mp4");
-    const manager = new TranscodeManager(() => 9);
-    manager.setTarget({
-      targetHeight: 1080,
-      level: "standard",
-      allowOriginal: true,
-      maxBitrate: 8_000_000,
-    });
-    manager.setSource(m, new SegmentStore(m));
-    expect(manager.required()).toBe(true);
-    // 這裡建不出轉碼器，所以直接標成不能用（瀏覽器裡會是 pending）。
-    expect(manager.available).toBe(false);
-  });
-
-  // BUG-012：不能用的原因要分得出是哪一種情況，並附診斷字串。
   it("records why Tier 2 cannot be used", async () => {
     const m = await model("h264-2160p-aac.mp4");
     const fake = (trial: () => Promise<number>) =>
@@ -102,13 +41,12 @@ describe("TranscodeManager", () => {
     const below = {
       targetHeight: 1080,
       level: "standard" as const,
-      allowOriginal: true,
       maxBitrate: 8_000_000,
     };
     const run = async (create: () => TranscodeStore) => {
       const manager = new TranscodeManager(() => 9, create);
       manager.setTarget(below);
-      manager.setSource(m, new SegmentStore(m));
+      manager.setSource(m);
       await vi.waitFor(() => expect(manager.pending).toBe(false));
       return manager;
     };
@@ -161,7 +99,7 @@ describe("TranscodeManager", () => {
 
     const ok = await run(() => fake(async () => 3));
     expect(ok.issue).toBeNull();
-    expect(ok.source?.tier).toBe("transcode");
+    expect(ok.source).not.toBeNull();
   });
 
   it("uses 1.2× as the exact trial threshold (E2E only checks the outcome)", async () => {
@@ -182,9 +120,8 @@ describe("TranscodeManager", () => {
         targetHeight: 1080,
         maxBitrate: 8_000_000,
         level: "source",
-        allowOriginal: true,
       });
-      manager.setSource(m, new SegmentStore(m));
+      manager.setSource(m);
       await vi.waitFor(() => expect(manager.pending).toBe(false));
       return manager;
     };
@@ -193,7 +130,7 @@ describe("TranscodeManager", () => {
     expect(below.source).toBeNull();
     const at = await run(1.2);
     expect(at.issue).toBeNull();
-    expect(at.source?.tier).toBe("transcode");
+    expect(at.source).not.toBeNull();
   });
 
   it("times out a trial after 15 seconds", async () => {
@@ -212,10 +149,9 @@ describe("TranscodeManager", () => {
       manager.setTarget({
         targetHeight: 1080,
         level: "standard",
-        allowOriginal: true,
         maxBitrate: 8_000_000,
       });
-      manager.setSource(m, new SegmentStore(m));
+      manager.setSource(m);
       expect(manager.pending).toBe(true);
       await vi.advanceTimersByTimeAsync(15_000);
       expect(manager.pending).toBe(false);
@@ -246,10 +182,9 @@ describe("TranscodeManager", () => {
     manager.setTarget({
       targetHeight: 1080,
       level: "standard",
-      allowOriginal: true,
       maxBitrate: 8_000_000,
     });
-    manager.setSource(m, new SegmentStore(m));
+    manager.setSource(m);
     await new Promise((r) => setImmediate(r));
     expect(manager.source).not.toBeNull();
     expect(
@@ -261,7 +196,7 @@ describe("TranscodeManager", () => {
     expect(m.plan.rows[1]![2] & SegFlag.entry).toBe(0);
   });
 
-  it("allowOriginal = false 時原片等級也強制第二層，以超高畫質 QP 轉並受上傳安全上限約束（T-151、T-152）", async () => {
+  it("原片等級沿用解析度與 FPS，以 QP 18 起試且上限受片源與上傳約束", async () => {
     const m = await model("h264-2160p-aac.mp4");
     const targets: TranscodeTarget[] = [];
     const store = {
@@ -288,20 +223,24 @@ describe("TranscodeManager", () => {
     manager.onEstimate = () => estimates++;
     manager.setUploadBps(20_000_000);
     manager.setTarget({
-      targetHeight: null,
+      targetHeight: 720,
+      maxFramerate: 24,
       level: "source",
-      allowOriginal: false,
       maxBitrate: 40_000_000,
     });
-    manager.setSource(m, new SegmentStore(m));
-    expect(manager.required()).toBe(true);
+    manager.setSource(m);
     await vi.waitFor(() => expect(manager.pending).toBe(false));
-    expect(manager.source?.tier).toBe("transcode");
-    expect(targets[0]).toMatchObject({ height: 2160, level: "ultra", qp: 18 });
-    // 20 Mbps × 0.7 × 0.8 ÷ 1.1 ≈ 10.18 Mbps，扣掉音軌。
+    expect(manager.source).not.toBeNull();
+    expect(targets[0]).toMatchObject({
+      height: 2160,
+      level: "ultra",
+      qp: 18,
+      maxFramerate: null,
+    });
     const cap = targets[0]!.maxVideoBitrate;
-    expect(cap).toBeLessThan(10_200_000);
-    expect(cap).toBeGreaterThan(9_000_000);
+    expect(cap).toBeLessThan(m.bitrate);
+    expect(cap).toBe(targets[0]!.sourceVideoCap);
+    expect(manager.source?.model.video.frameRate).toBe(m.video.frameRate);
     // 預估位元率：試轉實測 60 Mbps 被安全上限夾住。
     expect(manager.source?.videoBitrate).toBe(cap);
     expect(manager.source?.videoLevel).toBe("ultra");
@@ -356,9 +295,8 @@ describe("TranscodeManager 播放中預估（T-151 第三輪複審）", () => {
       targetHeight: null,
       maxBitrate: 45e6,
       level,
-      allowOriginal: false,
     });
-    manager.setSource(m, new SegmentStore(m));
+    manager.setSource(m);
     return { manager, store };
   }
 

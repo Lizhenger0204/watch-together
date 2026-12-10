@@ -27,7 +27,7 @@ it("preserves the reduced quota across epochs and resets it only for a different
     session["onConfig"]({
       type: "config",
       config,
-      tier: "passthrough",
+      tier: "transcode",
       video: { mime: "video/mp4", init: { size: 0, pieces: [] } },
     });
   try {

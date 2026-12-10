@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { deferred } from "../../transport/p2p/test-fixtures";
-import { SegmentStore } from "../host/segment-store";
+import { audioSegments } from "../host/segment-store";
 import { openSource } from "../host/source-model";
 import type { EncodedSlot, SlotEncoder } from "./slot-encoder";
 import { slotSamples, TRANSCODE, TranscodeStore } from "./transcode-store";
@@ -79,7 +79,7 @@ async function store(
       bitrate: 1e6,
       maxVideoBitrate: 50e6,
     },
-    new SegmentStore(model),
+    audioSegments(model),
     () => clock,
     fake,
   );
