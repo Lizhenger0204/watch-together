@@ -21,6 +21,7 @@ describe("slotSamples", () => {
         frames: [frame(1_000_000, true), frame(1_033_333), frame(1_066_667)],
         elapsedMs: 1,
       },
+      1,
       1.1,
     );
     expect(samples.map((s) => [s.dts, s.pts, s.duration, s.key])).toEqual([

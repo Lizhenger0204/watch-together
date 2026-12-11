@@ -7,6 +7,7 @@
 - `hevc-aac.mp4`：既有 HEVC Main、8-bit、`hvc1`、AAC LC。
 - `hevc-main10-aac.mp4`：HEVC Main 10、10-bit、`hvc1`、AAC LC；不代表 HDR 或 Dolby Vision 驗證。
 - `hevc-hev1-aac.mp4`：與既有 HEVC 片源相同位元流，改為 `hev1` tag。
+- `hevc-partial-output.mp4`：BUG-013 第二次修正用的 12 秒、320 × 180、12 FPS HEVC Main `hev1`＋無聲 AAC，約 12 KB。影片保留 144 個樣本，解碼器只呈現 141 張。
 - `hevc-aac.mkv`：HEVC Main、8-bit、AAC LC，取前 2 秒並降低影格率與碼率，以小型 Matroska 素材驗證容器路徑。
 - `hevc-main10-aac.mkv`：HEVC Main 10、10-bit、AAC LC 的小型 Matroska 素材（2 秒、約 15 KB），供 Main 10 跨容器連續換片與清理測試使用。
 - `hevc-main10-8bit-malformed-aac.mp4`：畸形 HEVC（`hvc1`，`hvcC` 與其 VPS／SPS 宣告 `general_profile_idc = 2` Main 10、`general_profile_compatibility_flag[1] = 0`，但 SPS 的 `bit_depth_luma_minus8 = 0`、`bit_depth_chroma_minus8 = 0`，實際畫面為 8-bit `yuv420p`；2 秒、約 19 KB）。
@@ -28,6 +29,8 @@ ffmpeg -i e2e/fixtures/hevc-aac.mp4 -c copy -tag:v hev1 e2e/fixtures/hevc-hev1-a
 ffmpeg -i e2e/fixtures/hevc-aac.mp4 -t 2 -r 12 -c:v libx265 -pix_fmt yuv420p -x265-params crf=40:log-level=error -c:a aac -b:a 16k e2e/fixtures/hevc-aac.mkv
 ffmpeg -i e2e/fixtures/hevc-aac.mp4 -t 2 -r 12 -c:v libx265 -pix_fmt yuv420p10le -x265-params crf=40:log-level=error -c:a aac -b:a 16k e2e/fixtures/hevc-main10-aac.mkv
 ```
+
+BUG-013 漏格片由 ffmpeg 的 `color=c=blue:size=320x180:rate=12` 產生 12 秒影像，以 `libx265` 的 `crf=40:keyint=24:min-keyint=24:scenecut=0:bframes=0:repeat-headers=0` 編碼。用 `trace_headers` 定位欄位，在 PPS 啟用 `output_flag_present_flag`，並於每格 slice header 的 `slice_type` 後寫入 `pic_output_flag`。依解碼順序從 0 起算，第 72、79、143 格寫 0，其餘寫 1。重建 header 的 byte alignment 與防偽零位元組後輸出 Annex B，再以 ffmpeg `-r 12 -f hevc` 讀取、`-c:v copy -tag:v hev1` 封裝，音軌用 `anullsrc=r=48000:cl=mono` 編為 AAC。以 `ffprobe -count_packets -count_frames` 驗證 144 個影像封包、141 張解碼畫面。
 
 T-138 畸形片（標成 Main 10、實際 8-bit）與免重編碼修正版製造方式（`libx265` 與 `hevc_videotoolbox` 都會拒絕把 8-bit 標成 Main 10，因此先產 8-bit Annex-B 位元流再改寫 VPS／SPS）：
 

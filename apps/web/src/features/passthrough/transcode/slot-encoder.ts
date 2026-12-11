@@ -4,7 +4,7 @@
  * 管線：原片封包 → `VideoDecoder`（先硬體，codec-setup.ts）→ `OffscreenCanvas` 縮放（兼 10-bit 轉 8-bit）→
  * `VideoEncoder`（H.264、`latencyMode: 'quality'`、`avc: { format: 'avc' }`；`bitrateMode: 'quantizer'`
  * 每格指定畫質等級的 QP，不支援時用 `variable`，見 codec-setup.ts）。
- * 時間戳沿用來源（輸出時間軸）。每個時段的第一格強制關鍵影格，所以轉碼後的時段邊界與原片片段表
+ * 首格放在時段起點並強制為關鍵影格，其餘時間戳沿用來源。所以轉碼後的時段邊界與原片片段表
  * 相同，音訊直接沿用原片的段。
  *
  * 位元率保護（passthrough-transcode.md「自動安全上限」，rate-guard.ts）：`quantizer` 模式下最近幾段平均超過安全上限
@@ -32,6 +32,12 @@ import { RateGuard, sourceSlotByteLimits } from "./rate-guard";
 import { decodeSlots, EncoderClosedError, SlotDecoder } from "./slot-decoder";
 
 export { EncoderClosedError } from "./slot-decoder";
+
+export const TRANSCODE_TIMESCALE = 90_000;
+
+export function transcodeTick(seconds: number) {
+  return Math.round(seconds * TRANSCODE_TIMESCALE);
+}
 
 export interface TranscodeTarget {
   height: number;
@@ -379,27 +385,35 @@ export class SlotEncoder {
       if (this.failure) throw this.failure;
     };
     for (let slot = this.nextSlot; slot <= index; slot++) {
-      const { from, to, count } = this.decodePlan[slot]!;
-      const budget = Math.min(count, this.budgets?.[slot] ?? count);
+      const { from, count } = this.decodePlan[slot]!;
+      const [start, end] = this.model.plan.rows[slot]!;
+      const startTick = transcodeTick(start);
+      const endTick = transcodeTick(end);
+      const expected = Math.max(1, count);
+      const budget = Math.min(expected, this.budgets?.[slot] ?? expected);
       let selected = 0;
+      let lastTick = startTick;
       await decoder.decode(
         slot,
         (frame, ordinal) => {
           if (
             selected >= budget ||
-            ordinal !== Math.floor((selected * count) / budget)
+            ordinal < Math.floor((selected * expected) / budget)
           )
             return;
+          const key = selected === 0;
+          const tick = key ? startTick : transcodeTick(frame.timestamp / 1e6);
+          if (!key && (tick <= lastTick || tick >= endTick)) return;
           checkEncoder();
-          this.encodeFrame(encoder, frame, selected++ === 0);
+          this.encodeFrame(encoder, frame, key ? from : frame.timestamp, key);
+          lastTick = tick;
+          selected++;
         },
         checkEncoder,
       );
       await encoder.flush();
       checkEncoder();
-      const frames = this.encoded.filter(
-        (f) => f.timestamp >= from && f.timestamp < to,
-      );
+      const frames = this.encoded;
       this.encoded = [];
       this.nextSlot = slot + 1;
       if (slot === index) return frames;
@@ -410,12 +424,13 @@ export class SlotEncoder {
   private encodeFrame(
     encoder: VideoEncoder,
     frame: VideoFrame,
+    timestamp: number,
     keyFrame: boolean,
   ) {
     const quantizer = this.encoderCandidates[0]?.mode === "quantizer";
     this.ctx.drawImage(frame, 0, 0, this.width, this.height);
     const scaled = new VideoFrame(this.canvas, {
-      timestamp: frame.timestamp,
+      timestamp,
       duration: frame.duration ?? undefined,
     });
     try {

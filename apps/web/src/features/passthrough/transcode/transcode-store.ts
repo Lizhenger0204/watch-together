@@ -16,12 +16,14 @@ import { pieceHashes } from "../segment/package";
 import {
   EncoderClosedError,
   SlotEncoder,
+  TRANSCODE_TIMESCALE,
+  transcodeTick,
   type EncodedSlot,
   type TranscodeTarget,
 } from "./slot-encoder";
 
 export const TRANSCODE = {
-  timescale: 90_000,
+  timescale: TRANSCODE_TIMESCALE,
   trialSeconds: 3,
   trialSpeed: 1.2,
   runSpeed: 1.1,
@@ -44,11 +46,16 @@ type Job = {
 };
 
 /** 轉碼輸出 → fMP4 樣本（沒有 B 幀：DTS = PTS；時長取相鄰差，最後一格補到時段終點）。 */
-export function slotSamples(slot: EncodedSlot, slotEnd: number): MuxSample[] {
-  const ts = TRANSCODE.timescale;
+export function slotSamples(
+  slot: EncodedSlot,
+  slotStart: number,
+  slotEnd: number,
+): MuxSample[] {
   const frames = [...slot.frames].sort((a, b) => a.timestamp - b.timestamp);
-  const pts = frames.map((f) => Math.round((f.timestamp / 1e6) * ts));
-  const end = Math.round(slotEnd * ts);
+  const pts = frames.map((f, i) =>
+    transcodeTick(i === 0 ? slotStart : f.timestamp / 1e6),
+  );
+  const end = transcodeTick(slotEnd);
   return frames.map((f, i) => {
     const next =
       i + 1 < frames.length ? pts[i + 1]! : Math.max(end, pts[i]! + 1);
@@ -315,7 +322,8 @@ export class TranscodeStore {
       this.cachedBytes = 0;
       if (this.announced.size > 0) this.regenerate();
     }
-    const samples = slotSamples(slot, rows[index]![1]);
+    const [start, end] = rows[index]!;
+    const samples = slotSamples(slot, start, end);
     if (samples.length === 0) throw new Error("這個時段沒有轉出畫面");
     const bytes = mediaSegment(
       index + 1,
