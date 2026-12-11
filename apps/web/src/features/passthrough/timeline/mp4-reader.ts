@@ -4,6 +4,7 @@
  * 只讀 `moov`（不讀整檔），樣本資料位置由 `stsc`／`stco`／`co64`／`stsz` 算出，
  * 之後由拆檔器以 `Blob.slice` 依位置取資料。不支援 fragmented MP4（`moof`）片源。
  */
+import { parseColrBox, type VideoColorInfo } from "../fmp4/color";
 import type { EditEntry, SourceSample } from "./types";
 
 export interface Mp4SampleRef extends SourceSample {
@@ -20,6 +21,8 @@ export interface Mp4SampleEntryInfo {
   sampleRate?: number;
   /** 設定 box：`avcC`、`hvcC`、`esds`、`dOps`、`dfLa`（不含 box 標頭）。 */
   config?: { type: string; data: Uint8Array };
+  /** 影像 sample entry 附帶的 `colr`（`nclx`）色彩資訊（BUG-014）。 */
+  color?: VideoColorInfo;
 }
 
 export interface Mp4TrackTable {
@@ -143,14 +146,25 @@ function readEntry(view: DataView, stsd: Box): Mp4SampleEntryInfo {
     childStart = first.body + 28;
   }
   for (const child of children(view, childStart, first.end)) {
-    if (["avcC", "hvcC", "esds", "dOps", "dfLa"].includes(child.type)) {
+    if (
+      !info.config &&
+      ["avcC", "hvcC", "esds", "dOps", "dfLa"].includes(child.type)
+    ) {
       const bytes = new Uint8Array(
         view.buffer,
         view.byteOffset + child.body,
         child.end - child.body,
       );
       info.config = { type: child.type, data: bytes.slice() };
-      break;
+      if (!visual) break;
+    } else if (visual && !info.color && child.type === "colr") {
+      const bytes = new Uint8Array(
+        view.buffer,
+        view.byteOffset + child.body,
+        child.end - child.body,
+      );
+      const parsed = parseColrBox(bytes);
+      if (parsed) info.color = parsed;
     }
   }
   return info;

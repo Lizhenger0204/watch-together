@@ -171,4 +171,30 @@ describe("fMP4 muxer", () => {
     expect(hevcCodecString(hvcC, "hev1")).toBe("hev1.1.6.L93.B0");
     expect(hevcCodecString(hvcC, "hvc1")).toBe("hvc1.1.6.L93.B0");
   });
+
+  it("embeds nclx colr box in initSegment when video color info is provided", async () => {
+    const source = await readTrack(fixture("h264-aac.mp4"), "video");
+    const config = source.config as VideoDecoderConfig;
+    const description = new Uint8Array(config.description as ArrayBuffer);
+    const init = initSegment(
+      {
+        kind: "video",
+        format: "avc1",
+        width: config.codedWidth!,
+        height: config.codedHeight!,
+        config: description,
+        color: { primaries: 1, transfer: 1, matrix: 1, fullRange: true },
+      },
+      90000,
+    );
+    const ascii = String.fromCharCode(...init);
+    expect(ascii).toContain("colrnclx");
+    const back = await readTrack(init, "video");
+    expect((back.config as VideoDecoderConfig).colorSpace).toMatchObject({
+      primaries: "bt709",
+      transfer: "bt709",
+      matrix: "bt709",
+      fullRange: true,
+    });
+  });
 });
