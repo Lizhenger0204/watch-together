@@ -93,7 +93,7 @@ export function QualityPanel({
         <p className="text-xs text-white/70">
           {shown.level === "source"
             ? "原片等級依片源的解析度與 FPS 轉碼，位元率以片源為上限。"
-            : `畫質等級的位元率上限是原片的 ${Math.round(QUALITY_LEVEL_SOURCE_SHARE[shown.level] * 100)}%（並受解析度上限約束）。`}
+            : `轉碼以原片位元率的 ${Math.round(QUALITY_LEVEL_SOURCE_SHARE[shown.level] * 100)}% 為目標（並受解析度上限約束）。`}
         </p>
       )}
       {FIELDS.map(({ field, label }) => {

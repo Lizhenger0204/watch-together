@@ -185,7 +185,7 @@ describe("RoomWaitController (appendix I)", () => {
     expect(w.keepPaused()).toEqual([]);
   });
 
-  it("the 3rd trigger within 5 minutes neither pauses nor degrades, even while someone else waits (T-154)", () => {
+  it("the 3rd trigger within 5 minutes neither pauses nor degrades, even while someone else waits; rejected triggers are not counted (T-154)", () => {
     const w = new RoomWaitController();
     started(w, "a", 0);
     w.skip(1_000);
@@ -201,12 +201,21 @@ describe("RoomWaitController (appendix I)", () => {
     w.status(160_000, "a", lag(9000), ctx);
     expect(w.status(160_250, "a", lag(9000), ctx)).toEqual([]);
     expect(w.waiting).toBeNull();
-    // 最早的觸發滑出 5 分鐘時間窗後恢復可觸發（觸發紀錄：0.25、70.25、150.25、160.25 秒）。
-    w.status(370_500, "a", lag(9000), ctx);
-    expect(w.status(370_750, "a", lag(9000), ctx)).toEqual([]);
-    w.status(460_500, "a", lag(9000), ctx);
-    expect(w.status(460_750, "a", lag(9000), ctx)).toEqual([
+    // 被拒絕的觸發不記次數（只記 0.25、70.25 秒兩次真的暫停），所以一直落後也不會被永久排除：
+    // 0.25 秒那次滑出 5 分鐘時間窗後就能再觸發一次。
+    w.status(300_000, "a", lag(9000), ctx);
+    expect(w.status(300_100, "a", lag(9000), ctx)).toEqual([]);
+    w.status(300_500, "a", lag(9000), ctx);
+    expect(w.status(300_750, "a", lag(9000), ctx)).toEqual([
       { type: "startWait", waitId: 4, waitingFor: ["a"] },
+    ]);
+    // 紀錄變成 70.25、300.75 秒，下一次要等 70.25 秒那次滑出（370.25 秒）。
+    w.skip(301_000);
+    w.status(370_000, "a", lag(9000), ctx);
+    expect(w.status(370_200, "a", lag(9000), ctx)).toEqual([]);
+    w.status(370_500, "a", lag(9000), ctx);
+    expect(w.status(370_750, "a", lag(9000), ctx)).toEqual([
+      { type: "startWait", waitId: 5, waitingFor: ["a"] },
     ]);
   });
 

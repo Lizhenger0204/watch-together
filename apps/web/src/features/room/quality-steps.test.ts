@@ -34,13 +34,13 @@ describe("畫質滑桿（streaming.md §2、T-151）", () => {
     expect(stepValueText("level", "source", null)).toBe("原片");
     // T-154：原片位元率已知時附上等級上限 = min(原片 × 百分比, 實際送出高度的換算表)。
     expect(stepValueText("level", "standard", 10_000_000, 2160, 1080)).toBe(
-      "標準（上限約 4.5 Mbps）",
+      "標準（原片 45%・約 4.5 Mbps）",
     );
     expect(stepValueText("level", "ultra", 40_000_000, 2160, 720)).toBe(
-      "超高畫質（上限約 10 Mbps）",
+      "超高畫質（原片 80%・約 10 Mbps）",
     );
     expect(stepValueText("level", "low", 40_000_000, 2160, 2160)).toBe(
-      "最低（上限約 12 Mbps）",
+      "最低（原片 30%・約 12 Mbps）",
     );
     expect(stepValueText("fps", 60, null)).toBe("60 FPS");
     expect(stepValueText("height", "source", null, 1608)).toBe("原片（1608P）");

@@ -6,7 +6,7 @@
  * 判定；收到 `startWait`／`updateWait`／`resume`／`endWait` 時更新 `state` 並廣播。
  *
  * T-154（使用者 2026-12-12 決定）：只等、不降層。15 秒逾時只把人移出名單並冷卻 60 秒（同「略過」）；
- * 5 分鐘內第 3 次觸發不暫停全房、不加入名單。兩者都讓他自己追趕，不會被降到即時轉播。
+ * 5 分鐘內第 3 次觸發不暫停全房、不加入名單（被拒絕的觸發不記次數）。兩者都讓他自己追趕，不會被降到即時轉播。
  */
 export const ROOM_WAIT = {
   lagMs: 5_000,
@@ -129,9 +129,10 @@ export class RoomWaitController {
     if (this.active && this.joined.has(memberId)) return actions;
     m.over = 0;
     m.triggers = m.triggers.filter((t) => now - t < ROOM_WAIT.repeatWindowMs);
+    // 5 分鐘內已讓全房為他暫停 2 次：不暫停全房、不加入名單、不降層，讓他自己追趕。
+    // 被拒絕的觸發不記次數，否則一直落後的人會被永久排除（附錄 I §7，T-154）。
+    if (m.triggers.length >= ROOM_WAIT.repeatLimit - 1) return actions;
     m.triggers.push(now);
-    // 5 分鐘內第 3 次起：不暫停全房、不加入名單、不降層，讓他自己追趕（附錄 I §7，T-154）。
-    if (m.triggers.length >= ROOM_WAIT.repeatLimit) return actions;
     const started = !this.active;
     if (started) {
       this.active = true;

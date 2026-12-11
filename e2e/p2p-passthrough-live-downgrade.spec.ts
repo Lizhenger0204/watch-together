@@ -1,6 +1,6 @@
 import { expect, type Page } from "@playwright/test";
 import { expectPlaying, observePeers } from "./p2p-media";
-import { hostRoom, joinAndWatch } from "./passthrough-room";
+import { hostRoom, joinAndWatch, withoutLevelBudget } from "./passthrough-room";
 import {
   armQualityTraffic,
   expectNoOldConfigAfterQuality,
@@ -76,6 +76,9 @@ for (const scenario of [
       });
     }
     await observePeers(host);
+    // 驗直播中換畫質、不驗 T-154 位元率上限：4K 測試片影音合計僅約 0.17 Mbps（音軌占 64 kbps），
+    // 「高」60% 的影像預算約 36 kbps，4K 試轉反覆重轉會慢到 transcode-trial-slow。
+    await withoutLevelBudget(host);
     await Promise.all([
       trackPtTraffic(viewer),
       trackPtTraffic(

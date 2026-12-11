@@ -61,7 +61,7 @@ test("直播中用畫質面板的滑桿調整，現有連線即時套用新的�
     ]);
   await expect(panel.getByLabel("畫質等級")).toHaveAttribute(
     "aria-valuetext",
-    /^超高畫質（上限約 [\d.]+ Mbps）$/,
+    /^超高畫質（原片 80%・約 [\d.]+ Mbps）$/,
   );
   // 片源只有 90P：高於片源的數字檔位不可選，但「原片」永遠可選；按鈕顯示實際送出的高度。
   const height = panel.getByLabel("解析度");

@@ -141,9 +141,9 @@ export class TranscodeManager {
     return Math.max(1, this.model.bitrate - this.audioBitrate());
   }
 
-  /** 片源影像平均位元率（所選影音軌扣掉沿用的音訊）；量不到時 null（T-154 只用換算表）。 */
-  private sourceVideoBitrate(): number | null {
-    const bps = this.model!.bitrate - this.audioBitrate();
+  /** 片源影音平均位元率（所選影音軌）；量不到時 null（T-154 只用換算表）。 */
+  private sourceMediaBitrate(): number | null {
+    const bps = this.model!.bitrate;
     return Number.isFinite(bps) && bps > 0 ? bps : null;
   }
 
@@ -158,10 +158,16 @@ export class TranscodeManager {
         : Math.min(target.targetHeight ?? sourceHeight, sourceHeight);
     const level = transcodeQualityLevel(target.level);
     const sourceVideoCap = this.sourceVideoCap;
-    // T-154：等級上限 = min(片源影像 × 百分比, 換算表)；「原片」是 100% 片源、不查表（passthrough-transcode.md §2）。
+    // T-154：影像等級上限 = min(片源影音 × 百分比 − 沿用音軌, 換算表)，影音合計不超過原片 × 百分比；
+    // 「原片」是 100%（= 片源影音 − 音軌）、不查表（passthrough-transcode.md §2）。
     const levelVideoCap =
       sourceVideoCap ??
-      levelBitrateCap(height, level, this.sourceVideoBitrate());
+      levelBitrateCap(
+        height,
+        level,
+        this.sourceMediaBitrate(),
+        this.audioBitrate(),
+      );
     const safe = safeTranscodeVideoBps(
       this.uploadBps,
       height,

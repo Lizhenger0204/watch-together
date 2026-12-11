@@ -131,14 +131,16 @@ export function bitrateForLevel(
 }
 
 /**
- * 畫質等級的位元率上限（bps，T-154，quality-levels.md §1）：
- * `min(原片位元率 × 百分比, 換算表在 height 的值)`。原片位元率量不到（null、≤ 0、非有限值）時只用換算表。
- * 第二層傳片源影像位元率（扣掉音軌）；第三層與畫質面板傳選檔時的估計（含音軌）。
+ * 畫質等級的**影像**位元率上限（bps，T-154，quality-levels.md §1）：
+ * `min(原片影音位元率 × 百分比 − 音軌位元率, 換算表在 height 的值)`，至少 1 bps。
+ * 百分比套在影音合計（「實際送出量 ≤ 原片 × 百分比」），音軌不能按比例縮，所以從影像扣掉。
+ * 原片位元率量不到（null、≤ 0、非有限值）時只用換算表。`audioBitrate` 省略時為 0（面板、開播前預估顯示影音合計用）。
  */
 export function levelBitrateCap(
   height: number,
   level: TranscodeQualityLevel,
   sourceBitrate: number | null,
+  audioBitrate = 0,
 ): number {
   const table = bitrateForLevel(height, level);
   if (
@@ -149,7 +151,13 @@ export function levelBitrateCap(
     return table;
   return Math.min(
     table,
-    Math.max(1, Math.floor(sourceBitrate * QUALITY_LEVEL_SOURCE_SHARE[level])),
+    Math.max(
+      1,
+      Math.floor(
+        sourceBitrate * QUALITY_LEVEL_SOURCE_SHARE[level] -
+          Math.max(0, audioBitrate),
+      ),
+    ),
   );
 }
 
@@ -224,7 +232,13 @@ export function resolveQuality(
       : // T-154：套原片百分比上限；與保底下限衝突時保底優先（quality-levels.md §1 方案 A，待使用者確認）。
         Math.max(
           minBitrate,
-          levelBitrateCap(effectiveHeight, quality.level, sourceBitrate),
+          // 第三層音訊另以 Opus 送出、最多 AUDIO_MAX_BITRATE，從影像扣掉，使影音合計不超過原片 × 百分比。
+          levelBitrateCap(
+            effectiveHeight,
+            quality.level,
+            sourceBitrate,
+            AUDIO_MAX_BITRATE,
+          ),
         );
   return {
     targetHeight,

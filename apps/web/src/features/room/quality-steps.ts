@@ -2,6 +2,7 @@ import {
   FRAMERATE_STEPS,
   HIGH_RESOLUTION_HINT_ABOVE_HEIGHT,
   levelBitrateCap,
+  QUALITY_LEVEL_SOURCE_SHARE,
   MAINTAIN_RESOLUTION_ABOVE_HEIGHT,
   QUALITY_LEVELS,
   RESOLUTION_STEPS,
@@ -67,7 +68,7 @@ export function stepLabel<F extends QualityField>(
 /**
  * 滑桿右上角的目前值。
  * - 畫質等級顯示「最低／標準／高／超高畫質」；原片位元率已知時附上等級上限（T-154：原片 × 百分比與
- *   `sentHeight` 的換算表取較小值，例如「標準（上限約 4.5 Mbps）」）。「原片」附上估計位元率（最高 50 Mbps）。
+ *   `sentHeight` 的換算表取較小值，例如「標準（原片 45%・約 4.5 Mbps）」；影音合計的目標值，片源太省時第二層可能做不到，所以不寫「上限」）。「原片」附上估計位元率（最高 50 Mbps）。
  * - 解析度「原片」顯示「原片（1608P）」，片源未知時只顯示「原片」。
  * - 解析度數字檔位高於片源時顯示實際送出的片源高度（例如「1000P（片源）」）。
  */
@@ -83,7 +84,7 @@ export function stepValueText<F extends QualityField>(
     if (level !== "source") {
       const label = LEVEL_VALUE_LABELS[level];
       return sourceBitrate
-        ? `${label}（上限約 ${formatMbps(levelBitrateCap(sentHeight, level, sourceBitrate))}）`
+        ? `${label}（原片 ${Math.round(QUALITY_LEVEL_SOURCE_SHARE[level] * 100)}%・約 ${formatMbps(levelBitrateCap(sentHeight, level, sourceBitrate))}）`
         : label;
     }
     return sourceBitrate

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
 import {
+  AUDIO_MAX_BITRATE,
   DEFAULT_QUALITY,
   HIGH_RESOLUTION_HINT_ABOVE_HEIGHT,
   MAINTAIN_RESOLUTION_ABOVE_HEIGHT,
@@ -138,22 +139,25 @@ describe("畫質檔位（streaming.md §2，T-151）", () => {
     expect(levelBitrateCap(1080, "standard", 10e6)).toBe(4_500_000);
     expect(levelBitrateCap(1080, "high", 10e6)).toBe(6_000_000);
     expect(levelBitrateCap(1080, "low", 10e6)).toBe(3_000_000);
+    // 百分比套影音合計：影像扣掉音軌；音軌本身就超過時只剩 1 bps。
+    expect(levelBitrateCap(1080, "standard", 10e6, 500_000)).toBe(4_000_000);
+    expect(levelBitrateCap(1080, "low", 1e6, 400_000)).toBe(1);
     for (const unknown of [null, 0, -1, Number.NaN, Infinity])
       expect(levelBitrateCap(1080, "standard", unknown)).toBe(
         bitrateForLevel(1080, "standard"),
       );
   });
 
-  test("T-154：第三層 maxBitrate 套等級上限，與保底下限衝突時保底優先", () => {
+  test("T-154：第三層 maxBitrate 套等級上限（扣 128 kbps 音訊），與保底下限衝突時保底優先", () => {
     expect(
       resolveQuality({ height: 2160, level: "ultra", fps: 60 }, 40e6, 2160)
         .maxBitrate,
-    ).toBe(32_000_000);
+    ).toBe(32_000_000 - AUDIO_MAX_BITRATE);
     expect(
       resolveQuality({ height: 1080, level: "standard", fps: 30 }, 10e6, 1080),
     ).toEqual({
       targetHeight: 1080,
-      maxBitrate: 4_500_000,
+      maxBitrate: 4_500_000 - AUDIO_MAX_BITRATE,
       minBitrate: 3_000_000,
       maxFramerate: 30,
     });
