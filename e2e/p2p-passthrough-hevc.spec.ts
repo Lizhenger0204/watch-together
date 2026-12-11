@@ -2,13 +2,27 @@ import { expect } from "@playwright/test";
 import { expectPlaying } from "./p2p-media";
 import { enablePtDebug, hostRoom, joinAndWatch } from "./passthrough-room";
 import { test } from "./room-pages";
-import { checkBrowserErrors, fixture } from "./source-media";
+import { fixture } from "./source-media";
 
 test("HEVC 試轉後段首及片尾漏格，收看端仍連續播放轉碼影像", async ({
   newRoomPage,
 }, testInfo) => {
+  test.setTimeout(120_000);
   const [host, viewer] = await Promise.all([newRoomPage(), newRoomPage()]);
-  for (const page of [host, viewer]) checkBrowserErrors(page);
+  for (const page of [host, viewer]) {
+    page.on("pageerror", (error) => {
+      throw error;
+    });
+    page.on("console", (message) => {
+      if (message.type() !== "error") return;
+      // submitJoin 會重試入房限流，仍須成功入房才能驗證轉碼播放。
+      const joinRetry =
+        page === viewer &&
+        message.location().url.endsWith("/api/rooms/join") &&
+        /\b429\b/.test(message.text());
+      if (!joinRetry) throw new Error(message.text());
+    });
+  }
   await enablePtDebug({ host });
   const missing: Promise<unknown>[] = [];
   host.on("console", (message) => {
