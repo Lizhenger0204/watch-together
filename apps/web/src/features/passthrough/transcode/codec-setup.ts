@@ -29,6 +29,23 @@ export class TranscodeError extends Error {
   }
 }
 
+export class DecoderSlotError extends TranscodeError {
+  constructor(
+    readonly slot: {
+      index: number;
+      received: number;
+      expected: number;
+      from: number;
+      to: number;
+      completion: "boundary" | "flush" | "timeout";
+    },
+  ) {
+    const reason =
+      slot.received > 0 ? "decoder-incomplete" : "decoder-no-output";
+    super(reason, reason);
+  }
+}
+
 /** 失敗原因碼（`config.reason`）：`transcode-decoder`、`transcode-encoder`、`transcode-error`。 */
 export function failureReason(error: unknown): string {
   if (error instanceof TranscodeError) return `transcode-${error.kind}`;

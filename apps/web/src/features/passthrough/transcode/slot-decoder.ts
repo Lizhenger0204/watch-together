@@ -1,6 +1,6 @@
 import type { SourceModel } from "../host/source-model";
 import { ptLog } from "../protocol/debug";
-import { errorCode, TranscodeError } from "./codec-setup";
+import { DecoderSlotError, errorCode, TranscodeError } from "./codec-setup";
 
 const DECODE_TIMEOUT_MS = 2000;
 
@@ -86,6 +86,7 @@ export class SlotDecoder {
   ) {
     const { from, to, count } = this.slots[index]!;
     let received = 0;
+    let lastTimestamp = from - 1;
     const startedAt = this.fed;
     const consume = (frame: VideoFrame) => {
       if (frame.timestamp >= to && !this.failure) {
@@ -93,7 +94,10 @@ export class SlotDecoder {
         return;
       }
       try {
-        if (!this.failure && frame.timestamp >= from) accept(frame, received++);
+        if (!this.failure && frame.timestamp > lastTimestamp) {
+          lastTimestamp = frame.timestamp;
+          accept(frame, received++);
+        }
       } catch (error) {
         this.failure = error;
       } finally {
@@ -111,29 +115,43 @@ export class SlotDecoder {
       this.check(checkEncoder);
       if (this.fed === sampleCount && !this.flushing) this.flush();
       const started = this.now();
-      const deadline = started + DECODE_TIMEOUT_MS;
-      while (received < count) {
+      while (received === 0 || received < count) {
         this.check(checkEncoder);
-        const now = this.now();
-        if (this.flushed || this.buffered.length > 0 || now >= deadline)
-          throw this.incomplete(
-            index,
-            received,
-            count,
-            startedAt,
-            now - started,
-          );
-        await new Promise((resolve) => setTimeout(resolve, 5));
-      }
-      this.check(checkEncoder);
-      if (received === 0 || received !== count)
-        throw this.incomplete(
+        const elapsedMs = this.now() - started;
+        const passed = this.buffered.length > 0;
+        if (!passed && !this.flushed && elapsedMs < DECODE_TIMEOUT_MS) {
+          await new Promise((resolve) => setTimeout(resolve, 5));
+          continue;
+        }
+        const completion = passed
+          ? "boundary"
+          : this.flushed
+            ? "flush"
+            : "timeout";
+        const slot = {
           index,
           received,
-          count,
-          startedAt,
-          this.now() - started,
-        );
+          expected: count,
+          from: from / 1e6,
+          to: to / 1e6,
+          completion,
+        } satisfies DecoderSlotError["slot"];
+        const fields = {
+          ...slot,
+          first: startedAt,
+          fed: this.fed,
+          queue: this.decoder.decodeQueueSize,
+          elapsedMs,
+        };
+        if (received === 0 || completion === "timeout") {
+          const error = new DecoderSlotError(slot);
+          ptLog(error.code, fields);
+          throw error;
+        }
+        ptLog("decoder-missing-frames", fields);
+        break;
+      }
+      this.check(checkEncoder);
     } finally {
       this.consume = null;
     }
@@ -165,26 +183,6 @@ export class SlotDecoder {
       (error: unknown) =>
         (this.failure ??= new TranscodeError("decoder", errorCode(error))),
     );
-  }
-
-  private incomplete(
-    slot: number,
-    received: number,
-    expected: number,
-    first: number,
-    elapsedMs: number,
-  ) {
-    const reason = received > 0 ? "decoder-incomplete" : "decoder-no-output";
-    ptLog(reason, {
-      slot,
-      first,
-      fed: this.fed,
-      received,
-      expected,
-      queue: this.decoder.decodeQueueSize,
-      elapsedMs,
-    });
-    return new TranscodeError(reason, reason);
   }
 
   private check(checkEncoder?: () => void) {

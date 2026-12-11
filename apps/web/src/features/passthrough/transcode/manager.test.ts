@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { openSource } from "../host/source-model";
 import { SegFlag } from "../segment/segtable";
-import { TranscodeError } from "./codec-setup";
+import { DecoderSlotError, TranscodeError } from "./codec-setup";
 import { TranscodeManager, trialVideoBitrate } from "./manager";
 import type { TranscodeTarget } from "./slot-encoder";
 import type { TranscodeStore } from "./transcode-store";
@@ -132,6 +132,49 @@ describe("TranscodeManager", () => {
     expect(at.issue).toBeNull();
     expect(at.source).not.toBeNull();
   });
+
+  it.each([
+    { received: 0, reason: "decoder-no-output" },
+    { received: 21, reason: "decoder-incomplete" },
+  ])(
+    "keeps slot diagnostics for $reason after the trial",
+    async ({ received, reason }) => {
+      const m = await model("h264-2160p-aac.mp4");
+      const store = {
+        mime: 'video/mp4; codecs="avc1.64002a"',
+        trial: async () => 6.97,
+        startMonitor() {},
+        close() {},
+        diagnostics: null,
+        onEncodeError: null as TranscodeStore["onEncodeError"],
+      };
+      const manager = new TranscodeManager(
+        () => 9,
+        () => store as unknown as TranscodeStore,
+      );
+      manager.setTarget({
+        targetHeight: 1080,
+        maxBitrate: 8_000_000,
+        level: "low",
+      });
+      manager.setSource(m);
+      await vi.waitFor(() => expect(manager.source).not.toBeNull());
+      store.onEncodeError?.(
+        new DecoderSlotError({
+          index: 123,
+          received,
+          expected: 48,
+          from: 240.5,
+          to: 242.5,
+          completion: "timeout",
+        }),
+      );
+      expect(manager.issue?.reason).toBe(`transcode-${reason}`);
+      expect(manager.issue?.detail).toContain(
+        `speed=6.97x err=${reason} slot=123 frames=${received}/48 t=240.500-242.500s end=timeout`,
+      );
+    },
+  );
 
   it("times out a trial after 15 seconds", async () => {
     vi.useFakeTimers();

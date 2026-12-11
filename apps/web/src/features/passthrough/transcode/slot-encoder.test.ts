@@ -1,209 +1,19 @@
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { deferred } from "../../transport/p2p/test-fixtures";
 import type { TimedSample } from "../timeline/types";
 import type { SegRow } from "../segment/segtable";
-import { openSource } from "../host/source-model";
 import { failureReason, TranscodeError } from "./codec-setup";
-import { SlotEncoder, type Codecs } from "./slot-encoder";
+import {
+  fakeCodecs,
+  stubVideoFrames,
+  testSourceModel,
+} from "./slot-encoder.fixtures";
+import { SlotEncoder } from "./slot-encoder";
+import { slotSamples, TranscodeStore } from "./transcode-store";
 
 // BUG-012：硬體編碼器不支援或途中出錯時改軟體；錯誤分成解碼器／編碼器，讓原因分得出來。
 
-async function model() {
-  const blob = new Blob([
-    readFileSync(resolve(process.cwd(), "e2e/fixtures/h264-gop2-30s-aac.mp4")),
-  ]);
-  const opened = await openSource(blob);
-  if (!opened.ok) throw new Error(opened.reason);
-  return opened.model;
-}
-
-type Accel = HardwareAcceleration | undefined;
-
-function fakeCodecs(opts: {
-  decoderAccels?: Accel[];
-  decoderStalls?: Accel[];
-  decoderFramesBeforeStall?: number;
-  decoderSurfaceLimit?: number;
-  probing?: { phase: "decode" | "encode"; gate: Promise<void> };
-  encoderAccels?: Accel[];
-  /** 這種加速方式的編碼器在第一次 encode 時出錯（模擬 NVENC 工作階段用完）。 */
-  encoderFailsAt?: Accel;
-  /** 支援的位元率控制（預設兩種都支援）。 */
-  encoderModes?: VideoEncoderBitrateMode[];
-  /** 每格輸出的位元組數（依 QP 或 VBR 目標）；預設 2。 */
-  chunkBytes?: (qp: number | null, bitrate: number | undefined) => number;
-}) {
-  const configured: Accel[] = [];
-  const configs: VideoEncoderConfig[] = [];
-  const quantizers: (number | null)[] = [];
-  const decoderStarted: Accel[] = [];
-  let now = 0;
-  class FakeDecoder {
-    state = "unconfigured";
-    decodeQueueSize = 0;
-    private accel: Accel;
-    private submitted = 0;
-    private pending: { timestamp: number; duration: number }[] = [];
-    private held = 0;
-    private draining = false;
-    private drained: (() => void) | null = null;
-    constructor(private readonly init: { output: (frame: unknown) => void }) {}
-    static async isConfigSupported(config: VideoDecoderConfig) {
-      if (opts.probing?.phase === "decode") await opts.probing.gate;
-      return {
-        supported: (opts.decoderAccels ?? ["prefer-hardware"]).includes(
-          config.hardwareAcceleration,
-        ),
-      };
-    }
-    configure(config: VideoDecoderConfig) {
-      this.accel = config.hardwareAcceleration;
-      decoderStarted.push(this.accel);
-      this.state = "configured";
-    }
-    decode(chunk: { timestamp: number; duration: number }) {
-      const i = this.submitted++;
-      if (
-        opts.decoderStalls?.includes(this.accel) &&
-        i >= (opts.decoderFramesBeforeStall ?? 0)
-      ) {
-        this.decodeQueueSize++;
-        return;
-      }
-      this.pending.push(chunk);
-      this.decodeQueueSize++;
-      this.drain();
-    }
-    private drain() {
-      if (this.draining || this.state === "closed") return;
-      this.draining = true;
-      while (
-        this.pending.length &&
-        this.held < (opts.decoderSurfaceLimit ?? Infinity)
-      ) {
-        const chunk = this.pending.shift()!;
-        this.decodeQueueSize--;
-        this.held++;
-        this.init.output({
-          timestamp: chunk.timestamp,
-          duration: chunk.duration,
-          close: () => {
-            this.held--;
-            if (opts.decoderSurfaceLimit) queueMicrotask(() => this.drain());
-          },
-        });
-      }
-      this.draining = false;
-      if (!this.pending.length) this.drained?.();
-    }
-    async flush() {
-      if (this.pending.length)
-        await new Promise<void>((resolve) => (this.drained = resolve));
-    }
-    close() {
-      this.state = "closed";
-    }
-  }
-  class FakeEncoder {
-    state = "unconfigured";
-    private accel: Accel;
-    private first = true;
-    constructor(
-      private readonly init: {
-        output: (chunk: unknown, meta?: unknown) => void;
-        error: (e: unknown) => void;
-      },
-    ) {}
-    static async isConfigSupported(config: VideoEncoderConfig) {
-      if (opts.probing?.phase === "encode") await opts.probing.gate;
-      return {
-        supported:
-          (opts.encoderAccels ?? ["prefer-hardware"]).includes(
-            config.hardwareAcceleration,
-          ) &&
-          (opts.encoderModes ?? ["quantizer", "variable"]).includes(
-            config.bitrateMode ?? "variable",
-          ),
-      };
-    }
-    private bitrate: number | undefined;
-    configure(config: VideoEncoderConfig) {
-      this.accel = config.hardwareAcceleration;
-      this.bitrate = config.bitrate;
-      configured.push(this.accel);
-      configs.push(config);
-      this.state = "configured";
-    }
-    encode(frame: { timestamp: number }, options: VideoEncoderEncodeOptions) {
-      const qp = options.avc?.quantizer ?? null;
-      quantizers.push(qp);
-      const size = opts.chunkBytes?.(qp, this.bitrate) ?? 2;
-      if (this.state === "closed") throw new Error("InvalidStateError");
-      if (opts.encoderFailsAt && this.accel === opts.encoderFailsAt) {
-        this.state = "closed";
-        this.init.error(new Error("EncodingError: hardware session lost"));
-        return;
-      }
-      this.init.output(
-        {
-          byteLength: size,
-          type: options.keyFrame ? "key" : "delta",
-          timestamp: frame.timestamp,
-          duration: 33_333,
-          copyTo: (d: Uint8Array) => d.fill(1),
-        },
-        this.first
-          ? {
-              decoderConfig: {
-                codec: `avc1.640028-${this.accel}`,
-                description: Uint8Array.of(1, 2, 3),
-              },
-            }
-          : undefined,
-      );
-      this.first = false;
-    }
-    async flush() {
-      if (this.state === "closed") throw new Error("flush on closed encoder");
-    }
-    close() {
-      this.state = "closed";
-    }
-  }
-  const codecs: Codecs = {
-    VideoDecoder: FakeDecoder as unknown as typeof VideoDecoder,
-    VideoEncoder: FakeEncoder as unknown as typeof VideoEncoder,
-    createCanvas: () =>
-      ({
-        getContext: () => ({ drawImage() {} }),
-      }) as unknown as OffscreenCanvas,
-    now: () => (now += 500),
-  };
-  return { codecs, configured, configs, quantizers, decoderStarted };
-}
-
-beforeEach(() => {
-  vi.stubGlobal(
-    "EncodedVideoChunk",
-    class {
-      constructor(init: object) {
-        Object.assign(this, init);
-      }
-    },
-  );
-  vi.stubGlobal(
-    "VideoFrame",
-    class {
-      timestamp: number;
-      constructor(_canvas: unknown, init: { timestamp: number }) {
-        this.timestamp = init.timestamp;
-      }
-      close() {}
-    },
-  );
-});
+beforeEach(stubVideoFrames);
 afterEach(() => vi.unstubAllGlobals());
 
 const target = {
@@ -216,7 +26,7 @@ const target = {
 
 describe("SlotEncoder codec selection", () => {
   it("uses hardware when supported", async () => {
-    const m = await model();
+    const m = await testSourceModel();
     const { codecs, configured } = fakeCodecs({});
     const enc = new SlotEncoder(m, target, codecs);
     const slot = await enc.encode(0);
@@ -232,7 +42,7 @@ describe("SlotEncoder codec selection", () => {
   });
 
   it("falls back to the software encoder when hardware is not supported", async () => {
-    const m = await model();
+    const m = await testSourceModel();
     const { codecs, configured } = fakeCodecs({
       decoderAccels: ["no-preference"],
       encoderAccels: ["prefer-software"],
@@ -249,7 +59,7 @@ describe("SlotEncoder codec selection", () => {
   });
 
   it("reopens with the software encoder when hardware fails mid-way", async () => {
-    const m = await model();
+    const m = await testSourceModel();
     const { codecs, configured } = fakeCodecs({
       encoderAccels: ["prefer-hardware", "prefer-software"],
       encoderFailsAt: "prefer-hardware",
@@ -268,7 +78,7 @@ describe("SlotEncoder codec selection", () => {
   });
 
   it("reports an encoder failure when no candidate is left", async () => {
-    const m = await model();
+    const m = await testSourceModel();
     const { codecs } = fakeCodecs({ encoderFailsAt: "prefer-hardware" });
     const enc = new SlotEncoder(m, target, codecs);
     const error = await enc.encode(0).catch((e: unknown) => e);
@@ -277,7 +87,7 @@ describe("SlotEncoder codec selection", () => {
   });
 
   it("classifies unsupported decoder and encoder settings", async () => {
-    const m = await model();
+    const m = await testSourceModel();
     const noDecoder = new SlotEncoder(
       m,
       target,
@@ -299,7 +109,7 @@ describe("SlotEncoder codec selection", () => {
 
 describe("SlotEncoder 畫質等級（T-151）", () => {
   it("每格帶畫質等級的 QP，quantizer 設定不帶 bitrate", async () => {
-    const m = await model();
+    const m = await testSourceModel();
     const { codecs, configs, quantizers } = fakeCodecs({});
     const enc = new SlotEncoder(m, target, codecs);
     await enc.encode(0);
@@ -313,7 +123,7 @@ describe("SlotEncoder 畫質等級（T-151）", () => {
   });
 
   it("硬體不支援 quantizer 時用硬體 variable，目標為等級位元率與安全上限的較小者", async () => {
-    const m = await model();
+    const m = await testSourceModel();
     const { codecs, configs, quantizers } = fakeCodecs({
       encoderAccels: ["prefer-hardware", "prefer-software"],
       encoderModes: ["variable"],
@@ -334,7 +144,7 @@ describe("SlotEncoder 畫質等級（T-151）", () => {
   });
 
   it("單段超過 4 MiB 時調高 QP 重轉，之後的段沿用較高 QP", async () => {
-    const m = await model();
+    const m = await testSourceModel();
     const { codecs, quantizers } = fakeCodecs({
       // QP 26 時每格 400 KB（一段 > 4 MiB），QP 30 起每格 20 KB。
       chunkBytes: (qp) => ((qp ?? 0) < 30 ? 400_000 : 20_000),
@@ -348,7 +158,7 @@ describe("SlotEncoder 畫質等級（T-151）", () => {
   });
 
   it("QP 調到上限仍超過 4 MiB 時回報 segment-too-large", async () => {
-    const m = await model();
+    const m = await testSourceModel();
     const { codecs } = fakeCodecs({ chunkBytes: () => 400_000 });
     const enc = new SlotEncoder(m, target, codecs);
     await expect(enc.encode(0)).rejects.toMatchObject({
@@ -358,7 +168,7 @@ describe("SlotEncoder 畫質等級（T-151）", () => {
   });
 
   it("最近幾段平均超過安全上限時調高 QP，回落後逐步回到目標 QP", async () => {
-    const m = await model();
+    const m = await testSourceModel();
     let big = true;
     const { codecs } = fakeCodecs({ chunkBytes: () => (big ? 20_000 : 200) });
     // 每格 20 KB、約 30 fps ≈ 4.8 Mbps，安全上限 2 Mbps。
@@ -380,7 +190,7 @@ it("硬體解碼沒有輸出時在同一段改用軟體，保留段首關鍵影�
     decoderAccels: ["prefer-hardware", "prefer-software", "no-preference"],
     decoderStalls: ["prefer-hardware"],
   });
-  const encoder = new SlotEncoder(await model(), target, codecs);
+  const encoder = new SlotEncoder(await testSourceModel(), target, codecs);
   const { frames } = await encoder.encode(0);
   expect(decoderStarted).toEqual(["prefer-hardware", "prefer-software"]);
   expect(frames.length).toBeGreaterThan(1);
@@ -388,7 +198,7 @@ it("硬體解碼沒有輸出時在同一段改用軟體，保留段首關鍵影�
 });
 
 it("解碼只到段中時重試，送出完整段且計入第一次等待的耗時", async () => {
-  const src = await model();
+  const src = await testSourceModel();
   const { codecs, decoderStarted } = fakeCodecs({
     decoderAccels: ["prefer-hardware", "prefer-software"],
     decoderStalls: ["prefer-hardware"],
@@ -406,17 +216,23 @@ it("重試也沒有解到段尾時，不回傳部分影格", async () => {
     decoderStalls: ["prefer-hardware"],
     decoderFramesBeforeStall: 1,
   });
-  const encoder = new SlotEncoder(await model(), target, codecs);
-  await expect(encoder.encode(0).catch(failureReason)).resolves.toBe(
+  const src = await testSourceModel();
+  const encoder = new SlotEncoder(src, target, codecs);
+  const failed = encoder.encode(0).catch((error: unknown) => error);
+  await expect(failed.then(failureReason)).resolves.toBe(
     "transcode-decoder-incomplete",
   );
+  const [from, to] = src.plan.rows[0]!;
+  await expect(failed).resolves.toMatchObject({
+    slot: { index: 0, received: 1, from, to, completion: "timeout" },
+  });
 });
 
 it("重開解碼器後仍沒有輸出時回報專用原因", async () => {
   const { codecs, decoderStarted } = fakeCodecs({
     decoderStalls: ["prefer-hardware"],
   });
-  const encoder = new SlotEncoder(await model(), target, codecs);
+  const encoder = new SlotEncoder(await testSourceModel(), target, codecs);
   await expect(encoder.encode(0).catch(failureReason)).resolves.toBe(
     "transcode-decoder-no-output",
   );
@@ -424,7 +240,7 @@ it("重開解碼器後仍沒有輸出時回報專用原因", async () => {
 });
 
 it("解碼表面少於單段影格時，仍可轉完整段、續段及片尾", async () => {
-  const src = await model();
+  const src = await testSourceModel();
   const pts = [0, 100, 200, 300, 400, 500, 600, 700, 800, 900, 1000, 1100];
   src.video = {
     ...src.video,
@@ -460,6 +276,134 @@ it("解碼表面少於單段影格時，仍可轉完整段、續段及片尾", a
   encoder.close();
 });
 
+it("開頭完整，播到中段或片尾漏格時仍可轉碼，並保留片段時間軸", async () => {
+  const src = await testSourceModel();
+  const pts = Array.from({ length: 24 }, (_, i) => i * 500);
+  src.video = {
+    ...src.video,
+    timescale: 1000,
+    samples: pts.map((tick, i) => ({
+      pts: tick,
+      dts: tick,
+      duration: 500,
+      key: i % 4 === 0,
+      size: 1,
+    })),
+    readSlice: async (_first, count) =>
+      Array.from({ length: count }, () => Uint8Array.of(1)),
+  };
+  src.plan = {
+    rows: Array.from({ length: 6 }, (_, i) => [i * 2, (i + 1) * 2, 1]),
+    video: Array.from({ length: 6 }, (_, i) => ({
+      first: i * 4,
+      count: 4,
+      bytes: 4,
+    })),
+    audio: null,
+  };
+  const missed = new Set([
+    6_000_000, 7_000_000, 10_500_000, 11_000_000, 11_500_000,
+  ]);
+  const { codecs, decoderStarted } = fakeCodecs({
+    decoderDrops: (timestamp) => missed.has(timestamp),
+  });
+  const settings = { ...target, maxFramerate: 1.5 };
+  const encoder = new SlotEncoder(src, settings, codecs);
+  let now = 0;
+  const store = new TranscodeStore(
+    src,
+    settings,
+    null,
+    () => (now += 100),
+    encoder,
+  );
+  try {
+    expect(await store.trial()).toBeGreaterThan(1.2);
+    const middle = await encoder.encode(3);
+    expect(middle.frames.map((frame) => [frame.timestamp, frame.key])).toEqual([
+      [6_000_000, true],
+      [7_500_000, false],
+    ]);
+    expect(
+      slotSamples(middle, 6, 8).map(({ dts, duration }) => [dts, duration]),
+    ).toEqual([
+      [540_000, 135_000],
+      [675_000, 45_000],
+    ]);
+    expect((await encoder.encode(4)).frames[0]?.timestamp).toBe(8_000_000);
+    const tail = await encoder.encode(5);
+    expect(slotSamples(tail, 10, 12)).toMatchObject([
+      { dts: 900_000, duration: 180_000, key: true },
+    ]);
+    expect(decoderStarted).toEqual(["prefer-hardware"]);
+  } finally {
+    store.close();
+  }
+});
+
+it("越過整段零輸出時立刻重試，仍無輸出則回報該段", async () => {
+  const src = await testSourceModel();
+  const [from, to] = src.plan.rows[1]!;
+  const { codecs, decoderStarted } = fakeCodecs({
+    decoderDrops: (timestamp) =>
+      timestamp >= from * 1e6 && timestamp < to * 1e6,
+  });
+  const encoder = new SlotEncoder(src, target, codecs);
+  try {
+    await encoder.encode(0);
+    await expect(encoder.encode(1)).rejects.toMatchObject({
+      kind: "decoder-no-output",
+      slot: { index: 1, received: 0, from, to, completion: "boundary" },
+    });
+    expect(decoderStarted).toEqual(["prefer-hardware", "prefer-hardware"]);
+  } finally {
+    encoder.close();
+  }
+});
+
+it("重複 PTS 及落在同一封裝刻度的影格不會產生重疊樣本", async () => {
+  const src = await testSourceModel();
+  const pts = [0, 200_000, 200_000, 200_001, 399_999, 400_000];
+  src.video = {
+    ...src.video,
+    timescale: 1_000_000,
+    samples: pts.map((timestamp, i) => ({
+      pts: timestamp,
+      dts: i * 100_000,
+      duration: 100_000,
+      key: i === 0 || i === 5,
+      size: 1,
+    })),
+    readSlice: async (_first, count) =>
+      Array.from({ length: count }, () => Uint8Array.of(1)),
+  };
+  src.plan = {
+    rows: [
+      [0, 0.4, 1],
+      [0.4, 0.5, 3],
+    ],
+    video: [
+      { first: 0, count: 5, bytes: 5 },
+      { first: 5, count: 1, bytes: 1 },
+    ],
+    audio: null,
+  };
+  const encoder = new SlotEncoder(src, target, fakeCodecs({}).codecs);
+  try {
+    const first = await encoder.encode(0);
+    expect(slotSamples(first, 0, 0.4)).toMatchObject([
+      { dts: 0, duration: 18_000, key: true },
+      { dts: 18_000, duration: 18_000, key: false },
+    ]);
+    const second = await encoder.encode(1);
+    expect(slotSamples(second, 0.4, 0.5)).toMatchObject([
+      { dts: 36_000, duration: 9_000, key: true },
+    ]);
+  } finally {
+    encoder.close();
+  }
+});
+
 it.each(["decode", "encode"] as const)(
   "在 %s 支援探測期間取消，完成後不開啟編解碼器",
   async (phase) => {
@@ -471,7 +415,7 @@ it.each(["decode", "encode"] as const)(
       phase === "decode" ? codecs.VideoDecoder : codecs.VideoEncoder,
       "isConfigSupported",
     );
-    const encoder = new SlotEncoder(await model(), target, codecs);
+    const encoder = new SlotEncoder(await testSourceModel(), target, codecs);
     const result = encoder.encode(0);
     const rejected = expect(result).rejects.toThrow("transcode-closed");
     await vi.waitFor(() => expect(probe).toHaveBeenCalled());
@@ -486,7 +430,7 @@ it.each(["decode", "encode"] as const)(
 it.each([[[61, 61, 61, 61]], [[24, 87, 45, 60, 1]]])(
   "60 降 24 FPS 時依整條時間軸分配 %j 段的影格，仍保留每段首格",
   async (sizes) => {
-    const src = await model();
+    const src = await testSourceModel();
     const slides = [];
     const rows: SegRow[] = [];
     const samples: TimedSample[] = [];
