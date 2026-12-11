@@ -141,32 +141,26 @@ test("全房等待時，房主可略過並立即繼續播放", async ({ newRoomP
   await expect(hostVideo(host)).toHaveJSProperty("paused", false);
 });
 
-test("全房等待逾時會讓落後的收看者切回即時轉播並繼續播放", async ({
+test("全房等待逾時只把落後的人移出名單並繼續播放，不降到即時轉播（T-154）", async ({
   newRoomPage,
 }) => {
   test.setTimeout(90_000);
   const [host, slow] = await Promise.all([newRoomPage(), newRoomPage()]);
   await startWaiting(host, slow);
-  await expect(slow.getByTestId("viewer-tier")).toHaveText(
-    "即時轉播（緩衝等待逾時）",
-    { timeout: 25_000 },
-  );
+  // 15 秒仍沒準備好：移出名單、名單空了就繼續播放（附錄 I §5）。
   await expect(host.getByText("等待 朋友甲 緩衝中…")).toBeHidden({
     timeout: 18_000,
   });
   await expect(hostVideo(host)).toHaveJSProperty("paused", false);
-  await expect
-    .poll(
-      () =>
-        slow
-          .locator("video")
-          .evaluate(
-            (video: HTMLVideoElement) =>
-              video.srcObject instanceof MediaStream &&
-              video.videoHeight > 0 &&
-              !video.paused,
-          ),
-      { timeout: 20_000 },
-    )
-    .toBe(true);
+  await expect(slow.getByText("緩衝中，其他人正在等你")).toBeHidden();
+  // 沒有被降層：仍是第二層轉碼，資料恢復後自己追上並以 MSE 播放。
+  await expect(slow.getByTestId("viewer-tier")).toHaveText("轉碼");
+  await slow.evaluate(() => (window.ptBlockRequests = false));
+  await expectSynced(host, slow, 20_000);
+  await expect(slow.getByTestId("viewer-tier")).toHaveText("轉碼");
+  expect(
+    await slow
+      .locator("video")
+      .evaluate((video: HTMLVideoElement) => video.srcObject === null),
+  ).toBe(true);
 });

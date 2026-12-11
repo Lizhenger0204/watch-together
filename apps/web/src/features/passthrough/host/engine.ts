@@ -96,10 +96,6 @@ export class PassthroughHost {
       state: () => this.state(),
       isWaiting: () => this.view.waiting !== null,
       onWaitingChange: (waiting) => this.update({ waiting }),
-      onDegrade: (memberId, reason) => {
-        for (const s of this.sessions.values())
-          if (s.link.memberId === memberId) s.fallback(`wait-${reason}`);
-      },
     });
     this.transcode = new TranscodeManager(
       () => ++this.config,

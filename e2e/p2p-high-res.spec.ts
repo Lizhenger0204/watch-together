@@ -54,6 +54,11 @@ function inboundVideoHeight(viewer: Page) {
   });
 }
 
+// T-154：測試片 4K 只有約 1.7 Mbps，「高」= 原片 60% ≈ 1 Mbps 低於保底下限，
+// 第三層上限取保底（quality-levels.md §1 方案 A）：2160 為 9 Mbps、1080 為 3 Mbps。
+const FLOOR_2160 = 9_000_000;
+const FLOOR_1080 = 3_000_000;
+
 test("P2P 4K 影片：2160P 與原片送出 2160，改 1080P 後縮放 2 倍降到 ≤1080", async ({
   newRoomPage,
 }, testInfo) => {
@@ -79,13 +84,13 @@ test("P2P 4K 影片：2160P 與原片送出 2160，改 1080P 後縮放 2 倍降�
   await height.press("ArrowRight"); // 2160P
   await expect(height).toHaveAttribute("aria-valuetext", "2160P");
   await level.press("ArrowLeft"); // 最低
-  await expect(level).toHaveAttribute("aria-valuetext", "最低");
+  await expect(level).toHaveAttribute("aria-valuetext", /^最低/);
   await expect(panel.getByText("4K 建議使用「標準」以上畫質")).toBeVisible();
   await expect(panel.getByText(/高畫質需要房主電腦有硬體編碼/)).toBeVisible();
-  // 調到「高」（4K 第三層對應 25 Mbps）後 4K 畫質提示消失
+  // 調到「高」後 4K 畫質提示消失
   await level.press("ArrowRight"); // 標準
   await level.press("ArrowRight"); // 高
-  await expect(level).toHaveAttribute("aria-valuetext", "高");
+  await expect(level).toHaveAttribute("aria-valuetext", /^高/);
   await expect(panel.getByText("4K 建議使用「標準」以上畫質")).toHaveCount(0);
   await host.keyboard.press("Escape");
 
@@ -113,7 +118,7 @@ test("P2P 4K 影片：2160P 與原片送出 2160，改 1080P 後縮放 2 倍降�
       {
         degradationPreference: "maintain-resolution",
         scaleResolutionDownBy: 1,
-        maxBitrate: 32_000_000,
+        maxBitrate: FLOOR_2160,
       },
     ]);
   await expect
@@ -136,7 +141,7 @@ test("P2P 4K 影片：2160P 與原片送出 2160，改 1080P 後縮放 2 倍降�
       {
         degradationPreference: "maintain-resolution",
         scaleResolutionDownBy: 1,
-        maxBitrate: 32_000_000,
+        maxBitrate: FLOOR_2160,
       },
     ]);
   await expect
@@ -160,7 +165,7 @@ test("P2P 4K 影片：2160P 與原片送出 2160，改 1080P 後縮放 2 倍降�
       {
         degradationPreference: "maintain-resolution",
         scaleResolutionDownBy: 2,
-        maxBitrate: 12_000_000,
+        maxBitrate: FLOOR_1080,
       },
     ]);
   let height1080: number | null = null;

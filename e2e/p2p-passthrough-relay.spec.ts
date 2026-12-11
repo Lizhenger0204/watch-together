@@ -49,19 +49,47 @@ async function recordBitrates(page: Page) {
   });
 }
 
-/** 房間畫質等級設為超高畫質（測試片 180P 屬 ≤ 720P 級距，第三層對應 10 Mbps，高於中繼上限 8 Mbps）。 */
-async function roomLevelUltra(host: Page) {
-  await setRoomQuality(host, { level: "超高畫質" });
+/**
+ * 房主的第二層實測影像位元率固定為 `bps`（T-154 起測試片的等級上限很低，靠注入才能讓預估超過 8 Mbps）。
+ * 保留真的轉碼、WebRTC 與 MSE，只改 `TranscodeStore.measuredVideoBitrate`。
+ */
+async function fixMeasuredRate(host: Page, bps: number) {
+  await host.route(
+    "**/src/features/passthrough/transcode/transcode-store.ts",
+    async (route) => {
+      const response = await route.fetch();
+      const body = await response.text();
+      const marker = "export class TranscodeStore";
+      expect(body).toContain(marker);
+      await route.fulfill({
+        response,
+        body:
+          body.replace(marker, "class TranscodeStore") +
+          `
+export { TranscodeStore };
+Object.defineProperty(TranscodeStore.prototype, "measuredVideoBitrate", {
+  get() { return ${bps}; },
+});
+`,
+      });
+    },
+  );
 }
 
 const HINT = "你的網路無法和房主直接連線，正透過中繼伺服器觀看，畫質改為";
 
-/** 收看端加入後點開始；確認走第三層 RTP、雙端顯示「中繼・即時轉播」與 8 Mbps 上限（房間原本是 `roomBps`）。 */
+/**
+ * 收看端加入後點開始；確認走第三層 RTP、雙端顯示「中繼・即時轉播」與「上限 8 Mbps」提示。
+ * `roomBps` 不為 null 時再確認房間畫質原本是 `roomBps`、經 TURN 後第三層壓到 8 Mbps。
+ */
 async function expectRelayLive(
   host: Page,
   viewer: Page,
   invite: string,
-  { height = "180P", roomBps = 10_000_000 } = {},
+  {
+    height = "180P",
+    roomBps = null,
+  }: { height?: string; roomBps?: number | null } = {},
 ) {
   await viewer.goto("/");
   const join = viewer
@@ -90,8 +118,9 @@ async function expectRelayLive(
     timeout: 15_000,
   });
   await expect(viewer.getByTestId("relay-hint")).toHaveText(
-    `${HINT} ${height}・8 Mbps（即時轉播）。`,
+    `${HINT} ${height}・上限 8 Mbps（即時轉播）。`,
   );
+  if (roomBps === null) return;
   // 房間畫質先照常套用，判定經 TURN 後第三層壓到 8 Mbps。
   await expect
     .poll(() => host.evaluate(() => window.videoMaxBitrates.at(-1)))
@@ -135,8 +164,15 @@ test("經 TURN 且第二層不可用：第三層壓到 8 Mbps，房主看到「�
     delete (globalThis as { VideoEncoder?: unknown }).VideoEncoder;
   });
   await enablePtDebug({ host, viewer });
-  const invite = await hostRoom(host, undefined, () => roomLevelUltra(host));
-  await expectRelayLive(host, viewer, invite);
+  // 4K 測試片約 1.7 Mbps：2160P 超高畫質的等級上限（80%）低於 4K 保底 9 Mbps，第三層取保底 9 Mbps
+  // （T-154 方案 A，quality-levels.md §1），高於中繼上限 8 Mbps。
+  const invite = await hostRoom(host, "h264-2160p-aac", () =>
+    setRoomQuality(host, { height: "2160P", level: "超高畫質" }),
+  );
+  await expectRelayLive(host, viewer, invite, {
+    height: "2160P",
+    roomBps: 9_000_000,
+  });
 });
 
 test("經 TURN 且全房第二層預估超過 8 Mbps：該收看者改第三層（passthrough.md §9）", async ({
@@ -146,15 +182,14 @@ test("經 TURN 且全房第二層預估超過 8 Mbps：該收看者改第三層�
   const [host, viewer] = await Promise.all([newRoomPage(), newRoomPage()]);
   await Promise.all([host, viewer].map(observePeers));
   await Promise.all([host, viewer].map(pretendRelay));
-  await recordBitrates(host);
+  await fixMeasuredRate(host, 9_000_000);
   await enablePtDebug({ host, viewer });
-  // 4K 片源、房間 1080P 超高畫質 ⇒ 解析度低於原片，全房第二層；預估取 max(參考 20 Mbps, 試轉實測) > 8 Mbps，
-  // 經 TURN 的人不能收，改第三層（1080P、壓到 8 Mbps）。
-  const invite = await hostRoom(host, "h264-2160p-aac", () =>
-    setRoomQuality(host, { height: "1080P", level: "超高畫質" }),
+  // 第二層試轉實測 9 Mbps ⇒ 預估取 max(等級上限, 實測) = 9 Mbps > 8 Mbps，經 TURN 的人不能收，改第三層。
+  const invite = await hostRoom(host, undefined, () =>
+    setRoomQuality(host, { level: "超高畫質" }),
   );
-  await expectRelayLive(host, viewer, invite, {
-    height: "1080P",
-    roomBps: 20_000_000,
-  });
+  await expectRelayLive(host, viewer, invite);
+  await expect(
+    host.getByText("中繼・即時轉播 180P（經中繼伺服器連線）"),
+  ).toBeVisible();
 });

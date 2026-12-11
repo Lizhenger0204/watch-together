@@ -280,7 +280,8 @@ describe("TranscodeManager", () => {
       qp: 18,
       maxFramerate: null,
     });
-    const { sourceVideoCap, maxVideoBitrate } = targets[0]!;
+    const { sourceVideoCap, maxVideoBitrate, levelVideoCap } = targets[0]!;
+    expect(levelVideoCap).toBe(sourceVideoCap);
     expect(sourceVideoCap).toBeLessThan(m.bitrate);
     expect(sourceVideoCap).toBeLessThan(8_000_000);
     expect(manager.source?.model.video.frameRate).toBe(m.video.frameRate);
@@ -298,6 +299,48 @@ describe("TranscodeManager", () => {
     manager.setUploadBps(100_000_000);
     expect(store.setMaxVideoBitrate).toHaveBeenCalledWith(expect.any(Number));
     expect(targets).toHaveLength(1);
+  });
+
+  it("T-154：四個等級的片段預算 = min(片源影像 × 百分比, 換算表)", async () => {
+    const m = await model("h264-2160p-aac.mp4");
+    const targets: TranscodeTarget[] = [];
+    const store = {
+      mime: 'video/mp4; codecs="avc1.64002a"',
+      trial: async () => 2.5,
+      startMonitor() {},
+      close() {},
+      measuredVideoBitrate: null,
+      diagnostics: { width: 0, height: 0, mode: "quantizer", qp: 26 },
+      setMaxVideoBitrate: vi.fn(),
+      onTooSlow: null,
+      onRegenerate: null,
+      onBitrate: null,
+    };
+    const manager = new TranscodeManager(
+      () => 1,
+      (_model, target) => {
+        targets.push(target);
+        return store as unknown as TranscodeStore;
+      },
+    );
+    manager.setSource(m);
+    for (const [level, share] of [
+      ["low", 0.3],
+      ["standard", 0.45],
+      ["high", 0.6],
+      ["ultra", 0.8],
+    ] as const) {
+      manager.setTarget({ targetHeight: 1080, level, maxBitrate: 8e6 });
+      await vi.waitFor(() => expect(manager.pending).toBe(false));
+      const target = targets.at(-1)!;
+      // 測試片影像約 1.6 Mbps（扣音軌），遠低於 1080P 換算表 ⇒ 由百分比決定。
+      expect(target.sourceVideoCap).toBeUndefined();
+      expect(target.levelVideoCap).toBeLessThan(m.bitrate * share);
+      expect(target.levelVideoCap).toBeGreaterThan(m.bitrate * share * 0.9);
+      expect(target.bitrate).toBe(target.levelVideoCap);
+      expect(manager.source?.videoBitrate).toBe(target.levelVideoCap);
+    }
+    manager.close();
   });
 
   it("預估位元率取等級參考值與試轉實測的較大者（片頭黑畫面不低估）", () => {

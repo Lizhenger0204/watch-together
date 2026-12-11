@@ -4,7 +4,7 @@ import type { SourceModel } from "../host/source-model";
  * 第二層位元率保護（passthrough-transcode.md §4「自動安全上限」，T-151）。
  *
  * - `quantizer`：最近幾段平均超過安全上限 × 1.1 就把 QP 調高，回落到 × 0.75 以下時逐步調回目標 QP。
- * - 任一段封裝後超過 4 MiB：`quantizer` 調高 QP、`variable` 降低目標位元率，由呼叫端從入口重轉；
+ * - 任一段封裝後超過 4 MiB 或片段預算（等級上限，T-154）：`quantizer` 調高 QP、`variable` 降低目標位元率，由呼叫端從入口重轉；
  *   重轉次數用完（或 QP 已到 H.264 上限）就放棄。
  */
 
@@ -21,18 +21,20 @@ export const QP_GUARD = {
   shrink: 0.6,
   /** H.264 的 QP 上限。 */
   hardMaxQp: 51,
+  /** `variable` 重轉時目標位元率的下限（bps）；到了就不再重轉（片段預算盡力而為，T-154）。 */
+  minVbr: 100_000,
 } as const;
 
-/** 固定每個時段的預算，讓跳轉或重轉的順序不改變全片上限。 */
-export function sourceSlotByteLimits(
-  model: SourceModel,
-  sourceVideoCap: number,
-) {
+/**
+ * 固定每個時段的預算，讓跳轉或重轉的順序不改變全片上限（T-150「原片」，T-154 起五個等級共用）。
+ * 全片預算 = `videoCap`（等級上限，影像 bps）× 片長；各段合計不超過全片預算。
+ */
+export function sourceSlotByteLimits(model: SourceModel, videoCap: number) {
   const { rows, video } = model.plan;
   if (rows.length === 0) return [];
   const rowsDuration = rows.at(-1)![1] - rows[0]![0];
   const { start, end } = model.timeline.interval;
-  const totalBudget = (sourceVideoCap * (end - start)) / 8;
+  const totalBudget = (videoCap * (end - start)) / 8;
   const sourceBytes = video.reduce((sum, slice) => sum + slice.bytes, 0);
   return rows.map(([from, to], index) => {
     const timeShare = (to - from) / rowsDuration;
@@ -49,6 +51,8 @@ export class RateGuard {
   vbrBitrate: number;
   private maxVideoBitrate: number;
   private recentRates: number[] = [];
+  /** 最近幾段用掉的片段預算比例（沒有片段預算時記 0）。 */
+  private recentUsage: number[] = [];
 
   constructor(
     private readonly targetQp: number,
@@ -64,32 +68,48 @@ export class RateGuard {
   setMaxVideoBitrate(bps: number) {
     this.maxVideoBitrate = bps;
     this.vbrBitrate = Math.min(this.referenceBitrate, bps);
-    this.recentRates = [];
+    this.resetWindow();
   }
 
-  /** 一段轉完且大小合格：`quantizer` 模式依最近幾段平均調整之後的 QP。 */
-  observe(bps: number, quantizer: boolean) {
+  /**
+   * 一段轉完且大小合格：`quantizer` 模式依最近幾段平均調整之後的 QP。
+   * `usage` = 這段封裝後大小 ÷ 這段的片段預算（沒有片段預算時 undefined）。T-154：調回 QP 也要求最近幾段
+   * 平均用掉的預算 < 75%，免得 QP 調回起點後又超出預算、每幾段就重轉一次。
+   */
+  observe(bps: number, quantizer: boolean, usage?: number) {
     if (!quantizer) return;
     const recent = [...this.recentRates, bps].slice(-QP_GUARD.window);
     this.recentRates = recent;
+    const recentUsage = [...this.recentUsage, usage ?? 0].slice(
+      -QP_GUARD.window,
+    );
+    this.recentUsage = recentUsage;
     const avg = recent.reduce((sum, r) => sum + r, 0) / recent.length;
+    const avgUsage =
+      recentUsage.reduce((sum, r) => sum + r, 0) / recentUsage.length;
     if (
       avg > this.maxVideoBitrate * QP_GUARD.over &&
       this.qp < QP_GUARD.maxQp
     ) {
       this.qp = Math.min(QP_GUARD.maxQp, this.qp + QP_GUARD.step);
-      this.recentRates = [];
+      this.resetWindow();
     } else if (
       this.qp > this.targetQp &&
       recent.length >= QP_GUARD.window &&
-      avg < this.maxVideoBitrate * QP_GUARD.under
+      avg < this.maxVideoBitrate * QP_GUARD.under &&
+      avgUsage < QP_GUARD.under
     ) {
       this.qp -= 1;
-      this.recentRates = [];
+      this.resetWindow();
     }
   }
 
-  /** 超過 4 MiB 或原片的片段預算時，調整參數重轉。 */
+  private resetWindow() {
+    this.recentRates = [];
+    this.recentUsage = [];
+  }
+
+  /** 超過 4 MiB 或片段預算（等級上限）時，調整參數重轉。 */
   shrinkAfterOversize(
     attempt: number,
     quantizer: boolean,
@@ -97,7 +117,8 @@ export class RateGuard {
   ): boolean {
     if (
       attempt >= QP_GUARD.oversizeRetries ||
-      (quantizer && this.qp >= QP_GUARD.hardMaxQp)
+      (quantizer && this.qp >= QP_GUARD.hardMaxQp) ||
+      (!quantizer && this.vbrBitrate <= QP_GUARD.minVbr)
     )
       return false;
     if (quantizer) {
@@ -108,7 +129,10 @@ export class RateGuard {
       this.qp = Math.min(QP_GUARD.hardMaxQp, this.qp + step);
     } else {
       const scale = Math.min(QP_GUARD.shrink, 0.9 / overCap);
-      this.vbrBitrate = Math.max(1, Math.floor(this.vbrBitrate * scale));
+      this.vbrBitrate = Math.max(
+        QP_GUARD.minVbr,
+        Math.floor(this.vbrBitrate * scale),
+      );
     }
     return true;
   }

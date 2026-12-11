@@ -1,10 +1,12 @@
 /**
  * 房主端的全房等待（ADR 0007 附錄 I）。純邏輯：輸入收看端的 `status` 與房主操作，
- * 輸出要做的事（暫停、廣播名單、繼續、降層）。時間（毫秒）由呼叫端注入。
+ * 輸出要做的事（暫停、廣播名單、繼續）。時間（毫秒）由呼叫端注入。
  *
  * 呼叫端負責：只把 `(config, epoch)` 為目前值的 `status` 交進來；`participant` 依附錄 I §2
- * 判定；收到 `startWait`／`updateWait`／`resume`／`endWait` 時更新 `state` 並廣播；
- * `degrade` 時降一層並記一次「卡住」（同一事件與 D8 只降一次，附錄 I §5）。
+ * 判定；收到 `startWait`／`updateWait`／`resume`／`endWait` 時更新 `state` 並廣播。
+ *
+ * T-154（使用者 2026-12-12 決定）：只等、不降層。15 秒逾時只把人移出名單並冷卻 60 秒（同「略過」）；
+ * 5 分鐘內第 3 次觸發不暫停全房、不加入名單。兩者都讓他自己追趕，不會被降到即時轉播。
  */
 export const ROOM_WAIT = {
   lagMs: 5_000,
@@ -13,6 +15,7 @@ export const ROOM_WAIT = {
   perMemberMs: 15_000,
   repeatWindowMs: 5 * 60_000,
   repeatLimit: 3,
+  /** 略過或 15 秒逾時移出後，這段時間內不能再觸發。 */
   skipCooldownMs: 60_000,
 } as const;
 
@@ -20,8 +23,7 @@ export type WaitAction =
   | { type: "startWait"; waitId: number; waitingFor: string[] }
   | { type: "updateWait"; waitId: number; waitingFor: string[] }
   | { type: "resume"; waitId: number }
-  | { type: "endWait"; waitId: number }
-  | { type: "degrade"; memberId: string; reason: "wait-timeout" | "repeat" };
+  | { type: "endWait"; waitId: number };
 
 export interface WaitStatus {
   epoch: number;
@@ -128,10 +130,8 @@ export class RoomWaitController {
     m.over = 0;
     m.triggers = m.triggers.filter((t) => now - t < ROOM_WAIT.repeatWindowMs);
     m.triggers.push(now);
-    if (m.triggers.length >= ROOM_WAIT.repeatLimit) {
-      actions.push({ type: "degrade", memberId, reason: "repeat" });
-      return actions;
-    }
+    // 5 分鐘內第 3 次起：不暫停全房、不加入名單、不降層，讓他自己追趕（附錄 I §7，T-154）。
+    if (m.triggers.length >= ROOM_WAIT.repeatLimit) return actions;
     const started = !this.active;
     if (started) {
       this.active = true;
@@ -160,7 +160,7 @@ export class RoomWaitController {
     return actions;
   }
 
-  /** 計時（每秒或收到 status 時呼叫）：15 秒逾時降層。 */
+  /** 計時（每秒或收到 status 時呼叫）：15 秒逾時移出名單、冷卻 60 秒，不降層（附錄 I §5，T-154）。 */
   tick(now: number): WaitAction[] {
     const actions: WaitAction[] = [];
     if (!this.active) return actions;
@@ -168,7 +168,7 @@ export class RoomWaitController {
     for (const [id, entry] of [...this.list]) {
       if (now - entry.addedAt >= ROOM_WAIT.perMemberMs && !entry.ready) {
         this.list.delete(id);
-        actions.push({ type: "degrade", memberId: id, reason: "wait-timeout" });
+        this.member(id).cooldownUntil = now + ROOM_WAIT.skipCooldownMs;
         changed = true;
       }
     }

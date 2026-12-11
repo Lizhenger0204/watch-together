@@ -6,7 +6,8 @@ import {
 } from "./schemas/common";
 
 // 畫質（docs/specs/streaming.md §2、T-151）：房主用三條分段滑桿調整解析度、畫質等級、FPS。
-// 房間只記住檔位（Quality）；第二層以畫質等級對應 QP，第三層由 resolveQuality() 換算位元率與下限。
+// 房間只記住檔位（Quality）；第二層以畫質等級對應 QP（起點），兩層都受原片百分比的等級上限約束（T-154），
+// 第三層由 resolveQuality() 換算位元率與下限。
 
 /** 新房間的畫質：1080P、標準畫質、30 FPS。 */
 export const DEFAULT_QUALITY: Quality = {
@@ -23,6 +24,20 @@ export const QUALITY_LEVEL_QP: Readonly<Record<TranscodeQualityLevel, number>> =
     high: 22,
     ultra: 18,
   };
+
+/**
+ * 各畫質等級的位元率上限 = 原片位元率的百分比（T-154，使用者 2026-12-12 決定；quality-levels.md §1）。
+ * 四個等級再與 `BITRATE_BY_TIER_AND_LEVEL` 取較小值（`levelBitrateCap`）。
+ */
+export const QUALITY_LEVEL_SOURCE_SHARE: Readonly<
+  Record<QualityLevel, number>
+> = {
+  low: 0.3,
+  standard: 0.45,
+  high: 0.6,
+  ultra: 0.8,
+  source: 1,
+};
 
 /** 把房間畫質等級轉成第二層轉碼用的等級（`"source"` 對應最高轉碼檔 `"ultra"`）。 */
 export function transcodeQualityLevel(
@@ -116,6 +131,29 @@ export function bitrateForLevel(
 }
 
 /**
+ * 畫質等級的位元率上限（bps，T-154，quality-levels.md §1）：
+ * `min(原片位元率 × 百分比, 換算表在 height 的值)`。原片位元率量不到（null、≤ 0、非有限值）時只用換算表。
+ * 第二層傳片源影像位元率（扣掉音軌）；第三層與畫質面板傳選檔時的估計（含音軌）。
+ */
+export function levelBitrateCap(
+  height: number,
+  level: TranscodeQualityLevel,
+  sourceBitrate: number | null,
+): number {
+  const table = bitrateForLevel(height, level);
+  if (
+    sourceBitrate === null ||
+    !(sourceBitrate > 0) ||
+    !Number.isFinite(sourceBitrate)
+  )
+    return table;
+  return Math.min(
+    table,
+    Math.max(1, Math.floor(sourceBitrate * QUALITY_LEVEL_SOURCE_SHARE[level])),
+  );
+}
+
+/**
  * 第二層轉碼的自動安全上限（影像位元率，bps，passthrough.md §8）。
  * 同時受房主上傳預算單流份額（`0.7 × 0.8 / 1.1` 扣掉原音軌）與解析度封頂約束。
  */
@@ -183,7 +221,11 @@ export function resolveQuality(
   const maxBitrate =
     quality.level === "source"
       ? Math.max(minBitrate, sourceBitrateOrFallback(sourceBitrate))
-      : bitrateForLevel(effectiveHeight, quality.level);
+      : // T-154：套原片百分比上限；與保底下限衝突時保底優先（quality-levels.md §1 方案 A，待使用者確認）。
+        Math.max(
+          minBitrate,
+          levelBitrateCap(effectiveHeight, quality.level, sourceBitrate),
+        );
   return {
     targetHeight,
     maxBitrate,

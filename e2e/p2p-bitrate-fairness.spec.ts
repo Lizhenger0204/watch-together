@@ -207,7 +207,7 @@ test("P2P 多收看者（模擬 Safari 僅支援 42e01f 與標準 Chrome）：�
   await expect(code).toHaveText(/^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
   const invite = await code.innerText();
 
-  // 使用 4K 片源搭配預設畫質（1080P／8 Mbps／30 FPS）：未修正前兩路會因編碼器不同（OpenH264 vs VideoToolbox）拉開明顯差距。
+  // 使用 4K 片源搭配預設畫質（1080P／標準／30 FPS；T-154：4K 測試片約 1.7 Mbps，1080P「標準」= 原片 45% ≈ 0.8 Mbps 低於 1080P 保底 3 Mbps，第三層取保底（quality-levels.md §1 方案 A）。）：未修正前兩路會因編碼器不同（OpenH264 vs VideoToolbox）拉開明顯差距。
   await playMovie(host, "h264-2160p-aac");
   await startLive(host, "h264-2160p-aac");
 
@@ -294,8 +294,8 @@ test("P2P 多收看者（模擬 Safari 僅支援 42e01f 與標準 Chrome）：�
   expect(aAfter.powerEfficientEncoder).toBe(bAfter.powerEfficientEncoder);
   expect(aAfter.sdpFmtpLine).toContain("packetization-mode=1");
   expect(bAfter.sdpFmtpLine).toContain("packetization-mode=1");
-  expect(aAfter.maxBitrate).toBe(8_000_000);
-  expect(bAfter.maxBitrate).toBe(8_000_000);
+  expect(aAfter.maxBitrate).toBe(3_000_000);
+  expect(bAfter.maxBitrate).toBe(3_000_000);
   expect(aAfter.scaleResolutionDownBy).toBe(2);
   expect(bAfter.scaleResolutionDownBy).toBe(2);
 

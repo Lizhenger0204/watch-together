@@ -46,7 +46,7 @@ for (const scenario of [
     disableEncoder: false,
   },
   {
-    name: "4K 降到 1080P（標準，第三層 8 Mbps）、編碼器不可用",
+    name: "4K 降到 1080P（標準，第三層保底 3 Mbps）、編碼器不可用",
     fpsOnly: false,
     disableEncoder: true,
   },
@@ -145,7 +145,8 @@ for (const scenario of [
         .poll(() => hostVideoParameters(host))
         .toEqual([
           {
-            maxBitrate: 8_000_000,
+            // T-154：4K 測試片約 1.7 Mbps，1080P「標準」= 原片 45% ≈ 0.8 Mbps 低於 1080P 保底 3 Mbps，第三層取保底（quality-levels.md §1 方案 A）。
+            maxBitrate: 3_000_000,
             scaleResolutionDownBy: 2,
             maxFramerate: null,
           },

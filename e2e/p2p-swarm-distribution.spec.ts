@@ -4,6 +4,7 @@ import {
   expectSynced,
   hostRoom,
   joinAndWatch,
+  withoutLevelBudget,
 } from "./passthrough-room";
 import { test } from "./room-pages";
 import { instrumentSwarm, swarmCounters } from "./swarm-instrument";
@@ -57,6 +58,8 @@ test("3 位收看者互相轉送；竄改的壞塊不上播放器、不被轉送
   await instrumentSwarm(b);
   await instrumentSwarm(c, true);
   await enablePtDebug({ host, a, b, c });
+  // 驗散布、不驗 T-154 位元率上限：預算會把轉碼壓到約 0.13 Mbps，房主限速 1.4 Mbps 就夠送全房，不會互相轉送。
+  await withoutLevelBudget(host);
 
   const invite = await hostRoom(host, undefined, async () => {
     await host.getByTestId("swarm-switch").check();

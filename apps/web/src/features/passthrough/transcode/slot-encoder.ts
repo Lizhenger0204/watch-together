@@ -8,7 +8,8 @@
  * 相同，音訊直接沿用原片的段。
  *
  * 位元率保護（passthrough-transcode.md「自動安全上限」，rate-guard.ts）：`quantizer` 模式下最近幾段平均超過安全上限
- * 就調高 QP，回落後逐步調回；任一段封裝後超過 4 MiB（附錄 F §3）就調高 QP（或降低 VBR 目標）重轉該段。
+ * 就調高 QP，回落後逐步調回；任一段封裝後超過 4 MiB（附錄 F §3）或該段的片段預算（等級上限＝原片百分比，T-154）
+ * 就調高 QP（或降低 VBR 目標）重轉該段。
  *
  * 解碼器只能從入口開始：要的時段不是「下一個」時就從它所在或之前的入口重新開始，前面的輸出丟掉。
  */
@@ -57,6 +58,11 @@ export interface TranscodeTarget {
   maxVideoBitrate: number;
   /** 原片畫質的片源影像平均位元率上限。 */
   sourceVideoCap?: number;
+  /**
+   * 等級上限（bps，影像全片平均，T-154）：全片影像位元組預算依此分配給各時段（`sourceSlotByteLimits`），
+   * 每段封裝後不超過自己的預算。「原片」等於 `sourceVideoCap`。未設定時不設片段預算（只有 4 MiB 單段上限）。
+   */
+  levelVideoCap?: number;
   maxFramerate?: number | null;
 }
 
@@ -150,7 +156,8 @@ export class SlotEncoder {
   /** 支援的編碼候選（見 codec-setup.ts 的順序）；用第一個，途中出錯就丟掉換下一個。 */
   private encoderCandidates: EncoderCandidate[] = [];
   private readonly rate: RateGuard;
-  private readonly originalSlotLimits: number[] | null;
+  /** 各時段的影像位元組預算（等級上限分配，T-150／T-154）；沒有等級上限時 null。 */
+  private readonly slotLimits: number[] | null;
   private prepared: Promise<void> | null = null;
   config: EncoderOutputConfig | null = null;
   readonly width: number;
@@ -166,10 +173,10 @@ export class SlotEncoder {
       target.bitrate,
       target.maxVideoBitrate,
     );
-    this.originalSlotLimits =
-      target.sourceVideoCap === undefined
+    this.slotLimits =
+      target.levelVideoCap === undefined
         ? null
-        : sourceSlotByteLimits(model, target.sourceVideoCap);
+        : sourceSlotByteLimits(model, target.levelVideoCap);
     this.budgets = target.maxFramerate
       ? frameBudgets(model.plan.rows, target.maxFramerate)
       : null;
@@ -363,30 +370,42 @@ export class SlotEncoder {
   }
 
   /**
-   * 轉一段並守住位元率：封裝後超過 4 MiB 或原片預算就調高 QP（`variable` 降低目標）從入口重轉；
-   * `quantizer` 模式再依最近幾段平均調整之後的 QP。
+   * 轉一段並守住位元率：封裝後超過 4 MiB 或片段預算（等級上限）就調高 QP（`variable` 降低目標）從入口重轉；
+   * `quantizer` 模式再依最近幾段平均與預算用量調整之後的 QP。
+   *
+   * 片段預算盡力而為（T-154 方案 D，passthrough-transcode.md §2）：重轉用完仍超過片段預算（但沒超過 4 MiB）時，
+   * 接受最後一次的輸出（已是編碼器在最高 QP／最低目標下的最小值），不讓整房退回即時轉播。
    */
   private async encodeWithinLimit(index: number) {
     const row = this.model.plan.rows[index]!;
     const seconds = row[1] - row[0];
-    const sourceBytes = this.originalSlotLimits?.[index] ?? Infinity;
-    const maxBytes = Math.min(MAX_SEGMENT_BYTES, sourceBytes);
+    const budgetBytes = this.slotLimits?.[index] ?? Infinity;
+    const maxBytes = Math.min(MAX_SEGMENT_BYTES, budgetBytes);
     for (let attempt = 0; ; attempt++) {
       const frames = await this.encodeSlot(index);
       const payload = frames.reduce((sum, f) => sum + f.data.byteLength, 0);
       const quantizer = this.encoderCandidates[0]?.mode === "quantizer";
       const bytes = mediaSegmentBytes(frames.length, payload);
-      if (bytes <= maxBytes) {
-        this.rate.observe((payload * 8) / seconds, quantizer);
+      const accept = () => {
+        this.rate.observe(
+          (payload * 8) / seconds,
+          quantizer,
+          Number.isFinite(budgetBytes)
+            ? bytes / Math.max(budgetBytes, 1)
+            : undefined,
+        );
         return frames;
-      }
+      };
+      if (bytes <= maxBytes) return accept();
       const before = quantizer ? this.rate.qp : this.rate.vbrBitrate;
       const overCap =
-        sourceBytes < MAX_SEGMENT_BYTES ? bytes / Math.max(sourceBytes, 1) : 1;
-      if (!this.rate.shrinkAfterOversize(attempt, quantizer, overCap))
-        throw sourceBytes < MAX_SEGMENT_BYTES
-          ? new TranscodeError("bitrate", "source-ceiling")
-          : new TranscodeError("error", "segment-too-large");
+        budgetBytes < MAX_SEGMENT_BYTES ? bytes / Math.max(budgetBytes, 1) : 1;
+      if (!this.rate.shrinkAfterOversize(attempt, quantizer, overCap)) {
+        if (bytes > MAX_SEGMENT_BYTES)
+          throw new TranscodeError("error", "segment-too-large");
+        ptLog("transcode over budget", index, bytes, budgetBytes, before);
+        return accept();
+      }
       ptLog("transcode oversize", index, payload, before);
       this.nextSlot = -1;
     }

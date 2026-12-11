@@ -1,10 +1,15 @@
-import type { Mode, Quality } from "@project/shared";
+import {
+  QUALITY_LEVEL_SOURCE_SHARE,
+  type Mode,
+  type Quality,
+} from "@project/shared";
 import { AlertTriangle } from "lucide-react";
 import { useState } from "react";
 import { ENCODER_LAG_MESSAGE } from "./encoder-health";
 import { SafariModeSwitch } from "./SafariModeSwitch";
 import {
   QUALITY_STEPS,
+  actualSentHeight,
   highResolutionHints,
   isStepSelectable,
   stepIndex,
@@ -84,9 +89,11 @@ export function QualityPanel({
           <span>{ENCODER_LAG_MESSAGE}</span>
         </p>
       )}
-      {mode === "p2p" && shown.level === "source" && (
+      {mode === "p2p" && (
         <p className="text-xs text-white/70">
-          原片等級依片源的解析度與 FPS 轉碼，位元率以片源為上限。
+          {shown.level === "source"
+            ? "原片等級依片源的解析度與 FPS 轉碼，位元率以片源為上限。"
+            : `畫質等級的位元率上限是原片的 ${Math.round(QUALITY_LEVEL_SOURCE_SHARE[shown.level] * 100)}%（並受解析度上限約束）。`}
         </p>
       )}
       {FIELDS.map(({ field, label }) => {
@@ -98,6 +105,7 @@ export function QualityPanel({
           value,
           source?.bitrate ?? null,
           sourceHeight,
+          actualSentHeight(shown, sourceHeight),
         );
         const id = `quality-${field}`;
         return (

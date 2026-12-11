@@ -16,7 +16,8 @@ import { test } from "./room-pages";
 // 片源用 4K 測試片，從收看端加入前累計資料頻道位元組。
 // 試轉 1.2 倍的精確門檻由 manager.test.ts／transcode-store.test.ts 用可控時鐘守住，這裡只驗結果。
 
-const ROOM_BITRATE = 8_000_000;
+// T-154：4K 測試片約 1.7 Mbps，1080P「標準」= 原片 45% ≈ 0.8 Mbps 低於 1080P 保底 3 Mbps，第三層取保底（quality-levels.md §1 方案 A）。
+const ROOM_BITRATE = 3_000_000;
 const ROOM_1080P = { height: "1080P", level: "標準", fps: "30 FPS" };
 
 async function pages(newRoomPage: () => Promise<Page>) {

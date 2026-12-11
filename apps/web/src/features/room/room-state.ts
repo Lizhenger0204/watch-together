@@ -1,8 +1,8 @@
 import {
   bitrateForLevel,
+  levelBitrateCap,
   sentVideoHeight,
   sourceBitrateOrFallback,
-  transcodeQualityLevel,
   type ChatMessage,
   type ClientMessageOf,
   type Member,
@@ -217,10 +217,13 @@ export function perViewerUploadEstimate(
     sourceHeight ?? 0,
     room.level === "source" ? null : room.targetHeight,
   );
-  const reference = bitrateForLevel(height, transcodeQualityLevel(room.level));
-  return room.level === "source"
-    ? Math.min(reference, sourceBitrateOrFallback(sourceBitrate))
-    : reference;
+  if (room.level === "source")
+    return Math.min(
+      bitrateForLevel(height, "ultra"),
+      sourceBitrateOrFallback(sourceBitrate),
+    );
+  // T-154：等級上限 = min(原片 × 百分比, 換算表)；量不到原片位元率時只用換算表（quality-levels.md §1）。
+  return levelBitrateCap(height, room.level, sourceBitrate);
 }
 
 /**

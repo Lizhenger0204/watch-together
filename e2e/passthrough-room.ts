@@ -126,3 +126,26 @@ export async function enablePtDebug(pages: Record<string, Page>) {
     });
   }
 }
+
+/**
+ * 關掉第二層的片段預算（T-154 等級上限＝原片百分比）：測試片位元率極低，預算會把 QP 拉到 50 以上。
+ * 只給驗色彩、配速等「不是驗位元率上限」的案例用；保留真的轉碼、WebRTC 與 MSE。
+ */
+export async function withoutLevelBudget(host: Page) {
+  await host.route(
+    "**/src/features/passthrough/transcode/rate-guard.ts",
+    async (route) => {
+      const response = await route.fetch();
+      const body = await response.text();
+      const marker = "export function sourceSlotByteLimits(";
+      expect(body).toContain(marker);
+      await route.fulfill({
+        response,
+        body: body.replace(
+          marker,
+          "export function sourceSlotByteLimits() { return []; }\nfunction originalSourceSlotByteLimits(",
+        ),
+      });
+    },
+  );
+}
