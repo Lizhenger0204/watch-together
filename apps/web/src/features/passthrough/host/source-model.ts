@@ -17,6 +17,7 @@ import {
   avcCodecString,
   hevcCodecString,
 } from "../fmp4/codec-string";
+import { fromVideoColorSpace, type VideoColorInfo } from "../fmp4/color";
 import { mediaSegmentBytes } from "../fmp4/segment";
 import type { TrackEntry } from "../fmp4/sample-entry";
 import { planSegments, type SegmentPlan } from "../segment/segtable";
@@ -255,6 +256,7 @@ async function openMp4(blob: Blob): Promise<SourceModelResult> {
         width: v.entry.width ?? 0,
         height: v.entry.height ?? 0,
         config: v.entry.config.data,
+        ...(v.entry.color ? { color: v.entry.color } : {}),
       },
       mime: info.mime,
       readSlice: readSlice(v),
@@ -374,6 +376,7 @@ async function openMkv(blob: Blob): Promise<SourceModelResult> {
   let videoWidth: number;
   let videoHeight: number;
   let description: Uint8Array;
+  let videoColor: VideoColorInfo | null;
   let info: { codec: VideoCodec; mime: string };
   let audio: {
     trackId: number;
@@ -396,6 +399,7 @@ async function openMkv(blob: Blob): Promise<SourceModelResult> {
     videoWidth = vTrack.codedWidth;
     videoHeight = vTrack.codedHeight;
     description = desc;
+    videoColor = fromVideoColorSpace(vConfig?.colorSpace);
     info = parsedInfo;
 
     // 多音軌時選第一條支援的（ADR D5）。
@@ -481,6 +485,7 @@ async function openMkv(blob: Blob): Promise<SourceModelResult> {
         width: videoWidth,
         height: videoHeight,
         config: description,
+        ...(videoColor ? { color: videoColor } : {}),
       },
       mime: info.mime,
       readSlice: readVideo,

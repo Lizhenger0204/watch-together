@@ -68,11 +68,12 @@ $FF -f lavfi -i 'testsrc2=size=320x180:rate=24:duration=10' -f lavfi -i 'sine=fr
   -map 0:v -map 1:a -c:v libx265 -tag:v hvc1 -preset ultrafast -x265-params 'open-gop=0:keyint=48:min-keyint=48:scenecut=0:log-level=error' -crf 32 \
   -c:a aac -b:a 48k -movflags +faststart hevc-audio-short-2s.mp4
 
-# 10. BUG-006：高低碼率交替的 40 秒 H.264＋AAC（每 4 秒交替，高約 260 kbps、低約 50 kbps，每秒一個關鍵影格，
-#     約 0.9 MB），驗證雙水位穩態依時段局部位元率 b_k 的 1.0 倍送。
+# 10. BUG-006／T-150：高低碼率交替的 40 秒 H.264＋AAC（每 4 秒交替，高約 380 kbps、低約 80 kbps，每秒一個關鍵影格，
+#     約 1.2 MB；僅加亮度雜訊 `c0s=30` 維持合法 YUV 色域，避免舊版全平面 `alls=40` 的超色域色度雜訊在直送 YUV
+#     不經 canvas 裁切後撞上 H.264 QP=51 色度下限），驗證雙水位穩態與原片 VBR 片段預算。
 for kind in hi lo; do
-  if [ "$kind" = hi ]; then src='testsrc2=size=320x180:rate=24,noise=alls=40:allf=t'; rate='-b:v 260k -maxrate 290k -bufsize 150k';
-  else src='testsrc2=size=320x180:rate=24'; rate='-b:v 40k -maxrate 60k -bufsize 60k'; fi
+  if [ "$kind" = hi ]; then src='testsrc2=size=320x180:rate=24,noise=c0s=30:c0f=t'; rate='-b:v 380k -maxrate 420k -bufsize 200k';
+  else src='testsrc2=size=320x180:rate=24'; rate='-b:v 80k -maxrate 100k -bufsize 100k'; fi
   $FF -f lavfi -i "$src" -t 4 -c:v libx264 -preset veryfast -pix_fmt yuv420p \
     -x264-params keyint=24:min-keyint=24:scenecut=0 -an $rate "vbr-$kind.mp4"
 done

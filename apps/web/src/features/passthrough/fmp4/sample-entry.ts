@@ -2,6 +2,7 @@
  * Sample entry 與設定 box（附錄 B §5）。
  */
 import { box, ByteWriter, fullBox, type Bytes } from "./boxes";
+import { encodeColrBox, type VideoColorInfo } from "./color";
 
 export type VideoEntry = {
   kind: "video";
@@ -11,6 +12,8 @@ export type VideoEntry = {
   height: number;
   /** `avcC`／`hvcC` 的內容（不含 box 標頭），即 WebCodecs `decoderConfig.description`。 */
   config: Uint8Array;
+  /** 選填色彩資訊；有明確欄位時寫入 `colr`（`nclx`）box（BUG-014）。 */
+  color?: VideoColorInfo;
 };
 
 export type AudioEntry =
@@ -59,7 +62,10 @@ function visualSampleEntry(entry: VideoEntry): Bytes {
     .u16(0x0018)
     .u16(0xffff)
     .bytes();
-  return box(entry.format, body, box(configType, entry.config));
+  const colr = encodeColrBox(entry.color);
+  return colr
+    ? box(entry.format, body, box(configType, entry.config), colr)
+    : box(entry.format, body, box(configType, entry.config));
 }
 
 function audioSampleEntryHeader(channels: number, sampleRate: number) {

@@ -15,7 +15,11 @@
 
 ## 3. 轉碼管線（`transcode/slot-encoder.ts`、`transcode/codec-setup.ts`）
 
-- **解碼**：WebCodecs 解碼（優先硬體）→ `OffscreenCanvas` 縮放（兼 10-bit 轉 8-bit）。依容器樣本的呈現時間戳計算每段預期格數。解出當段影格時立即選格、縮放並交給編碼器，隨即關閉解碼器的 `VideoFrame`，避免持有整段影格耗盡硬體解碼緩衝。略過段內倒退或重複的時間戳。下一段已輸出的畫面留待該段處理。末尾只送出一次 `flush` 取出仍在解碼器內的影格。
+- **解碼與色彩保留（BUG-014）**：WebCodecs 解碼（優先硬體）→ **直接將解碼器輸出的 `VideoFrame` 交給 `VideoEncoder`**（由編碼器原生處理縮放與 10-bit 轉換，不經 2D `OffscreenCanvas`，避免被強制轉進 sRGB／`iec61966-2-1` 而破壞原片的色域、轉移曲線、矩陣與範圍）。依容器樣本的呈現時間戳計算每段預期格數。解出當段影格時立即選格並同步送進編碼器（段首漏格需對齊時段起點時以 `new VideoFrame(frame, { timestamp, duration })` 淺包覆覆寫時間戳，不經畫布且送出後立即關閉），隨即關閉解碼器的 `VideoFrame`，避免持有整段影格耗盡硬體解碼緩衝。略過段內倒退或重複的時間戳。下一段已輸出的畫面留待該段處理。末尾只送出一次 `flush` 取出仍在解碼器內的影格。
+- **容器色彩資訊傳遞（BUG-014）**：
+  - 拆檔讀取片源容器的色彩標示（MP4 `stsd` 內的 `colr` `nclx` box、MKV `VideoDecoderConfig.colorSpace`），設定 `VideoDecoder.configure` 時帶入 `colorSpace`（若該組態在目前平台不被接受，退回不帶 `colorSpace` 重探測，不影響既有相容性）。
+  - 編碼器輸出 `decoderConfig.colorSpace` 時記錄其 CICP 色彩資訊；若編碼器未回報或欄位缺失（部分硬體編碼器如 Windows MediaFoundation 可能省略 VUI），則以來源解碼影格的 `VideoFrame.colorSpace` 與片源容器色彩資訊補齊。輸出色彩資訊改變時，視同 `decoderConfig` 變更並開新 config。
+  - fMP4 `initSegment` 的 `avc1` sample entry 若有任一明確色彩欄位，附帶 ISO/IEC 14496-12 `colr`（`nclx`）box，提供容器層保底色彩標示。
 - **解碼完成（BUG-013）**：當段收齊預期格數即可繼續。若已輸出時間戳到達當段終點或更晚的影格，或末尾排空完成，只要當段已有一格即可用收到的影格完成，並把短缺記入 `ptLog`。只要段內至少有一格且確定已完成，漏格比例不另設降層門檻。
 - **解碼失敗（BUG-013）**：已輸出後段影格或排空完成而當段仍是 0 格，或餵入樣本後等待 2 秒仍無法確認完成，沿用重試。0 格為 `decoder-no-output`。有部分影格但等不到完成為 `decoder-incomplete`。從入口重開一次，優先用支援的軟體設定，其次用不指定加速設定。兩次皆失敗才退第三層，仍受 15 秒試轉期限限制。診斷字串附上片段表索引（從 0 開始）、收到／預期格數和片源播放時間（秒）。
 - **編碼**：`VideoEncoder`（H.264 High，≤ 1080P 用 `avc1.64002a`、更大用 `avc1.640033`，`latencyMode: 'quality'`、`avc: { format: 'avc' }`、`framerate` 為房間 FPS）。依序用 `isConfigSupported` 問下列候選，只留支援的，用第一個；**途中出錯就換下一個從入口重開**：
@@ -63,9 +67,9 @@
 
 ## 6. 封裝、試轉與監控
 
-- **封裝**（`transcode/transcode-store.ts`）：timescale 90 kHz、沒有 B 幀（DTS = PTS），時長取相鄰差、最後一格補到時段終點；`avcC` 與 codec 字串取自編碼器輸出的 `decoderConfig`。實作 `PeerStore`，音訊沿用原音軌的 fMP4 封裝。房主公布一段前先把影像轉好（預轉排在收看端實際的 `req` 之後，快取命中直接回傳、同一段只轉一次），所以公布的大小與雜湊就是之後送出的位元組。
+- **封裝**（`transcode/transcode-store.ts`）：timescale 90 kHz、沒有 B 幀（DTS = PTS），時長取相鄰差、最後一格補到時段終點；`avcC`、codec 字串與色彩資訊（`colr` `nclx` box，有明確色彩欄位時寫入）取自編碼器輸出的 `decoderConfig`（缺失欄位由來源補齊）。實作 `PeerStore`，音訊沿用原音軌的 fMP4 封裝。房主公布一段前先把影像轉好（預轉排在收看端實際的 `req` 之後，快取命中直接回傳、同一段只轉一次），所以公布的大小與雜湊就是之後送出的位元組。
 - **試轉與監控**（`transcode/manager.ts`）：一種畫質只轉一份，選片即試轉（§1）。等待試轉的收看者最多等 15 秒。試轉先轉一段暖機（含編解碼器初始化，不計速度），再量 3 秒媒體，低於 1.2 倍速不啟用（等著的人改第三層）；**試轉通過後才開始**監控播放中速度（`TranscodeStore.startMonitor`，試轉期間的慢不能用 `transcode-slow` 蓋掉試轉自己的 `transcode-trial-slow`），最近 10 秒低於 1.1 倍速持續 10 秒（同一段的失敗嘗試與成功嘗試一併計時），第二層的人改第三層，並釋放編解碼器。
-- **第二層不可用的原因**（`config.reason`；房主成員列表與收看端都顯示，房主串流設定另顯示診斷字串供回報）：`transcode-decoder` 解碼器不支援片源設定、`transcode-decoder-no-output` 重試後仍未輸出當段畫面、`transcode-decoder-incomplete` 重試後仍只有部分畫面且等不到當段完成、`transcode-framerate` 片段表無法在目標 FPS 保留每段首格、`transcode-encoder` H.264 編碼器的候選都不接受（或沒有 `VideoEncoder`）、`transcode-bitrate` 重轉後仍超過「原片」位元率預算、`transcode-error` 轉碼途中出錯（含單段超過 4 MiB）、`transcode-timeout` 試轉 15 秒未完成、`transcode-trial-slow` 試轉低於 1.2 倍速、`transcode-slow` 播放中變慢、`transcode-unavailable` 其他（如沒有 `OffscreenCanvas`）。
+- **第二層不可用的原因**（`config.reason`；房主成員列表與收看端都顯示，房主串流設定另顯示診斷字串供回報）：`transcode-decoder` 解碼器不支援片源設定、`transcode-decoder-no-output` 重試後仍未輸出當段畫面、`transcode-decoder-incomplete` 重試後仍只有部分畫面且等不到當段完成、`transcode-framerate` 片段表無法在目標 FPS 保留每段首格、`transcode-encoder` H.264 編碼器的候選都不接受（或沒有 `VideoEncoder`）、`transcode-bitrate` 重轉後仍超過「原片」位元率預算、`transcode-error` 轉碼途中出錯（含單段超過 4 MiB）、`transcode-timeout` 試轉 15 秒未完成、`transcode-trial-slow` 試轉低於 1.2 倍速、`transcode-slow` 播放中變慢、`transcode-unavailable` 其他初始化不可用錯誤。
 - **降一層**：收看端 `fail`（`mse`、`append`、`quota`）、第 3 次 `quota`、入口估計 > 10 秒、定位 10 秒逾時、全房等待的降層，均改第三層；收看端送 `fail` 後等房主的新 `config`，5 秒沒有下文才自己回第三層。`fail { reason: 'position' }` 照附錄 F §2 直接第三層。
 - **Quota 水位**：房主與收看端只在開始使用不同的 `config` 識別時重設 `LEAD_BYTES` 為 80 MiB，房主同時重設 quota 次數。同一 config 重新定位時沿用既有水位與次數。
 - **快取**（192 MiB）：滿了先清離最近被要的位置最遠、在 `[E − 30 秒, E + 24 秒]` 以外的段。

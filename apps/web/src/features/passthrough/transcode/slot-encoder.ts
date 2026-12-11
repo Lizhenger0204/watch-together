@@ -1,8 +1,8 @@
 /**
  * 第二層轉碼（ADR 0007 D6、T-151）：依片段表一個時段一個時段轉碼影像。
  *
- * 管線：原片封包 → `VideoDecoder`（先硬體，codec-setup.ts）→ `OffscreenCanvas` 縮放（兼 10-bit 轉 8-bit）→
- * `VideoEncoder`（H.264、`latencyMode: 'quality'`、`avc: { format: 'avc' }`；`bitrateMode: 'quantizer'`
+ * 管線：原片封包 → `VideoDecoder`（先硬體，codec-setup.ts）→ 直接交給 `VideoEncoder`（原生縮放與保留色彩，frame-encode.ts；
+ * H.264、`latencyMode: 'quality'`、`avc: { format: 'avc' }`；`bitrateMode: 'quantizer'`
  * 每格指定畫質等級的 QP，不支援時用 `variable`，見 codec-setup.ts）。
  * 首格放在時段起點並強制為關鍵影格，其餘時間戳沿用來源。所以轉碼後的時段邊界與原片片段表
  * 相同，音訊直接沿用原片的段。
@@ -13,6 +13,7 @@
  * 解碼器只能從入口開始：要的時段不是「下一個」時就從它所在或之前的入口重新開始，前面的輸出丟掉。
  */
 import type { TranscodeQualityLevel } from "@project/shared";
+import { sameColorInfo, type VideoColorInfo } from "../fmp4/color";
 import { mediaSegmentBytes } from "../fmp4/segment";
 import type { SourceModel } from "../host/source-model";
 import { MAX_SEGMENT_BYTES } from "../protocol/constants";
@@ -22,12 +23,17 @@ import { SegFlag } from "../segment/segtable";
 import {
   accelName,
   errorCode,
-  pickDecoders,
   pickEncoders,
   TranscodeError,
   type BitrateControl,
   type EncoderCandidate,
 } from "./codec-setup";
+import {
+  decoderColorSpace,
+  encodeDecodedFrame,
+  pickDecodersWithColor,
+  resolveEncodedColor,
+} from "./frame-encode";
 import { RateGuard, sourceSlotByteLimits } from "./rate-guard";
 import { decodeSlots, EncoderClosedError, SlotDecoder } from "./slot-decoder";
 
@@ -71,13 +77,16 @@ export interface EncoderOutputConfig {
   description: Uint8Array;
   width: number;
   height: number;
+  /** 輸出色彩資訊（供 fMP4 `colr` box，BUG-014）。 */
+  color?: VideoColorInfo;
 }
 
 /** 測試可注入的 WebCodecs 建構子。 */
 export interface Codecs {
   VideoDecoder: typeof VideoDecoder;
   VideoEncoder: typeof VideoEncoder;
-  createCanvas(width: number, height: number): OffscreenCanvas;
+  /** 已不再經 2D canvas 縮放；保留選填相容既有測試介面。 */
+  createCanvas?: (width: number, height: number) => OffscreenCanvas;
   now(): number;
 }
 
@@ -88,7 +97,6 @@ function browserCodecs(): Codecs {
   return {
     VideoDecoder: g.VideoDecoder,
     VideoEncoder: g.VideoEncoder,
-    createCanvas: (w, h) => new OffscreenCanvas(w, h),
     now: () => performance.now(),
   };
 }
@@ -127,8 +135,8 @@ export function outputSize(
 export class SlotEncoder {
   private decoder: SlotDecoder | null = null;
   private encoder: VideoEncoder | null = null;
-  private canvas: OffscreenCanvas;
-  private ctx: OffscreenCanvasRenderingContext2D;
+  private sourceFrameColor: VideoColorInfo | null = null;
+  private readonly containerColor: VideoColorInfo | undefined;
   /** 下一個「可以接著轉」的時段。 */
   private nextSlot = -1;
   private encoded: EncodedSlot["frames"] = [];
@@ -168,13 +176,10 @@ export class SlotEncoder {
     this.decodePlan = decodeSlots(model);
     const entry = model.video.entry;
     if (entry.kind !== "video") throw new Error("沒有影像");
+    this.containerColor = entry.color;
     const size = outputSize(entry.width, entry.height, target.height);
     this.width = size.width;
     this.height = size.height;
-    this.canvas = codecs.createCanvas(this.width, this.height);
-    const ctx = this.canvas.getContext("2d");
-    if (!ctx) throw new Error("無法建立畫布");
-    this.ctx = ctx;
   }
 
   private sourceCodec(): string {
@@ -207,11 +212,17 @@ export class SlotEncoder {
         const decoderConfig = meta?.decoderConfig;
         if (decoderConfig?.description) {
           const description = copyDescription(decoderConfig.description);
+          const color = resolveEncodedColor(
+            decoderConfig.colorSpace,
+            this.sourceFrameColor,
+            this.containerColor,
+          );
           const prior = this.config;
           if (
             prior &&
             (prior.codec !== decoderConfig.codec ||
-              !sameBytes(prior.description, description))
+              !sameBytes(prior.description, description) ||
+              !sameColorInfo(prior.color, color))
           )
             this.configChanged = true;
           this.config = {
@@ -219,6 +230,7 @@ export class SlotEncoder {
             description,
             width: this.width,
             height: this.height,
+            ...(color ? { color } : {}),
           };
         }
         const data = new Uint8Array(chunk.byteLength);
@@ -250,10 +262,14 @@ export class SlotEncoder {
     this.prepared ??= (async () => {
       const entry = this.model.video.entry;
       if (entry.kind !== "video") throw new TranscodeError("error", "no-video");
-      const decoderConfigs = await pickDecoders(this.codecs.VideoDecoder, {
-        codec: this.sourceCodec(),
-        description: entry.config,
-      });
+      const decoderConfigs = await pickDecodersWithColor(
+        this.codecs.VideoDecoder,
+        {
+          codec: this.sourceCodec(),
+          description: entry.config,
+        },
+        decoderColorSpace(entry),
+      );
       this.ensureOpen();
       const encoderCandidates = await pickEncoders(
         this.codecs.VideoEncoder,
@@ -428,21 +444,13 @@ export class SlotEncoder {
     keyFrame: boolean,
   ) {
     const quantizer = this.encoderCandidates[0]?.mode === "quantizer";
-    this.ctx.drawImage(frame, 0, 0, this.width, this.height);
-    const scaled = new VideoFrame(this.canvas, {
+    const color = encodeDecodedFrame(
+      encoder,
+      frame,
       timestamp,
-      duration: frame.duration ?? undefined,
-    });
-    try {
-      encoder.encode(
-        scaled,
-        quantizer
-          ? { keyFrame, avc: { quantizer: this.rate.qp } }
-          : { keyFrame },
-      );
-    } finally {
-      scaled.close();
-    }
+      quantizer ? { keyFrame, avc: { quantizer: this.rate.qp } } : { keyFrame },
+    );
+    if (color) this.sourceFrameColor = color;
   }
 
   private ensureOpen() {

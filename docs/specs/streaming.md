@@ -78,7 +78,7 @@
 
 **已知限制**：
 
-- 經 canvas 轉換會走一次 YUV → RGB → YUV，大片漸層可能有輕微色階斷層。
+- 經 canvas 轉換會走一次 YUV → RGB → YUV，大片漸層可能有輕微色階斷層；實測 BT.709 10-bit HEVC 經轉換再走第三層 WebRTC，在 Chrome Compositor 上與房主畫面誤差 `maxΔ ≤ 2`（BUG-014）。
 - HDR（PQ／HLG）片會由 Chrome 轉成 SDR，顏色與 HDR 螢幕上的原片不同。
 - 房主本機的 `<video>` 仍播放原片，不受轉換影響。
 
@@ -173,6 +173,7 @@ Windows、多位收看者、實際送滿 8 Mbps、分頁在背景時的表現列
   - 實測：`maintain-framerate` 下選 4K，Chrome 的頻寬估計約 30 秒才爬到 30 Mbps，這段期間只送 1440P；頻寬不足時會一直停在 1440P，和面板顯示不一致（ADR 0004 實測 2）。
 - `videoTrack.contentHint = 'motion'`。
 - Codec 偏好：**H.264 優先**（收看端 Android 硬體解碼最普遍），其次 VP8。用 `RTCRtpTransceiver.setCodecPreferences` 設定。高畫質也不改用 VP9／AV1（Chrome 為軟體編碼，CPU 是硬體 H.264 的 3～5 倍）或 H.265（收看端不一定能解）。
+  - **第三層色彩表現與瀏覽器原生限制（BUG-014）**：第三層將 8-bit 擷取軌直接交由瀏覽器 `RTCRtpSender` 編碼，JavaScript 無法控制 WebRTC 編碼器輸出的 VUI、色彩矩陣或範圍轉換。macOS Chrome 真實 Compositor 截圖實測：BT.709（H.264／HEVC、limited／full、4K→1080P 縮放）走預設 H.264 硬體路徑誤差 `maxΔ ≤ 6`（軟體 `42e0xx` `maxΔ ≤ 1`）；但非 BT.709 片源與部分編碼器存在原生限制——H.264 硬體編碼 BT.601（`smpte170m`）色偏達 `maxΔ ≈ 25–30`（Safari 模式軟體編碼為 `0–2`）、BT.2020 誤差約 `11–15`、VP8 中灰偏移約 `11`；Windows MediaFoundation／NVENC 亦可能因驅動與 VUI 省略導致色彩範圍或轉移曲線偏差。因此色彩還原以第二層轉碼（passthrough-transcode.md §3）為主，第三層僅作保底。
   - **H.264 profile 排序（T-139）**：在 H.264 內進一步固定排序為 `packetization-mode=1` 優先——**Baseline `4200xx`（`packetization-mode=1`）→ Constrained Baseline `42e0xx`（`packetization-mode=1`）→ 其餘 `packetization-mode=1` 或未指定 fmtp 的 H.264 → 其餘 H.264（例如 `packetization-mode=0`）→ VP8 → 其餘 video codec（保留相對順序）**。原因是 macOS Chrome 的硬體編碼器 `VideoToolbox` 只宣告 `42001f`／`4d001f`／`6400xx`，`42e01f` 會退回軟體 `OpenH264`；搭配 §3 的 P2P SDP 相容映射，確保 Chrome 與 Safari 收看者都走同一條硬體編碼路徑、1080P 下位元率與畫質一致，且單人 4K（含 Safari）能維持硬體編碼 4K30（多位收看者 4K 時表現與雙 Chrome 同受硬體編碼上限約束，見 ADR 0004 §3）。
 
 ### 高畫質提示（實際送出高度 > 1080，房主端）

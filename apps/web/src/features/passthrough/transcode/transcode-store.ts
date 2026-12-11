@@ -202,6 +202,7 @@ export class TranscodeStore {
         width: config.width,
         height: config.height,
         config: config.description,
+        ...(config.color ? { color: config.color } : {}),
       },
       TRANSCODE.timescale,
     );
