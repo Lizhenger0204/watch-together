@@ -52,8 +52,6 @@ export type HostSessionView = {
   encoderLagging: boolean;
   /** Safari 模式（streaming.md §2）：只在房主本機生效，預設關閉。 */
   safariMode: boolean;
-  /** 原片直送（實驗，ADR 0007）：房主本機開關，預設關閉，只能在沒有直播傳輸時切換。 */
-  passthrough: boolean;
   /** 第三層直播各路 outbound-rtp 位元率加總（bps，全部收看者，T-151）；暫停時為 0，沒有 sender 時為 null。 */
   actualSendBps: number | null;
 };

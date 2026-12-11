@@ -49,7 +49,7 @@ async function blockableRequests(page: Page) {
 
 const hostVideo = (host: Page) => host.locator("video");
 
-test("收看端解不了原片的影像時改即時轉播，房主成員列表看得到層級", async ({
+test("收看端無法播放 H.264 的 MSE 影像時改即時轉播，房主成員列表看得到層級", async ({
   newRoomPage,
 }) => {
   test.setTimeout(90_000);
@@ -85,11 +85,11 @@ test("收看端解不了原片的影像時改即時轉播，房主成員列表�
       { timeout: 20_000 },
     )
     .toBe(true);
-  await expect(host.getByText(/原片直送・/)).toBeVisible({ timeout: 15_000 });
+  await expect(host.getByText(/轉碼・/)).toBeVisible({ timeout: 15_000 });
   await expect(host.getByText(/即時轉播/).first()).toBeVisible();
 });
 
-async function startWaiting(host: Page, slow: Page) {
+async function startWaiting(host: Page, slow: Page, other?: Page) {
   await Promise.all([host, slow].map(observePeers));
   await blockableRequests(slow);
   await enablePtDebug({ host, slow });
@@ -107,12 +107,21 @@ async function startWaiting(host: Page, slow: Page) {
   });
   await expect(hostVideo(host)).toHaveJSProperty("paused", true);
   await expect(slow.getByText("緩衝中，其他人正在等你")).toBeVisible();
+  if (other) {
+    await joinAndWatch(other, invite, "朋友乙", { click: false });
+    await other.getByRole("button", { name: /點擊開始觀看/ }).click();
+    await expect(other.getByText("等待其他人緩衝")).toBeVisible();
+  }
 }
 
 test("落後超過 5 秒時暫停全房，緩衝好後一起繼續", async ({ newRoomPage }) => {
   test.setTimeout(90_000);
-  const [host, slow] = await Promise.all([newRoomPage(), newRoomPage()]);
-  await startWaiting(host, slow);
+  const [host, slow, other] = await Promise.all([
+    newRoomPage(),
+    newRoomPage(),
+    newRoomPage(),
+  ]);
+  await startWaiting(host, slow, other);
   await slow.evaluate(() => (window.ptBlockRequests = false));
   await expect(host.getByText("等待 朋友甲 緩衝中…")).toBeHidden({
     timeout: 15_000,
@@ -132,18 +141,16 @@ test("全房等待時，房主可略過並立即繼續播放", async ({ newRoomP
   await expect(hostVideo(host)).toHaveJSProperty("paused", false);
 });
 
-test("全房等待逾時會讓落後的收看者降一層（第二層轉碼）並繼續播放", async ({
+test("全房等待逾時會讓落後的收看者切回即時轉播並繼續播放", async ({
   newRoomPage,
 }) => {
   test.setTimeout(90_000);
   const [host, slow] = await Promise.all([newRoomPage(), newRoomPage()]);
   await startWaiting(host, slow);
-  // 15 秒逾時後降一層：第一層 → 可用的第二層 → 第三層（附錄 I、B §4 第 6 步）。這支片可以轉碼。
-  // 第二層的人仍參與全房等待，所以請求還被擋著時房主會再等他；放行後一起繼續。
-  await expect(slow.getByTestId("viewer-tier")).toHaveText("轉碼", {
-    timeout: 25_000,
-  });
-  await slow.evaluate(() => (window.ptBlockRequests = false));
+  await expect(slow.getByTestId("viewer-tier")).toHaveText(
+    "即時轉播（緩衝等待逾時）",
+    { timeout: 25_000 },
+  );
   await expect(host.getByText("等待 朋友甲 緩衝中…")).toBeHidden({
     timeout: 18_000,
   });
@@ -155,7 +162,7 @@ test("全房等待逾時會讓落後的收看者降一層（第二層轉碼）�
           .locator("video")
           .evaluate(
             (video: HTMLVideoElement) =>
-              video.src.startsWith("blob:") &&
+              video.srcObject instanceof MediaStream &&
               video.videoHeight > 0 &&
               !video.paused,
           ),

@@ -59,7 +59,7 @@ describe("HostPeerSession pacing", () => {
     await until(h.received, "position");
     const sender = senderOf(h.session);
     // 沒有預算分配：快速補只受單通道 100 Mbps 限制。
-    expect(sender.capBps).toBe(Infinity);
+    expect(sender.capBps).toBe(100_000_000);
     expect(sender.paceMode).toBe("fill");
     expect(h.session.catchingUp).toBe(true);
     // 低位元率測試片：LEAD_S = 20 秒、下限 10 秒。

@@ -1,12 +1,12 @@
 /**
- * 原片直送失敗與降層原因的可讀繁體中文說明（docs/specs/passthrough.md §7）。
+ * P2P 轉碼失敗與降層原因的可讀繁體中文說明（docs/specs/passthrough.md §7）。
  * 房主端與收看端共用，確保兩端看到的降層說明一致。
  */
 
 import { ROOM_QUALITY_FALLBACK_REASON } from "@project/shared";
 
 const EXACT_FALLBACK_LABELS: Readonly<Record<string, string>> = {
-  "no-source": "片源不支援原片直送",
+  "no-source": "片源不支援轉碼",
   budget: "房主上傳頻寬預算不足",
   codec: "收看端不支援片源編碼",
   "package-init": "房主無法封裝初始化片段",
@@ -19,12 +19,13 @@ const EXACT_FALLBACK_LABELS: Readonly<Record<string, string>> = {
   "transcode-decoder": "房主電腦無法解碼片源來轉碼",
   "transcode-decoder-no-output": "房主的解碼器沒有輸出畫面",
   "transcode-decoder-incomplete": "房主的解碼器只輸出部分畫面",
+  "transcode-bitrate": "轉碼無法符合原片位元率上限",
   "transcode-framerate": "此片源的片段無法套用房間 FPS",
   "transcode-encoder": "房主電腦的 H.264 編碼器無法使用",
   "transcode-error": "轉碼過程出錯",
   "transcode-pending": "轉碼準備中",
   "transcode-unavailable": "無法使用轉碼",
-  "timeout-hello": "原片直送握手逾時",
+  "timeout-hello": "P2P 轉碼握手逾時",
   "timeout-probe": "編碼能力偵測逾時",
   "timeout-path": "連線路徑確認逾時",
   "timeout-ready": "播放器初始化逾時",
@@ -39,12 +40,13 @@ const EXACT_FALLBACK_LABELS: Readonly<Record<string, string>> = {
   "wait-timeout": "緩衝等待逾時",
   "wait-repeat": "頻繁緩衝降層",
   "ctl-closed": "資料頻道中斷",
+  "data-stalled": "資料頻道重連後仍無法送出",
   silent: "控制頻道無回應",
   caps: "收看端瀏覽器不支援 MSE",
   chunk: "資料頻道封包上限過小",
   pause: "媒體軌切換失敗",
   hash: "片段校驗失敗",
-  config: "原片直送設定無效",
+  config: "P2P 轉碼設定無效",
   host: "房主切換為即時轉播",
   protocol: "協定錯誤",
 };
@@ -61,7 +63,7 @@ export function fallbackReasonLabel(reason: string): string {
   return reason;
 }
 
-/** 原片直送片源分析失敗的原因說明（房主端開關區顯示）。 */
+/** P2P 轉碼片源分析失敗的原因說明（房主端開關區顯示）。 */
 export function sourceIssueLabel(reason: string): string {
   if (reason === "no-file") return "尚未選擇影片";
   if (reason === "no-video" || reason === "video-config")

@@ -1,5 +1,5 @@
 /** protocol.md「版本紀錄」。4：Quality 改為解析度＋畫質等級（T-151）。 */
-export const PROTOCOL_VERSION = 4;
+export const PROTOCOL_VERSION = 5;
 
 /** 舊資料頻道超出新房間畫質且當下無試轉時的即時轉播原因。 */
 export const ROOM_QUALITY_FALLBACK_REASON = "room-quality";

@@ -15,7 +15,8 @@ describe("openSource", () => {
   ])(
     "opens %s as %s with codec strings and a segment plan",
     async (name, container, video, audio) => {
-      const result = await openSource(blob(name));
+      const file = blob(name);
+      const result = await openSource(file);
       if (!result.ok) throw new Error(result.reason);
       const { model } = result;
       expect(model.container).toBe(container);
@@ -23,14 +24,20 @@ describe("openSource", () => {
       expect(model.audio?.mime).toMatch(audio);
       expect(model.plan.rows.length).toBeGreaterThan(0);
       expect(model.plan.rows[0]![2] & 1).toBe(1);
-      const selectedBytes =
-        model.plan.video.reduce((sum, s) => sum + s.bytes, 0) +
-        (model.plan.audio?.reduce((sum, s) => sum + s.bytes, 0) ?? 0);
+      let selectedBytes = 0;
+      for (const { first, count } of model.plan.video)
+        for (const sample of model.video.samples.slice(first, first + count))
+          selectedBytes += sample.size;
+      for (const { first, count } of model.plan.audio ?? [])
+        for (const sample of model.audio!.samples.slice(first, first + count))
+          selectedBytes += sample.size;
       const seconds = Math.max(
         0.001,
         model.timeline.interval.end - model.timeline.interval.start,
       );
-      expect(model.bitrate).toBe(Math.ceil((selectedBytes * 8) / seconds));
+      expect(model.bitrate).toBe(
+        Math.floor((Math.min(file.size, selectedBytes) * 8) / seconds),
+      );
       const first = model.plan.video[0]!;
       const data = await model.video.readSlice(first.first, first.count);
       expect(data.map((d) => d.byteLength)).toEqual(

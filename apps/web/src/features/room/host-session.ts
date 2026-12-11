@@ -139,7 +139,6 @@ export class HostSession extends HostSessionFlows {
       pendingQuality: null,
       encoderLagging: false,
       safariMode: false,
-      passthrough: this.passthroughOn,
       actualSendBps: null,
     };
   }
@@ -552,7 +551,6 @@ export class HostSession extends HostSessionFlows {
       pendingQuality: this.qualityRequests.pending,
       encoderLagging: this.encoderHealth.lagging,
       safariMode: this.safariMode,
-      passthrough: this.passthroughOn,
       actualSendBps: this.encoderHealth.sendBps,
     };
     if (sameHostView(this.view, next)) return;

@@ -1,5 +1,5 @@
-/** 原片直送的協定常數（ADR 0007 附錄 B、C §6、F）。 */
-export const PASSTHROUGH_VERSION = 1;
+/** P2P 轉碼的協定常數（ADR 0007 附錄 B、C §6、F）。 */
+export const PASSTHROUGH_VERSION = 2;
 
 export const KiB = 1024;
 export const MiB = 1024 * KiB;
@@ -13,7 +13,7 @@ export const urgentCapacity = (leadBytes: number, initBytes = 0) =>
   leadBytes + MAX_SEGMENT_BYTES + initBytes;
 
 export const MAX_PIECES = MAX_SEGMENT_BYTES / PIECE_BYTES;
-/** INIT 每軌上限（附錄 F §2；超過就停用第一、二層）。 */
+/** INIT 每軌上限（附錄 F §2；超過就停用第二層）。 */
 export const MAX_INIT_BYTES = 1 * MiB;
 /** 影像片段時間上限（秒）。 */
 export const MAX_VIDEO_SEGMENT_SECONDS = 2;

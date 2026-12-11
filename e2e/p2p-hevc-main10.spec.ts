@@ -90,6 +90,10 @@ test("HEVC Main 10 經 8-bit 轉換後 P2P 開播不崩潰，播完重播維持�
       element.loop = false;
     });
     await expect(video).toHaveJSProperty("ended", true, { timeout: 10_000 });
+    // 重播時循環放音，保留足夠時間讓 RTP 音訊起播並完成取樣。
+    await video.evaluate((element: HTMLVideoElement) => {
+      element.loop = true;
+    });
     await host.getByRole("button", { name: "播放", exact: true }).click();
 
     expect(hostCrashed, "重播後房主分頁不可崩潰").toBe(false);

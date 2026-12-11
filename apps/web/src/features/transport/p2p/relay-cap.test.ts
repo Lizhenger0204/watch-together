@@ -12,7 +12,7 @@ import {
   useRtcFakes,
 } from "./test-fixtures";
 
-// ADR 0007 附錄 H（T-148）：開原片直送時，經 TURN 的收看者影像 maxBitrate ≤ 8 Mbps；
+// ADR 0007 附錄 H（T-148）：P2P 經 TURN 的收看者影像 maxBitrate ≤ 8 Mbps；
 // 判定與原片閘門共用 link.path()。
 useRtcFakes();
 

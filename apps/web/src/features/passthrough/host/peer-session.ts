@@ -1,5 +1,5 @@
 /**
- * 房主端對一位收看者的原片直送協定（附錄 B §4、F §2、H；docs/specs/passthrough.md §5）。
+ * 房主端對一位收看者的 P2P 轉碼協定（附錄 B §4、F §2、H；docs/specs/passthrough.md §5）。
  *
  * 握手：`hello` → `probe` → `probeResult` → 路徑確認為直連 → `config`＋`segtable` → `ready` →
  * `position`＋`seg` 公布 → 收看端 `req` → 送出。任一步逾期、協定錯誤、`pt-ctl` 斷線或 5 秒沒有
@@ -18,7 +18,11 @@ import {
   type StatusMessage,
   type ViewerMessage,
 } from "../protocol/messages";
-import { MAX_CHANNEL_RATE_BPS, type PaceMode } from "../budget/pace";
+import {
+  MAX_CHANNEL_RATE_BPS,
+  SHARED_CHANNEL_RATE_BPS,
+  type PaceMode,
+} from "../budget/pace";
 import { HostPeerData } from "./peer-data";
 import { AnnounceQueue } from "./announce";
 import { configMessages } from "./config-message";
@@ -29,7 +33,6 @@ import type { RoomTarget } from "./source-quality";
 import type { PeerEnv, PeerSource } from "./peer-session-types";
 export type { PeerEnv, PeerSource } from "./peer-session-types";
 import {
-  DEMOTABLE,
   gateOpenFor,
   HOST_TIMEOUTS,
   PERMANENT_LIVE,
@@ -62,8 +65,14 @@ export class HostPeerSession {
     readonly link: HostPeerLink,
     private readonly env: PeerEnv,
   ) {
-    this.data = new HostPeerData(link, env, (data, chunk) =>
-      env.onAudit?.(this, data, chunk),
+    this.data = new HostPeerData(
+      link,
+      env,
+      (data, chunk) => env.onAudit?.(this, data, chunk),
+      () => {
+        ptLog("host data stalled");
+        if (!link.recoverDataChannels?.()) this.fallback("data-stalled");
+      },
     );
     this.announcer = new AnnounceQueue({
       source: () => this.source,
@@ -91,14 +100,11 @@ export class HostPeerSession {
     link.closed.addEventListener("abort", () => this.close(), { once: true });
   }
 
-  get tier(): "passthrough" | "transcode" | "live" | "pending" {
+  get tier(): "transcode" | "live" | "pending" {
     if (this.phase === "live") return "live";
     if (this.phase !== "serving") return "pending";
-    return this.source?.tier ?? "passthrough";
+    return "transcode";
   }
-
-  /** 收看端回報能解 H.264（`hello.caps.h264`），第二層的前提。 */
-  h264 = false;
 
   get currentSource(): PeerSource | null | undefined {
     return this.source;
@@ -123,7 +129,7 @@ export class HostPeerSession {
     this.send(message);
   }
 
-  /** 換片或開始原片直送：新的 config 從 `probe` 重新開始。null = 不送原片（第三層，原因 `reason`）。 */
+  /** 換片時從 `probe` 開始新 config。null 表示無轉碼片源，切到第三層並附上原因。 */
   setSource(source: PeerSource | null, reason = "no-source") {
     this.source = source;
     if (!source) this.liveReason = reason;
@@ -163,8 +169,8 @@ export class HostPeerSession {
     this.probe();
   }
 
-  applyRoomTarget(target: RoomTarget, reason: string) {
-    if (this.data.exceeds(target)) this.fallback(reason);
+  applyRoomTarget(target: RoomTarget, reason: string, sourceVideoCap?: number) {
+    if (this.data.exceeds(target, sourceVideoCap)) this.fallback(reason);
   }
 
   drainData() {
@@ -207,10 +213,7 @@ export class HostPeerSession {
   private arm(ms: number, reason: string) {
     this.env.clearTimeout(this.timer);
     this.timer = this.env.setTimeout(
-      () =>
-        reason === "position"
-          ? this.demote("timeout-position")
-          : this.fallback(`timeout-${reason}`),
+      () => this.fallback(`timeout-${reason}`),
       ms,
     );
   }
@@ -255,7 +258,7 @@ export class HostPeerSession {
           m.chunk,
         );
         if (this.chunk <= 64) return this.fallback("chunk");
-        this.h264 = m.caps.h264;
+        if (!m.caps.h264) return this.fallback("codec");
         if (this.source === null) return this.fallback(this.liveReason);
         if (this.source === undefined) {
           this.disarm();
@@ -265,14 +268,8 @@ export class HostPeerSession {
         return this.probe();
       case "probeResult":
         if (this.phase !== "probe" || m.config !== this.source?.config) return;
-        if (!m.video || (this.source.model.audio && !m.audio)) {
-          const next = this.env.nextSource?.(this, this.source);
-          if (next === "wait")
-            return this.arm(HOST_TIMEOUTS.transcode, "transcode");
-          if (!next) return this.fallback("codec");
-          this.source = next;
-          return this.probe();
-        }
+        if (!m.video || (this.source.model.audio && !m.audio))
+          return this.fallback("codec");
         this.phase = "path";
         return this.checkPath();
       case "ready":
@@ -327,12 +324,10 @@ export class HostPeerSession {
           this.paceTracker.onQuota(m, this.source?.config, this.epoch) ===
           "demote"
         )
-          return this.demote("quota");
+          return this.fallback("quota");
         return;
       case "fail":
-        return DEMOTABLE.has(m.reason)
-          ? this.demote(`fail-${m.reason}`)
-          : this.fallback(`fail-${m.reason}`);
+        return this.fallback(`fail-${m.reason}`);
       case "dataReady":
       case "streaming":
         this.heard();
@@ -349,17 +344,18 @@ export class HostPeerSession {
     this.send({
       type: "probe",
       config: source.config,
-      video: source.videoMime ?? source.model.video.mime,
+      video: source.videoMime,
       ...(source.model.audio ? { audio: source.model.audio.mime } : {}),
     });
     this.arm(HOST_TIMEOUTS.probe, "probe");
   }
 
-  // ── 原片閘門（附錄 H）
+  // ── TURN 閘門（附錄 H）
 
   private checkPath() {
     const path = this.link.path();
-    if (path === "relay" && !this.transcodeOverRelay()) return this.useRelay();
+    if (path === "relay" && !this.transcodeOverRelay())
+      return this.fallback("relay");
     if (this.gateOpen()) {
       this.capable = true;
       if (this.rate(true) === null) return;
@@ -374,7 +370,7 @@ export class HostPeerSession {
     if (this.phase !== "ready" && this.phase !== "serving") return;
     const path = this.link.path();
     this.sender?.setGate(this.gateOpen());
-    if (path === "relay" && !this.transcodeOverRelay()) this.useRelay();
+    if (path === "relay" && !this.transcodeOverRelay()) this.fallback("relay");
   }
 
   /**
@@ -387,7 +383,7 @@ export class HostPeerSession {
       return false;
     if (this.link.path() !== "relay" || this.transcodeOverRelay()) return false;
     this.sender?.setGate(false);
-    this.useRelay();
+    this.fallback("relay");
     return true;
   }
 
@@ -399,13 +395,6 @@ export class HostPeerSession {
     return gateOpenFor(this.link.path(), this.source);
   }
 
-  private useRelay() {
-    const next = this.source && this.env.nextSource?.(this, this.source);
-    if (next === "wait") return this.arm(HOST_TIMEOUTS.transcode, "transcode");
-    if (next && relayTranscodeOk(next)) this.setSource(next);
-    else this.fallback("relay");
-  }
-
   private async sendConfig() {
     const source = this.source!;
     const { store } = source;
@@ -413,7 +402,7 @@ export class HostPeerSession {
       store.tracks().map((t) => store.init(t)),
     ).catch(() => null);
     if (this.source !== source || this.phase !== "path") return;
-    if (!init) return this.demote("package-init");
+    if (!init) return this.fallback("package-init");
     // 等 init 期間路徑或預估可能已變（例如預估跨過 TURN 8 Mbps）：發 config 前重新核對。
     if (!this.gateOpen()) return this.checkPath();
     this.paceTracker.configure(source.config);
@@ -426,7 +415,7 @@ export class HostPeerSession {
 
   // ── 定位與送出
 
-  /** 能解原片且路徑直連。 */
+  /** 支援轉碼且路徑符合閘門。 */
   capable = false;
   /** 這次直播已對齊過一次（附錄 I §2 的參與者條件）。 */
   private everAligned = false;
@@ -462,14 +451,20 @@ export class HostPeerSession {
   private rate(catchingUp: boolean): number | null {
     if (this.env.budget) {
       const choice = this.env.budget(this, catchingUp);
-      if (typeof choice === "number") return choice;
+      if (typeof choice === "number")
+        return Math.min(choice, this.channelRateLimit());
       if (choice === null) this.fallback("budget");
       else if (choice === "wait")
         this.arm(HOST_TIMEOUTS.transcode, "transcode");
-      else this.setSource(choice);
       return null;
     }
-    return Infinity;
+    return this.channelRateLimit();
+  }
+
+  private channelRateLimit() {
+    return this.link.recoveringDataChannels
+      ? SHARED_CHANNEL_RATE_BPS
+      : MAX_CHANNEL_RATE_BPS;
   }
 
   /** 房間重新分配後由引擎呼叫：更新配速上限，放不下就改第三層。 */
@@ -502,7 +497,7 @@ export class HostPeerSession {
       hostRate: this.env.hostRate?.(),
       leadBytes: this.paceTracker.leadBytes,
     });
-    if (!planned) return this.demote("entry");
+    if (!planned) return this.fallback("entry");
     const { entry, until, waitMs } = planned;
     this.epoch = epoch;
     this.aligned = false;
@@ -527,7 +522,7 @@ export class HostPeerSession {
     if (this.phase === "ready") {
       this.phase = "serving";
       void this.link.setMediaPaused(true).catch(() => this.fallback("pause"));
-      this.env.onTier(this.link.memberId, source.tier ?? "passthrough");
+      this.env.onTier(this.link.memberId, "transcode");
     }
     this.heard();
   }
@@ -550,23 +545,6 @@ export class HostPeerSession {
       return;
     }
     this.sender!.enqueue(checked.request);
-  }
-
-  /**
-   * 降一層（附錄 B §4 第 6 步、C §3、I）：第一層 → 可用的第二層 → 第三層。
-   * 第二層試轉中時先等（引擎稍後 setSource，或逾時改第三層）。
-   */
-  demote(reason: string) {
-    if (this.phase === "live" || this.phase === "closed") return;
-    const current = this.source;
-    const next = current ? this.env.nextSource?.(this, current) : null;
-    ptLog("host demote", reason, next === "wait" ? "wait" : !!next);
-    if (next === "wait") {
-      this.sender?.cancelWhere(() => true);
-      return this.arm(HOST_TIMEOUTS.transcode, "transcode");
-    }
-    if (next) return this.setSource(next);
-    this.fallback(reason);
   }
 
   /** 改第三層：RTP 恢復、通知收看端用 srcObject（附錄 F §2、B §7）。 */

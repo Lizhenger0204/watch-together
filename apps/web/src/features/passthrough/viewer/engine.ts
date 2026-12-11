@@ -1,9 +1,4 @@
-/**
- * 收看端原片直送引擎：把傳輸層的 link 與播放器的 `<video>` 接起來。
- *
- * 房間層在建立 P2P 收看傳輸時交 `hook`（收看端一律接；房主沒開原片直送時不會送 `probe`，
- * 收看端維持第三層）。`tier === 'passthrough'` 時播放器不設 `srcObject`，交給 MSE。
- */
+/** P2P 收看端轉碼引擎，透過 MSE 播放並同步房主。 */
 import { ptLog } from "../protocol/debug";
 import type { ViewerPassthroughHook, ViewerPeerLink } from "../../transport";
 import { ViewerLinkSession, type ViewerTier } from "./link-session";
@@ -36,12 +31,10 @@ export class PassthroughViewer {
     return () => this.listeners.delete(listener);
   };
 
-  /** 第一層時為 `passthrough`；其他（含尚未決定）播放器用 `srcObject`。 */
+  /** 第二層以 MSE 播放，其餘由播放器接 WebRTC track。 */
   getTier = () => this.tier;
-  /** 落到第三層的原因（房主有開原片直送但降層時非 null；房主未開時 null）。 */
+  /** 落到第三層的原因。 */
   getLiveReason = () => this.liveReason;
-  /** MSE 模式時是原片或第二層（換 config 時也會通知）。 */
-  getMseTier = () => this.session?.mseTier() ?? "passthrough";
   /** 自己到房主的路徑是 relay 且在第二、三層時的提示資料；否則 null。 */
   getRelay = () => this.relay;
 
@@ -49,7 +42,7 @@ export class PassthroughViewer {
     const nextReason = tier === "live" ? (reason ?? null) : null;
     if (
       tier === this.tier &&
-      tier !== "passthrough" &&
+      tier !== "transcode" &&
       this.liveReason === nextReason
     )
       return;
@@ -69,7 +62,7 @@ export class PassthroughViewer {
     let next: RelayInfo | null = null;
     if (this.link?.path() === "relay") {
       if (this.tier === "live") next = { tier: "live" };
-      else if (this.tier === "passthrough" && config?.tier === "transcode")
+      else if (this.tier === "transcode" && config?.tier === "transcode")
         next = {
           tier: "transcode",
           ...(config.height ? { height: config.height } : {}),
@@ -129,11 +122,11 @@ export class PassthroughViewer {
   private lastAt = 0;
 
   /**
-   * member:status 的原片直送欄位（protocol.md MemberStatus）：`tier`、`driftMs`，第一層時
+   * member:status 的轉碼欄位（protocol.md MemberStatus）：`tier`、`driftMs`，第二層時
    * `bitrateKbps` 改取 pt-data 的收到速率。
    */
   report(now = performance.now()): {
-    tier?: "passthrough" | "transcode" | "live";
+    tier?: "transcode" | "live";
     driftMs?: number;
     bitrateKbps?: number;
   } {
@@ -141,11 +134,11 @@ export class PassthroughViewer {
     if (this.tier === "live") return { tier: "live" };
     const stats = this.session?.stats();
     const out: {
-      tier: "passthrough" | "transcode";
+      tier: "transcode";
       driftMs?: number;
       bitrateKbps?: number;
     } = {
-      tier: this.session?.mseTier() ?? "passthrough",
+      tier: "transcode",
     };
     if (stats?.driftMs !== null && stats?.driftMs !== undefined)
       out.driftMs = Math.max(
@@ -166,11 +159,6 @@ export class PassthroughViewer {
       this.lastAt = now;
     }
     return out;
-  }
-
-  /** MSE 模式時是原片還是第二層轉碼。 */
-  mseTier(): "passthrough" | "transcode" {
-    return this.session?.mseTier() ?? "passthrough";
   }
 
   /** 全房等待提示（附錄 I §4）：`self` = 自己在名單上。 */

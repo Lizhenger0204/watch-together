@@ -50,6 +50,8 @@ interface PeerEvents {
   stats: (stats: TransportStats) => void;
   error: (error: TransportError) => void;
   remove: () => void;
+  recoverDataChannels?: () => boolean;
+  recoveringDataChannels?: boolean;
 }
 
 const ANSWER_TIMEOUT_MS = 15_000;
@@ -78,7 +80,7 @@ export class HostPeer {
   private readonly offeredSafariMode = new WeakMap<Negotiation, boolean>();
   // 每輪套用 answer 時寫入的保底下限（kbps）；直播中畫質或片源高度改變時再協商一次。
   private readonly appliedFloor = new WeakMap<Negotiation, number>();
-  // 原片直送（ADR 0007 附錄 C §5）：第一、二層的收看者不收 RTP。
+  // P2P 轉碼（ADR 0007 附錄 C §5）：第二層的收看者不收 RTP。
   private mediaPaused = false;
   private mediaApplied = true;
   private pauseOp: Promise<void> | null = null;
@@ -87,7 +89,7 @@ export class HostPeer {
   private readonly linkLifetime = new AbortController();
   private readonly pathHandlers = new Set<() => void>();
   private restartingIce = false;
-  /** 最近一次確認的路徑是 relay（`unknown` 時沿用）；開原片直送時影像上限 8 Mbps（附錄 H）。 */
+  /** 最近一次確認的路徑是 relay（`unknown` 時沿用）；開P2P 轉碼時影像上限 8 Mbps（附錄 H）。 */
   private relayed = false;
 
   private path() {
@@ -168,6 +170,8 @@ export class HostPeer {
     const link: HostPeerLink = {
       memberId: this.memberId,
       control,
+      recoverDataChannels: this.events.recoverDataChannels,
+      recoveringDataChannels: this.events.recoveringDataChannels,
       openData() {
         lifetime.throwIfAborted();
         const channel = pc.createDataChannel(PT_DATA_LABEL, { ordered: true });
@@ -468,7 +472,7 @@ export class HostPeer {
     }
     this.restarts++;
     this.clearDisconnect();
-    // 原片閘門：建立 restart offer 的那一刻就關（附錄 H）。
+    // TURN 閘門：建立 restart offer 的那一刻就關（附錄 H）。
     this.restartingIce = true;
     this.notifyPath();
     const next = this.newRound(this.round.nextGatheringIsUnambiguous);

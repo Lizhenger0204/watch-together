@@ -23,11 +23,12 @@ export class HostPeerData {
     return null;
   }
 
-  exceeds(target: RoomTarget): boolean {
+  exceeds(target: RoomTarget, sourceVideoCap?: number): boolean {
     const active = this.activeQuality;
     return (
-      (active !== null && exceedsTarget(active, target)) ||
-      (this.quality !== null && exceedsTarget(this.quality, target))
+      (active !== null && exceedsTarget(active, target, sourceVideoCap)) ||
+      (this.quality !== null &&
+        exceedsTarget(this.quality, target, sourceVideoCap))
     );
   }
 
@@ -40,6 +41,7 @@ export class HostPeerData {
     private readonly link: HostPeerLink,
     private readonly env: Pick<PeerEnv, "clock" | "paceSwarm" | "countSent">,
     private readonly audit: (data: unknown, chunk: number) => void,
+    private readonly onStall: () => void,
   ) {}
 
   start(
@@ -63,6 +65,7 @@ export class HostPeerData {
         this.env.paceSwarm,
         this.link.control,
         this.env.countSent,
+        this.onStall,
       );
       sender.setPauseFilter(permits);
       channel.onmessage = ({ data }) => this.audit(data, chunk);

@@ -47,7 +47,7 @@ interface Reception {
    * 新 answer 送出前 ICE 仍連通就維持 playing；真正斷線時照常回報 connecting。
    */
   continuing: boolean;
-  /** 原片直送掛勾（每條 PC 一個；同一條 PC 重新協商時沿用）。 */
+  /** P2P 轉碼掛勾（每條 PC 一個；同一條 PC 重新協商時沿用）。 */
   link?: LinkState;
 }
 

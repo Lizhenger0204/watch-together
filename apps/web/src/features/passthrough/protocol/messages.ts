@@ -136,7 +136,7 @@ export const probeSchema = z.object({
 export const configSchema = z.object({
   type: z.literal("config"),
   config: uint,
-  tier: z.enum(["passthrough", "transcode", "live"]),
+  tier: z.enum(["transcode", "live"]),
   reason: z.string().max(64).optional(),
   chunk: uint.optional(),
   video: trackConfig.optional(),

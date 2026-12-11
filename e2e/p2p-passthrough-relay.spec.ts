@@ -56,11 +56,6 @@ async function roomLevelUltra(host: Page) {
 
 const HINT = "你的網路無法和房主直接連線，正透過中繼伺服器觀看，畫質改為";
 
-/** 房間畫質等級設為「原片」：開關開啟時全房走第一層，經 TURN 的人個別降到第二層（退路目標，上限 8 Mbps）。 */
-async function roomLevelSource(host: Page) {
-  await setRoomQuality(host, { level: "原片" });
-}
-
 /** 收看端加入後點開始；確認走第三層 RTP、雙端顯示「中繼・即時轉播」與 8 Mbps 上限（房間原本是 `roomBps`）。 */
 async function expectRelayLive(
   host: Page,
@@ -109,7 +104,7 @@ async function expectRelayLive(
   ).toBe(true);
 }
 
-test("經 TURN 改第二層：房主看到「中繼・轉碼」，收看端看到轉碼畫質提示", async ({
+test("經 TURN 且第二層低於 8 Mbps：房主看到「中繼・轉碼」，收看端看到轉碼畫質提示", async ({
   newRoomPage,
 }) => {
   test.setTimeout(90_000);
@@ -117,7 +112,7 @@ test("經 TURN 改第二層：房主看到「中繼・轉碼」，收看端看�
   await Promise.all([host, viewer].map(observePeers));
   await Promise.all([host, viewer].map(pretendRelay));
   await enablePtDebug({ host, viewer });
-  const invite = await hostRoom(host, undefined, () => roomLevelSource(host));
+  const invite = await hostRoom(host);
   await joinAndWatch(viewer, invite, "朋友甲");
   await expect(host.getByText("中繼・轉碼 180P")).toBeVisible({
     timeout: 15_000,

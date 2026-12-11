@@ -7,12 +7,11 @@ import { openSource } from "../apps/web/src/features/passthrough/host/source-mod
 import { submitJoin } from "./join-room";
 import { observePeers } from "./p2p-media";
 import { enablePtDebug, expectSynced } from "./passthrough-room";
-import { setRoomQuality } from "./passthrough-traffic";
 import { test } from "./room-pages";
 
 // BUG-008 回歸 E2E（真 Chrome）：
 // 1. 真實流程順序：收看者先在房間等開播、房主先選片再開開關、停播切換再開播、房主重整後自動恢復。
-// 2. 帶 Matroska Xiph Audio Lacing 的 MKV（模擬 mkvmerge 預設輸出）正常走原片直送，不再報 mkv-timescale／no-source；
+// 2. 帶 Matroska Xiph Audio Lacing 的 MKV（模擬 mkvmerge 預設輸出）正常走轉碼，不再報 mkv-timescale／no-source；
 //    遇到不支援片源時，房主開關區與成員列表皆顯示具體原因與原因碼。
 
 const fixture = (rel: string) =>
@@ -145,7 +144,7 @@ async function joinRoomBeforeLive(
   );
 }
 
-test("真實流程順序：收看者先在房等開播、先選片再開開關、停播切換再開播與重整恢復", async ({
+test("收看者先在房等開播，並在房主停播再開播與重整後恢復轉碼", async ({
   newRoomPage,
 }) => {
   test.setTimeout(120_000);
@@ -163,14 +162,11 @@ test("真實流程順序：收看者先在房等開播、先選片再開開關�
   // 1. 收看者先進入房間等待開播。
   await joinRoomBeforeLive(viewer, invite, "朋友甲");
 
-  // 2. 房主先選片，再打開原片直送開關，並直接開播。
+  // 2. 房主選片後直接開播。
   await host.getByLabel("選擇影片").setInputFiles(h264Mp4);
   await expect(host.getByText("檢查通過，可以播放。")).toBeVisible({
     timeout: 20_000,
   });
-  await host.getByTestId("passthrough-switch").check();
-  // 只有畫質等級「原片」才送原片（使用者 2026-12-09 決定）。
-  await setRoomQuality(host, { level: "原片" });
   await host.locator("video").evaluate((v: HTMLVideoElement) => {
     v.loop = true;
   });
@@ -178,36 +174,18 @@ test("真實流程順序：收看者先在房等開播、先選片再開開關�
   await host.getByRole("button", { name: "開始直播", exact: true }).click();
 
   await viewer.getByRole("button", { name: /點擊開始觀看/ }).click();
-  await expect(viewer.getByTestId("viewer-tier")).toHaveText("原片直送", {
+  await expect(viewer.getByTestId("viewer-tier")).toHaveText("轉碼", {
     timeout: 20_000,
   });
   await expectSynced(host, viewer, 15_000);
 
-  // 3. 停播 → 關開關開播 → 停播 → 開開關開播，確認不會殘留 no-source。
+  // 3. 停播再開播，並驗證重整後重選片能恢復轉碼。
   await host.getByRole("button", { name: "停止直播", exact: true }).click();
-  await expect(host.getByTestId("passthrough-switch")).toBeEnabled({
-    timeout: 10_000,
-  });
-  await host.getByTestId("passthrough-switch").uncheck();
   await host.getByRole("button", { name: "開始直播", exact: true }).click();
-  await expect(
-    host.getByRole("button", { name: "停止直播", exact: true }),
-  ).toBeVisible({ timeout: 10_000 });
-  await host.getByRole("button", { name: "停止直播", exact: true }).click();
-  await expect(host.getByTestId("passthrough-switch")).toBeEnabled({
-    timeout: 10_000,
-  });
-  await host.getByTestId("passthrough-switch").check();
-  await host.getByRole("button", { name: "開始直播", exact: true }).click();
-  await expect(viewer.getByTestId("viewer-tier")).toHaveText("原片直送", {
+  await expect(viewer.getByTestId("viewer-tier")).toHaveText("轉碼", {
     timeout: 20_000,
   });
-
-  // 4. 房主重整分頁（保留 liveIntent 與 passthrough），重新選片後自動恢復原片直送。
   await host.reload();
-  await expect(host.getByTestId("passthrough-switch")).toBeChecked({
-    timeout: 10_000,
-  });
   await host.getByLabel("選擇影片").setInputFiles(h264Mp4);
   await expect(host.getByText("檢查通過，可以播放。")).toBeVisible({
     timeout: 20_000,
@@ -216,13 +194,13 @@ test("真實流程順序：收看者先在房等開播、先選片再開開關�
     v.loop = true;
   });
   await host.getByRole("button", { name: "播放", exact: true }).click();
-  await expect(viewer.getByTestId("viewer-tier")).toHaveText("原片直送", {
+  await expect(viewer.getByTestId("viewer-tier")).toHaveText("轉碼", {
     timeout: 20_000,
   });
   await expectSynced(host, viewer, 15_000);
 });
 
-test("帶音訊 Lacing 的 MKV 正常原片直送；不支援片源時房主開關區與成員列表皆顯示具體原因與代碼", async ({
+test("帶音訊 Lacing 的 MKV 正常轉碼；不支援片源時房主開關區與成員列表皆顯示具體原因與代碼", async ({
   newRoomPage,
 }) => {
   test.setTimeout(120_000);
@@ -242,7 +220,6 @@ test("帶音訊 Lacing 的 MKV 正常原片直送；不支援片源時房主開�
     await expect(code).toHaveText(/^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
     const invite = await code.innerText();
 
-    await host.getByTestId("passthrough-switch").check();
     await host.getByLabel("選擇影片").setInputFiles(lacedMkvPath);
     await expect(host.getByText("檢查通過，可以播放。")).toBeVisible({
       timeout: 20_000,
@@ -251,7 +228,6 @@ test("帶音訊 Lacing 的 MKV 正常原片直送；不支援片源時房主開�
       timeout: 15_000,
     });
     await expect(host.getByTestId("passthrough-source-issue")).toBeHidden();
-    await setRoomQuality(host, { level: "原片" });
     await host.locator("video").evaluate((v: HTMLVideoElement) => {
       v.loop = true;
     });
@@ -260,7 +236,7 @@ test("帶音訊 Lacing 的 MKV 正常原片直送；不支援片源時房主開�
 
     await joinRoomBeforeLive(viewer, invite, "朋友甲");
     await viewer.getByRole("button", { name: /點擊開始觀看/ }).click();
-    await expect(viewer.getByTestId("viewer-tier")).toHaveText("原片直送", {
+    await expect(viewer.getByTestId("viewer-tier")).toHaveText("轉碼", {
       timeout: 20_000,
     });
     await expectSynced(host, viewer, 15_000);
@@ -283,7 +259,7 @@ test("帶音訊 Lacing 的 MKV 正常原片直送；不支援片源時房主開�
       ),
     ).toBeVisible({ timeout: 15_000 });
     await expect(viewer.getByTestId("viewer-tier")).toHaveText(
-      "即時轉播（片源不支援原片直送）",
+      "即時轉播（片源不支援轉碼）",
       { timeout: 15_000 },
     );
   } finally {

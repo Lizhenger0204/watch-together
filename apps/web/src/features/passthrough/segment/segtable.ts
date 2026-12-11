@@ -7,7 +7,7 @@
  *   續接段可以在任何 sample 邊界切開（不必以關鍵影格開頭）。第一個入口之前的 sample 丟掉。
  * - 時段邊界 `b_i` = 第 i 段起所有影像 sample 的最小 PTS（單調不減）；入口段的 `b_i` 就是入口 PTS。
  * - 音訊依 PTS 放進 `[b_i, b_{i+1})` 的時段（第一段之前的 priming 歸第 0 段）。
- * - 任何片段（或單一 sample）封裝後超過 4 MiB 就停用該片源的第一、二層。
+ * - 任何片段（或單一 sample）封裝後超過 4 MiB 就停用該片源的第二層。
  */
 import {
   MAX_SEGMENT_BYTES,

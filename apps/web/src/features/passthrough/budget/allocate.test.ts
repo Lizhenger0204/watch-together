@@ -141,60 +141,36 @@ describe("estimateEntry (appendix C §3)", () => {
 describe("allocateBudget (appendix C §5)", () => {
   const base: BudgetInput = {
     uploadBps: 110 * M,
-    sourceBps: 40 * M,
     transcodeBps: 8.19 * M,
     liveMaxBitrate: 8 * M,
     viewers: [
-      { id: "v1", candidate: 1, catchingUp: false },
-      { id: "v2", candidate: 1, catchingUp: false },
-      { id: "v3", candidate: 1, catchingUp: false },
+      { id: "v1", candidate: 2, catchingUp: false },
+      { id: "v2", candidate: 2, catchingUp: false },
+      { id: "v3", candidate: 2, catchingUp: false },
     ],
   };
-
-  it("spec example: 110 Mbps, 4K 40 Mbps × 3 ⇒ tier 1, 2, 3 and A ≈ 15.1 Mbps", () => {
-    const r = allocateBudget(base);
-    expect(r.budgetBps).toBeCloseTo(77 * M, 0);
-    expect(r.seats.map((s) => s.tier)).toEqual([1, 2, 3]);
-    expect(r.seats[0]!.reserveBps).toBeCloseTo(44 * M, 0);
-    expect(r.seats[1]!.reserveBps).toBeCloseTo(9.009 * M, 0);
-    expect(r.seats[2]!.reserveBps).toBeCloseTo(8.9408 * M, 0);
-    expect(r.spareBps / M).toBeCloseTo(15.05, 1);
-    expect(r.seats[2]!.rateBps).toBeNull();
-  });
-
-  it("full room of 7: the extra four go to tier 3, total reserve exceeds B and A = 0", () => {
-    const viewers = Array.from({ length: 7 }, (_, i) => ({
-      id: `v${i}`,
-      candidate: 1 as const,
-      catchingUp: false,
-    }));
-    const r = allocateBudget({ ...base, viewers });
-    expect(r.seats.map((s) => s.tier)).toEqual([1, 2, 3, 3, 3, 3, 3]);
-    expect(r.totalReserveBps / M).toBeCloseTo(97.7, 0);
-    expect(r.spareBps).toBe(0);
-  });
 
   it("goes straight to tier 3 when tier 2 is unavailable (before T-144) and respects candidate tiers", () => {
     const r = allocateBudget({
       ...base,
       transcodeBps: null,
       viewers: [
-        { id: "v1", candidate: 1, catchingUp: false },
-        { id: "v2", candidate: 1, catchingUp: false },
+        { id: "v1", candidate: 2, catchingUp: false },
+        { id: "v2", candidate: 2, catchingUp: false },
         { id: "v3", candidate: 2, catchingUp: false },
       ],
     });
-    expect(r.seats.map((s) => s.tier)).toEqual([1, 3, 3]);
+    expect(r.seats.map((s) => s.tier)).toEqual([3, 3, 3]);
   });
 
   it("gives a budget ceiling (reserve + catch-up share), not a multiple of b; actual pace follows b_k", () => {
     const r = allocateBudget({
       ...base,
       uploadBps: 400 * M,
-      sourceBps: 10 * M,
+      transcodeBps: 10 * M,
       viewers: [
-        { id: "steady", candidate: 1, catchingUp: false },
-        { id: "joining", candidate: 1, catchingUp: true },
+        { id: "steady", candidate: 2, catchingUp: false },
+        { id: "joining", candidate: 2, catchingUp: true },
       ],
     });
     // B = 280、預留 11 + 11 → A = 258，只分給還在追趕的人。
@@ -206,16 +182,18 @@ describe("allocateBudget (appendix C §5)", () => {
   it("reserves R_T for a late-joining TURN viewer before placing the others (appendix H) and caps relay pace at its reserve", () => {
     const r = allocateBudget({
       ...base,
+      uploadBps: 89.5 * M,
+      transcodeBps: 37 * M,
       audioBps: 0.19 * M,
       viewers: [
-        { id: "v1", candidate: 1, catchingUp: false },
-        { id: "v2", candidate: 1, catchingUp: false },
-        { id: "turn", candidate: 1, catchingUp: false, relayed: true },
+        { id: "v1", candidate: 2, catchingUp: false },
+        { id: "v2", candidate: 2, catchingUp: false },
+        { id: "turn", candidate: 2, catchingUp: false, relayed: true },
       ],
     });
-    // R_T = 1.1 × 8.19 ≈ 9.0 先扣；v1 第一層 44 → 53.0；v2 第一層會到 97 > 61.6、第二層 62.0 > 61.6 → 第三層。
+    // 先預留 TURN 的 9.009 Mbps，僅一位直連放得進 50.12 Mbps 的配置上限。
     expect(r.seats.map((s) => [s.id, s.tier])).toEqual([
-      ["v1", 1],
+      ["v1", 2],
       ["v2", 3],
       ["turn", 2],
     ]);
@@ -231,7 +209,6 @@ describe("allocateBudget (appendix C §5)", () => {
     const { seats } = allocateBudget({
       ...base,
       uploadBps: 400 * M,
-      sourceBps: 0.5 * M,
       transcodeBps: 8 * M,
       viewers: [
         { id: "steady", candidate: 2, catchingUp: false },
@@ -245,7 +222,7 @@ describe("allocateBudget (appendix C §5)", () => {
 
   it("puts a TURN viewer on tier 3 when tier 2 is unavailable or R_T does not fit", () => {
     const viewers = [
-      { id: "turn", candidate: 1 as const, catchingUp: false, relayed: true },
+      { id: "turn", candidate: 2 as const, catchingUp: false, relayed: true },
     ];
     expect(
       allocateBudget({ ...base, transcodeBps: null, viewers }).seats[0]!.tier,
@@ -259,15 +236,15 @@ describe("allocateBudget (appendix C §5)", () => {
     const low = allocateBudget({
       ...base,
       uploadBps: 100 * M,
-      sourceBps: 2 * M,
-      viewers: [{ id: "a", candidate: 1, catchingUp: false }],
+      transcodeBps: 2 * M,
+      viewers: [{ id: "a", candidate: 2, catchingUp: false }],
     });
     expect(low.seats[0]!.rateBps).toBeCloseTo(70 * M);
     const tight = allocateBudget({
       ...base,
       uploadBps: 4 * M,
-      sourceBps: 2 * M,
-      viewers: [{ id: "a", candidate: 1, catchingUp: true }],
+      transcodeBps: 2 * M,
+      viewers: [{ id: "a", candidate: 2, catchingUp: true }],
     });
     expect(tight.seats[0]!.rateBps).toBeCloseTo(2.8 * M);
   });
@@ -276,16 +253,16 @@ describe("allocateBudget (appendix C §5)", () => {
     const r = allocateBudget({
       ...base,
       uploadBps: 100 * M,
-      sourceBps: 10 * M,
+      transcodeBps: 10 * M,
       viewers: [
-        { id: "steady1", candidate: 1, catchingUp: false },
-        { id: "fill1", candidate: 1, catchingUp: true },
-        { id: "fill2", candidate: 1, catchingUp: true },
-        { id: "steady2", candidate: 1, catchingUp: false },
+        { id: "steady1", candidate: 2, catchingUp: false },
+        { id: "fill1", candidate: 2, catchingUp: true },
+        { id: "fill2", candidate: 2, catchingUp: true },
+        { id: "steady2", candidate: 2, catchingUp: false },
       ],
     });
     // B = 70、預留 4 × 11 = 44 → A = 26，兩位快速補的人各分 13。
-    expect(r.seats.map((s) => s.tier)).toEqual([1, 1, 1, 1]);
+    expect(r.seats.map((s) => s.tier)).toEqual([2, 2, 2, 2]);
     expect(r.seats.map((s) => s.rateBps! / M)).toEqual([
       expect.closeTo(11),
       expect.closeTo(24),

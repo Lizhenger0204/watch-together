@@ -15,10 +15,7 @@ import {
 } from "@project/shared";
 import type { ConnectionState } from "../../lib/signal";
 import { roomToken } from "../../lib/storage";
-import {
-  originalAllowed,
-  type RoomTarget,
-} from "../passthrough/host/source-quality";
+import type { RoomTarget } from "../passthrough/host/source-quality";
 import {
   estimateTotalUploadBitrate,
   shouldWarnTotalUpload,
@@ -210,24 +207,20 @@ export function forgetRoomIdentity(roomId: string, token: string | null) {
   else roomToken.clear(roomId);
 }
 
-/**
- * 開播前每位收看者的預估上傳（bps，quality-levels.md §4）。是否送原片沿用選層的 `originalAllowed`
- * （passthrough-transcode.md §1，含 FPS）：送原片時是原片平均位元率（不套第三層下限）；否則是房間等級在
- * 實際送出高度的換算位元率（第二層參考值、第三層上限；「原片」等級以超高畫質換算）。
- * `video` 是片源分析結果，還沒分析完或不能原片直送時為 null（視為不送原片）。
- */
+/** 開播前每位收看者的預估上傳（bps，quality-levels.md §4）。 */
 export function perViewerUploadEstimate(
   room: RoomTarget,
-  video: { height: number; frameRate: number } | null,
   sourceBitrate: number | null,
   sourceHeight: number | null,
 ): number {
-  if (video && originalAllowed(video, room))
-    return sourceBitrateOrFallback(sourceBitrate);
-  return bitrateForLevel(
-    sentVideoHeight(sourceHeight ?? 0, room.targetHeight),
-    transcodeQualityLevel(room.level),
+  const height = sentVideoHeight(
+    sourceHeight ?? 0,
+    room.level === "source" ? null : room.targetHeight,
   );
+  const reference = bitrateForLevel(height, transcodeQualityLevel(room.level));
+  return room.level === "source"
+    ? Math.min(reference, sourceBitrateOrFallback(sourceBitrate))
+    : reference;
 }
 
 /**

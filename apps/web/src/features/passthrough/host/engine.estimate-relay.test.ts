@@ -35,7 +35,6 @@ async function setup(
   host.setRoomTarget({
     targetHeight: 720,
     level: "standard",
-    allowOriginal: true,
     maxBitrate: 4e6,
   });
   await host.setFile(fixture("h264-2160p-aac.mp4"));

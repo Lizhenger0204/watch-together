@@ -4,7 +4,7 @@ import { expect, type Page } from "@playwright/test";
 import { submitJoin } from "./join-room";
 import { setRoomQuality } from "./passthrough-traffic";
 
-// T-142（ADR 0007 第一層）：房主開「原片直送（實驗）」後，收看端用 MSE 播放原片，並對房主同步。
+// 第二層：收看端用 MSE 播放轉碼後的片段並和房主同步。
 const fixturePath = (name: string) =>
   fileURLToPath(new URL(`./fixtures/${name}.mp4`, import.meta.url));
 
@@ -24,12 +24,10 @@ export async function hostRoom(
   await host.getByRole("button", { name: "建立房間", exact: true }).click();
   const code = host.getByTestId("invite-code");
   await expect(code).toHaveText(/^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
-  await host.getByTestId("passthrough-switch").check();
-  // 只有畫質等級「原片」才送原片（使用者 2026-12-09 決定）；預設「標準」會走第二層。
   // 選片前就設好，避免選片後才改畫質而多開一次試轉。
   await setRoomQuality(
     host,
-    typeof source === "string" ? { level: "原片" } : source.quality,
+    typeof source === "string" ? { level: "標準" } : source.quality,
   );
   const path =
     typeof source === "string" ? fixturePath(source) : source.localPath;
@@ -74,7 +72,7 @@ export async function joinAndWatch(
     join.getByRole("button", { name: "加入", exact: true }),
   );
   const video = viewer.locator("video");
-  // 原片直送：<video> 由 MSE 播放（blob: URL），不綁 srcObject。
+  // 第二層：<video> 由 MSE 播放（blob: URL），不綁 srcObject。
   await expect
     .poll(
       () =>
@@ -117,7 +115,7 @@ export async function expectSynced(host: Page, viewer: Page, timeout: number) {
     .toBeLessThan(0.1);
 }
 
-/** 失敗時方便判讀：輸出原片直送的診斷紀錄（不含 token、SDP、IP）。 */
+/** 失敗時方便判讀：輸出第二層的診斷紀錄（不含 token、SDP、IP）。 */
 export async function enablePtDebug(pages: Record<string, Page>) {
   for (const [name, page] of Object.entries(pages)) {
     await page.addInitScript(() => {

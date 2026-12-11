@@ -186,7 +186,7 @@ export interface HostTransportOptions extends TransportRtcOptions {
   roomId: string;
   /** hostToken（Bearer token），呼叫 /ice 與 WHIP 用。不可寫進 log。 */
   token: string;
-  /** 原片直送掛勾（§9「原片直送掛勾」）；省略 = 不開 DataChannel。只有 P2P 使用。 */
+  /** P2P 轉碼掛勾（§9「P2P 轉碼掛勾」）；省略 = 不開 DataChannel。只有 P2P 使用。 */
   passthrough?: HostPassthroughHook;
 }
 
@@ -196,7 +196,7 @@ export interface ViewerTransportOptions extends TransportRtcOptions {
   roomId: string;
   /** memberToken（Bearer token），呼叫 /ice 與 WHEP 用。不可寫進 log。 */
   token: string;
-  /** 原片直送掛勾（§9「原片直送掛勾」）；省略 = 不處理 DataChannel。只有 P2P 使用。 */
+  /** P2P 轉碼掛勾（§9「P2P 轉碼掛勾」）；省略 = 不處理 DataChannel。只有 P2P 使用。 */
   passthrough?: ViewerPassthroughHook;
 }
 

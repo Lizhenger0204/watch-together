@@ -25,7 +25,7 @@ test("4K 片源轉成 1080P：試轉倍速、MSE 播放高度 1080、時段都�
     const { openSource } = (await load(
       "/src/features/passthrough/host/source-model.ts",
     )) as typeof import("../apps/web/src/features/passthrough/host/source-model");
-    const { SegmentStore } = (await load(
+    const { audioSegments } = (await load(
       "/src/features/passthrough/host/segment-store.ts",
     )) as typeof import("../apps/web/src/features/passthrough/host/segment-store");
     const { TranscodeStore } = (await load(
@@ -34,7 +34,7 @@ test("4K 片源轉成 1080P：試轉倍速、MSE 播放高度 1080、時段都�
     const opened = await openSource(new Blob([new Uint8Array(data)]));
     if (!opened.ok) return { error: opened.reason };
     const model = opened.model;
-    const original = new SegmentStore(model);
+    const original = audioSegments(model);
     const store = new TranscodeStore(
       model,
       {
@@ -69,13 +69,13 @@ test("4K 片源轉成 1080P：試轉倍速、MSE 播放高度 1080、時段都�
     await append(vb, (await store.init(0)).bytes);
     if (ab) {
       ab.timestampOffset = -model.timeline.offset;
-      await append(ab, (await original.init(1)).bytes);
+      await append(ab, (await store.init(1)).bytes);
     }
     const n = Math.min(model.plan.rows.length, 4);
     for (let i = 0; i < n; i++) {
       await append(vb, (await store.segment(0, i)).bytes);
-      if (ab && original.size(1, i) > 0)
-        await append(ab, (await original.segment(1, i)).bytes);
+      if (ab && store.size(1, i) > 0)
+        await append(ab, (await store.segment(1, i)).bytes);
     }
     await video.play().catch(() => {});
     return {

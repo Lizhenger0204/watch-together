@@ -30,7 +30,6 @@ async function setup(uploadBps = 100e6, trialBps = 7.1e6) {
   host.setRoomTarget({
     targetHeight: 720,
     level: "standard",
-    allowOriginal: false,
     maxBitrate: 4e6,
   });
   await host.setFile(fixture("h264-2160p-aac.mp4"));
@@ -141,15 +140,18 @@ it("房主改上傳設定是重選點：因 TURN 降層、預估已回落的人�
 it("第一位收看者在計時器第一個 tick 前送完就停：實際上傳照樣顯示這段位元組", async () => {
   let now = 0;
   let tick: (() => void) | undefined;
-  const host = new PassthroughHost({
-    ...realEnv(),
-    now: () => now,
-    setInterval: (task, ms) => {
-      if (ms === 1000) tick = task;
-      return task;
+  const host = new PassthroughHost(
+    {
+      ...realEnv(),
+      now: () => now,
+      setInterval: (task, ms) => {
+        if (ms === 1000) tick = task;
+        return task;
+      },
+      clearInterval: () => {},
     },
-    clearInterval: () => {},
-  });
+    () => fakeStore({}).store,
+  );
   try {
     host.setRoomTarget(ORIGINAL);
     await host.setFile(fixture("h264-gop2-30s-aac.mp4"));

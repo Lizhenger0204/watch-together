@@ -53,7 +53,7 @@ export type RateSample = {
   media: number;
   /** 累計送出的媒體段 `req` 次數。 */
   reqs: number;
-  tier: "pending" | "passthrough" | "transcode" | "live";
+  tier: "pending" | "transcode" | "live";
   /** 最近一則 `config` 編號（0 = 尚未收到）。 */
   config: number;
   /** 最近一則 `position` 的 `config:epoch`（收到新 `config` 到 `position` 前為 `${config}:pending`）。 */
@@ -87,7 +87,7 @@ export type RateTrace = {
   /** 每次 `playing`（開播、跳轉後、卡住後恢復）當下的超前量與位置。 */
   starts: StartSnapshot[];
   watermarks: { at: number; ahead: number; bytes: number }[];
-  /** 原片直送後首次 `requestVideoFrameCallback` 呈現新畫面當下的超前量與位置。 */
+  /** 第二層後首次 `requestVideoFrameCallback` 呈現新畫面當下的超前量與位置。 */
   firstFrame: StartSnapshot | null;
   /** 和仍有效的請求 piece 範圍重疊的新請求數（取消、nack、收齊後的補請不算）。 */
   dupReqs: number;
@@ -229,12 +229,8 @@ export async function installRateTrace(viewer: Page) {
         if (m.type === "config") {
           if (config !== 0 && (m.config !== config || m.tier !== tier))
             breaks++;
-          if (
-            m.tier === "live" ||
-            m.tier === "transcode" ||
-            m.tier === "passthrough"
-          ) {
-            if (tier === "passthrough" && m.tier !== tier) trace.demotions++;
+          if (m.tier === "live" || m.tier === "transcode") {
+            if (tier === "transcode" && m.tier !== tier) trace.demotions++;
             tier = m.tier;
           }
           if (typeof m.config === "number") {
@@ -360,7 +356,7 @@ export async function installRateTrace(viewer: Page) {
         watched.add(video);
         const onFrame = (_now: number, meta: { mediaTime: number }) => {
           if (
-            tier === "passthrough" &&
+            tier === "transcode" &&
             !trace.firstFrame &&
             getComputedStyle(video).opacity !== "0"
           ) {
@@ -389,7 +385,7 @@ export async function installRateTrace(viewer: Page) {
         (event) => {
           const video = event.target as HTMLVideoElement;
           watchVideo(video);
-          if (tier === "passthrough")
+          if (tier === "transcode")
             trace.starts.push({
               at: performance.now(),
               ahead: aheadOf(video),
@@ -402,7 +398,7 @@ export async function installRateTrace(viewer: Page) {
       document.addEventListener(
         "waiting",
         () => {
-          if (tier === "passthrough") {
+          if (tier === "transcode") {
             stalls++;
             breaks++;
           }
@@ -412,7 +408,7 @@ export async function installRateTrace(viewer: Page) {
       document.addEventListener(
         "seeking",
         () => {
-          if (tier === "passthrough" && trace.starts.length > 0) breaks++;
+          if (tier === "transcode" && trace.starts.length > 0) breaks++;
         },
         true,
       );
@@ -448,7 +444,7 @@ export function readRateTrace(viewer: Page) {
 }
 
 export type RateWindow = {
-  /** 視窗結束距第一個原片直送樣本的秒數。 */
+  /** 視窗結束距第一個第二層樣本的秒數。 */
   t: number;
   recvBps: number;
   /** 這個視窗收到的那幾段的局部位元率（位元組 ÷ 媒體秒數）。 */
@@ -469,7 +465,7 @@ export type RateWindow = {
 };
 
 /**
- * 以 `seconds` 秒為一窗彙整；`sliding` 時每個樣本起一窗。只取同一次連續的原片直送播放
+ * 以 `seconds` 秒為一窗彙整；`sliding` 時每個樣本起一窗。只取同一次連續的第二層播放
  * （同一個 `config`、`epoch`、沒有降層、中間沒有中斷或卡頓事件）。
  */
 export function rateWindows(
@@ -496,7 +492,7 @@ export function rateWindows(
         .slice(i, j + 1)
         .every(
           (s) =>
-            s.tier === "passthrough" &&
+            s.tier === "transcode" &&
             s.config === a.config &&
             s.epoch === a.epoch &&
             s.stalls === a.stalls &&

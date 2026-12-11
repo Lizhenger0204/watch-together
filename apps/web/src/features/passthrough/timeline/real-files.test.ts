@@ -129,7 +129,7 @@ describe("MP4 timeline on real files", () => {
 
   it("starts audio and common interval at the empty-edit offset when delay <= 1s", async () => {
     const { result } = await analyzeMp4File(load("h264-audio-delayed.mp4"));
-    // 影像從 0、音訊從 ~0.5 秒（≤ 1 秒）：以共同區間起點裁齊，不停用原片直送。
+    // 影像從 0、音訊從 ~0.5 秒（≤ 1 秒）：以共同區間起點裁齊，不停用第二層。
     if (!result.ok) throw new Error(result.reason);
     expect(result.timeline.interval.start).toBeGreaterThan(0.45);
     expect(result.timeline.interval.start).toBeLessThan(0.55);

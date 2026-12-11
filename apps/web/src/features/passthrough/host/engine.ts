@@ -1,13 +1,9 @@
-/**
- * 房主端原片直送引擎：把傳輸層的 link、片源與房主 `<video>` 接起來（docs/specs/passthrough.md）。
- *
- * P2P 時房間層一律把 `hook` 交給 `createHostTransport({ passthrough })`（T-152）：「原片直送」開關
- * 關閉時只是不送原片（`RoomTarget.allowOriginal`），照樣走第二層。每次換片配發新的 `config`。
- */
+/** 房主的 P2P 轉碼傳輸，第二層不可用時退到 WebRTC 即時轉播。 */
 import { ROOM_QUALITY_FALLBACK_REASON } from "@project/shared";
 import type { SignalAck } from "../../../lib/signal";
 import { resolvePassthroughSource } from "../../source/passthrough-source";
 import type { HostPassthroughHook, HostPeerLink } from "../../transport";
+import { SHARED_CHANNEL_RATE_BPS } from "../budget/pace";
 import { ptLog } from "../protocol/debug";
 import type { StateMessage } from "../protocol/messages";
 import { SwarmHost } from "../swarm/host";
@@ -30,10 +26,9 @@ import {
 } from "./engine-view";
 import { HostWaitGlue } from "./engine-wait";
 import { HostStateTracker } from "./host-state";
-import { HostPeerSession, type PeerSource } from "./peer-session";
-import { SegmentStore } from "./segment-store";
+import { HostPeerSession } from "./peer-session";
 import { SendMeter } from "./send-meter";
-import { openSource } from "./source-model";
+import { openSource, type SourceModel } from "./source-model";
 import {
   sameRoomTarget,
   sourceQuality,
@@ -47,7 +42,7 @@ export class PassthroughHost {
     onPeerLink: (link) => this.addLink(link),
   };
   private sessions = new Map<HostPeerLink, HostPeerSession>();
-  private source: PeerSource | null = null;
+  private model: SourceModel | null = null;
   private config = 0;
   private tracker: HostStateTracker | null = null;
   private fileToken = 0;
@@ -64,12 +59,8 @@ export class PassthroughHost {
   private rebalancing = false;
   /** 第二層（ADR 0007 D6）：一種畫質只轉一份。 */
   private transcode: TranscodeManager;
-  /** 這個片源上已試過原片並降到第二層的連線：第二層不能用時不回頭再試原片。 */
-  private rejectedOriginal = new WeakMap<HostPeerSession, PeerSource>();
   private readonly meter = new SendMeter();
   private meterTimer: unknown = null;
-  /** 等第二層試轉結果的收看者（試轉完成時 setSource，失敗時第三層）。 */
-  private awaiting = new Set<HostPeerSession>();
   private listeners = new Set<() => void>();
   private swarmRequest: ((m: SwarmHostRequest) => Promise<SignalAck>) | null =
     null;
@@ -107,7 +98,7 @@ export class PassthroughHost {
       onWaitingChange: (waiting) => this.update({ waiting }),
       onDegrade: (memberId, reason) => {
         for (const s of this.sessions.values())
-          if (s.link.memberId === memberId) s.demote(`wait-${reason}`);
+          if (s.link.memberId === memberId) s.fallback(`wait-${reason}`);
       },
     });
     this.transcode = new TranscodeManager(
@@ -119,7 +110,7 @@ export class PassthroughHost {
     // 去判斷別人），最後才重新分配一次。播放中只降不升：預估回落也不讓第三層的人重選，等下一個重選點
     // （改畫質、改上傳、換片、重連；passthrough-transcode.md §5），免得在門檻附近反覆換層、畫面一再中斷。
     this.transcode.onEstimate = (rebalance) => {
-      if (this.rebalancing) return;
+      if (this.rebalancing || this.applyingRoomTarget) return;
       let moved = false;
       this.rebalancing = true;
       try {
@@ -130,22 +121,14 @@ export class PassthroughHost {
       }
       if (rebalance || moved) this.rebalance();
     };
-    // 播放中變慢：第二層的人一律改第三層（BUG-012：畫質低於片源時不改送原片）。
+    // 播放中變慢：第二層的收看者改用即時轉播。
     this.transcode.onSlow = () => {
       for (const s of this.sessions.values())
         if (s.tier === "transcode") s.fallback("transcode-slow");
     };
   }
 
-  /** 片源分析結果的影像高度與 FPS（開播前上傳預估用）；還沒分析完或不能原片直送時 null。 */
-  get sourceVideo(): { height: number; frameRate: number } | null {
-    return this.source ? sourceQuality(this.source.model) : null;
-  }
-
-  /**
-   * 房間畫質（解析度、FPS、畫質等級）與原片直送開關（T-152）；低於片源或不允許原片時先試第二層（D8），
-   * 變更時讓可恢復的第三層重選。
-   */
+  /** 改畫質時讓可恢復的第三層連線重選。 */
   setRoomTarget(target: RoomTarget) {
     const changed =
       !this.roomTarget || !sameRoomTarget(this.roomTarget, target);
@@ -154,7 +137,6 @@ export class PassthroughHost {
     this.liveHeight = target.targetHeight;
     this.refreshRelay();
     if (changed) {
-      this.rejectedOriginal = new WeakMap();
       this.pendingRetryLive = true;
       // 先得知新畫質是否開始試轉。舊資料頻道關掉以前，先擱置同步觸發的重選層與預算分配。
       this.applyingRoomTarget = true;
@@ -164,7 +146,11 @@ export class PassthroughHost {
           ? "transcode-pending"
           : ROOM_QUALITY_FALLBACK_REASON;
         for (const session of this.sessions.values())
-          session.applyRoomTarget(target, reason);
+          session.applyRoomTarget(
+            target,
+            reason,
+            this.transcode.sourceVideoCap,
+          );
       } finally {
         this.applyingRoomTarget = false;
       }
@@ -173,36 +159,10 @@ export class PassthroughHost {
     if (!this.transcode.pending) this.rebalance();
   }
 
-  /**
-   * 這位收看者此刻該用哪個來源（passthrough.md §8，BUG-012）：畫質低於片源時只用第二層，
-   * 試轉中（null，先等）或不能用（null，第三層、原因見 `liveReason()`）都**絕不送原片**。
-   */
-  private preferred(): PeerSource | null {
-    if (this.transcode.required()) return this.transcode.source;
-    return this.source;
-  }
-
-  /** `preferred()` 為 null 時的第三層原因。 */
   private liveReason(): string {
-    if (!this.source || !this.transcode.required()) return "no-source";
-    return this.transcodeReason();
-  }
-
-  private transcodeReason(): string {
-    return this.transcode.issue?.reason ?? "transcode-unavailable";
-  }
-
-  /** 降一層的下一個來源：原片 → 第二層（試轉中先等）；第二層 → null（第三層）。 */
-  private nextSource(
-    session: HostPeerSession,
-    current: PeerSource,
-  ): PeerSource | null | "wait" {
-    if (current === this.source) this.rejectedOriginal.set(session, current);
-    if (current.tier === "transcode" || !session.h264) return null;
-    if (this.transcode.source) return this.transcode.source;
-    if (!this.transcode.demand()) return null;
-    this.awaiting.add(session);
-    return "wait";
+    return this.model
+      ? (this.transcode.issue?.reason ?? "transcode-unavailable")
+      : "no-source";
   }
 
   subscribe = (listener: () => void) => {
@@ -222,16 +182,16 @@ export class PassthroughHost {
     this.tracker = video
       ? new HostStateTracker(video, this.env, (state) => this.broadcast(state))
       : null;
-    if (this.tracker) this.tracker.config = this.source?.config ?? 0;
+    if (this.tracker) this.tracker.config = this.config;
   }
 
   /** 換片（或清除）。分析失敗時全房第三層，原因顯示給房主。 */
   async setFile(file: Blob | null) {
     const token = ++this.fileToken;
-    this.source = null;
+    this.model = null;
     // 分析中不要把收看者推到第三層（applySource 在分析中遇到 null 會略過）。
     this.update({ analyzing: !!file, sourceIssue: null, audioNotice: null });
-    this.transcode.setSource(null, null);
+    this.transcode.setSource(null);
     if (!file) {
       this.applySource();
       return;
@@ -246,27 +206,17 @@ export class PassthroughHost {
         this.applySource();
         return;
       }
-      this.config++;
-      const store = new SegmentStore(opened.model);
-      this.rejectedOriginal = new WeakMap();
+      this.model = opened.model;
       this.pendingRetryLive = true;
-      this.source = {
-        config: this.config,
-        model: opened.model,
-        bitrate: opened.model.bitrate,
-        store,
-        tier: "passthrough",
-      };
-      this.transcode.setSource(opened.model, store);
-      if (this.tracker) this.tracker.config = this.config;
+      this.transcode.setSource(opened.model);
       this.update({ analyzing: false, audioNotice: opened.model.audioNotice });
       this.applySource();
     } catch {
       if (token !== this.fileToken) return;
       const reason = "source-error";
       ptLog("host source error", reason);
-      this.source = null;
-      this.transcode.setSource(null, null);
+      this.model = null;
+      this.transcode.setSource(null);
       this.update({ analyzing: false, sourceIssue: reason });
       this.applySource();
     }
@@ -274,17 +224,10 @@ export class PassthroughHost {
 
   private applySource() {
     if (this.applyingRoomTarget) return;
-    const transcoded = this.transcode.source;
+    const preferred = this.transcode.source;
     const issue = this.transcode.issue;
     if (this.view.transcodeIssue !== issue)
       this.update({ transcodeIssue: issue });
-    if (!this.transcode.pending)
-      for (const session of [...this.awaiting]) {
-        this.awaiting.delete(session);
-        if (transcoded) session.setSource(transcoded);
-        else session.fallback(this.transcodeReason());
-      }
-    const preferred = this.preferred();
     if (!preferred && (this.view.analyzing || this.transcode.pending)) {
       if (this.transcode.pending) {
         for (const session of this.sessions.values()) {
@@ -304,26 +247,15 @@ export class PassthroughHost {
       this.pendingRetryLive && !this.view.analyzing && !this.transcode.pending;
     if (retryLive) this.pendingRetryLive = false;
     for (const session of this.sessions.values()) {
-      if (this.awaiting.has(session)) continue;
-      if (retryLive && session.tier === "live") {
-        session.retry(preferred, reason);
+      if (session.tier === "live") {
+        if (retryLive) session.retry(preferred, reason);
         continue;
       }
-      const current = session.currentSource;
-      if (current?.tier === "transcode") {
-        // 第二層的人：重新產生（新 config）時跟著換；第二層不能用時，畫質不低於片源且沒被原片拒絕者
-        // 回第一層，其餘第三層（畫質低於片源時 preferred 為 null，不送原片）。
-        if (transcoded && current.config !== transcoded.config)
-          session.setSource(transcoded);
-        else if (!transcoded) {
-          if (preferred && this.rejectedOriginal.get(session) !== preferred)
-            session.setSource(preferred);
-          else session.fallback(this.transcodeReason());
-        }
-        continue;
+      if (session.currentSource !== preferred) {
+        session.setSource(preferred, reason);
       }
-      if (current !== preferred) session.setSource(preferred, reason);
     }
+    this.rebalance();
   }
 
   private state(): StateMessage | null {
@@ -347,7 +279,7 @@ export class PassthroughHost {
     this.refreshRelay();
   }
 
-  /** 有連線時每秒量一次第一、二層實際上傳（send-meter.ts）；沒有連線時停表並清掉。 */
+  /** 有連線時每秒量一次第二層實際上傳（send-meter.ts）；沒有連線時停表並清掉。 */
   private syncMeter() {
     if (this.sessions.size > 0) {
       if (this.meterTimer === null) this.meter.start(this.env.now());
@@ -366,7 +298,7 @@ export class PassthroughHost {
   private refreshRelay() {
     const relayed = computeRelayedLabels(
       this.sessions.values(),
-      this.source,
+      this.model ? sourceQuality(this.model).height : 0,
       this.liveHeight,
     );
     if (!relayLabelsEqual(this.view.relayed, relayed)) this.update({ relayed });
@@ -376,54 +308,62 @@ export class PassthroughHost {
   setUploadBps(bps: number) {
     if (!(bps > 0) || bps === this.view.uploadBps) return;
     this.update({ uploadBps: bps });
-    this.transcode.setUploadBps(bps);
-    this.rejectedOriginal = new WeakMap();
+    // 先套用新版預算，再讓已降層的人重選。避免這次剛降層的人被同一操作立刻升回。
+    this.applyingRoomTarget = true;
+    try {
+      this.transcode.setUploadBps(bps);
+    } finally {
+      this.applyingRoomTarget = false;
+    }
     this.pendingRetryLive = true;
     if (!this.view.analyzing && !this.transcode.pending) this.applySource();
     this.rebalance();
   }
 
-  /** 附錄 C §5：依加入順序分配；回傳這位收看者的配速，放不下原片時 null。 */
+  /** 附錄 C §5：依加入順序分配，預算放不下時回傳 null。 */
   private budget(
     session: HostPeerSession,
     catchingUp: boolean,
-  ): number | PeerSource | null | "wait" {
-    // 換片分析期間 this.source 暫時為 null，沿用連線當下仍在播的片源模型，避免被誤判為 budget 降層。
-    const model =
-      this.source?.model ??
-      (this.view.analyzing ? session.currentSource?.model : undefined);
-    if (!model) return null;
-    // BUG-012：新畫質正在試轉時，阻止握手中的人開始接收舊畫質。
-    if (this.transcode.pending && this.transcode.required()) return "wait";
-    // 開啟散布且這一群排得出轉送時，依附錄 D §8 配速；否則照附錄 C §5。
-    const shared = this.swarm.rate(session, catchingUp);
-    if (shared !== undefined) return shared;
-    const decision = allocateSessionSeat({
-      sessions: [...this.sessions.values()],
-      session,
-      catchingUp,
-      uploadBps: this.view.uploadBps,
-      sourceBps: model.bitrate,
-      transcodeBps: this.transcode.bitrate,
-      liveMaxBitrate: this.liveBitrate,
-    });
-    if (decision.kind === "transcode") {
-      const current = session.currentSource;
-      return current ? this.nextSource(session, current) : null;
-    }
-    return decision.kind === "rate" ? decision.rateBps : null;
+  ): number | null | "wait" {
+    // 新畫質試轉時停止握手中的舊畫質（BUG-012）。
+    if (this.transcode.pending) return "wait";
+    const sessions = [...this.sessions.values()];
+    const rate =
+      this.swarm.rate(session, catchingUp) ??
+      allocateSessionSeat({
+        sessions,
+        session,
+        catchingUp,
+        uploadBps: this.view.uploadBps,
+        transcodeBps: this.view.analyzing
+          ? (session.currentSource?.bitrate ?? null)
+          : this.transcode.bitrate,
+        liveMaxBitrate: this.liveBitrate,
+      });
+    if (rate === null) return null;
+    const overlapping =
+      catchingUp &&
+      sessions.some(
+        (other) =>
+          other !== session &&
+          other.capable &&
+          other.tier !== "live" &&
+          other.catchingUp,
+      );
+    return overlapping ? Math.min(rate, SHARED_CHANNEL_RATE_BPS) : rate;
   }
 
   private rebalance() {
     if (
       this.applyingRoomTarget ||
       this.rebalancing ||
-      !this.source ||
+      !this.transcode.source ||
       this.view.analyzing
     )
       return;
     this.rebalancing = true;
     try {
+      for (const session of this.sessions.values()) session.recheckRelay();
       for (const session of this.sessions.values()) session.applyBudget();
       this.transcode.noteAllocated();
     } finally {
@@ -432,7 +372,7 @@ export class PassthroughHost {
   }
 
   private addLink(link: HostPeerLink) {
-    ptLog("host link", link.memberId, !!this.source, this.view.sourceIssue);
+    ptLog("host link", link.memberId, !!this.model, this.view.sourceIssue);
     const session = new HostPeerSession(link, {
       clock: { now: this.env.now, sleep: this.env.sleep },
       setTimeout: this.env.setTimeout,
@@ -445,7 +385,6 @@ export class PassthroughHost {
         if (tier === "live") this.waitGlue.remove(memberId);
       },
       budget: (s, catchingUp) => this.budget(s, catchingUp),
-      nextSource: (s, current) => this.nextSource(s, current),
       onChange: () => {
         const current = this.sessions.get(link);
         if (current) this.swarm.update(current);
@@ -469,14 +408,13 @@ export class PassthroughHost {
     this.sessions.set(link, session);
     this.syncMeter();
     this.setTier(link.memberId, "pending");
-    const preferred = this.preferred();
+    const preferred = this.transcode.source;
     if (preferred || (!this.view.analyzing && !this.transcode.pending))
       session.setSource(preferred, this.liveReason());
     link.closed.addEventListener(
       "abort",
       () => {
         this.sessions.delete(link);
-        this.awaiting.delete(session);
         this.swarm.update(session, true);
         this.waitGlue.remove(link.memberId);
         this.rebalance();

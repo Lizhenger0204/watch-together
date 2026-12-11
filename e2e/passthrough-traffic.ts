@@ -2,7 +2,7 @@ import { expect, type Page } from "@playwright/test";
 import { expectPlaying } from "./p2p-media";
 
 // BUG-012 E2E 的計量工具：收看端從加入前就累計每條連線的 `pt-data`，peer 關掉後總量照樣保留；
-// 依分框標頭的 config 編號對回 `pt-ctl` 的 `config.tier`，分得出原片（第一層）與轉碼（第二層）的位元組。
+// 依分框標頭的 config 編號對回 `pt-ctl` 的 `config.tier`，確認舊 config 的片段在畫質切換後確實停送。
 
 declare global {
   interface Window {
@@ -10,7 +10,8 @@ declare global {
       /** `連線序號:config` → 資料位元組（含標頭）與宣告的層級。 */
       bytes: Record<string, number>;
       tiers: Record<string, string>;
-      originalAfterSwitch: number;
+      oldConfigBytes: number;
+      oldConfigs: Set<string>;
       watchQuality: boolean;
       qualityApplied: boolean;
     };
@@ -28,7 +29,8 @@ export async function trackPtTraffic(
       const traffic: Window["__ptTraffic"] = {
         bytes: {},
         tiers: {},
-        originalAfterSwitch: 0,
+        oldConfigBytes: 0,
+        oldConfigs: new Set(),
         watchQuality: false,
         qualityApplied: false,
       };
@@ -56,8 +58,10 @@ export async function trackPtTraffic(
                 expected.every(
                   ([key, value]) => message.room?.quality?.[key] === value,
                 )
-              )
+              ) {
+                traffic.oldConfigs = new Set(Object.keys(traffic.tiers));
                 traffic.qualityApplied = true;
+              }
             });
           }
         };
@@ -74,8 +78,8 @@ export async function trackPtTraffic(
           }
           if (!m) return;
           if (m.type !== "config" || typeof m.config !== "number") return;
-          // 第三層通知可能沿用原片 config。保留該 config 原本的資料層級。
-          if (m.tier === "passthrough" || m.tier === "transcode")
+          // 第三層通知可能沿用舊 config。保留其資料層級。
+          if (m.tier === "transcode")
             traffic.tiers[`${peer}:${m.config}`] = m.tier;
           return;
         }
@@ -84,8 +88,7 @@ export async function trackPtTraffic(
           const config = header.byteLength >= 8 ? header.getUint32(4) : -1;
           const key = `${peer}:${config}`;
           traffic.bytes[key] = (traffic.bytes[key] ?? 0) + size;
-          if (traffic.qualityApplied && traffic.tiers[key] === "passthrough")
-            traffic.originalAfterSwitch += size;
+          if (traffic.oldConfigs.has(key)) traffic.oldConfigBytes += size;
         };
         if (ArrayBuffer.isView(data))
           add(
@@ -143,23 +146,23 @@ export async function armQualityTraffic(host: Page) {
   });
 }
 
-export async function expectNoOriginalAfterQuality(host: Page) {
+export async function expectNoOldConfigAfterQuality(host: Page) {
   expect(
     await host.evaluate(() => ({
       applied: window.__ptTraffic.qualityApplied,
-      originalBytes: window.__ptTraffic.originalAfterSwitch,
+      oldBytes: window.__ptTraffic.oldConfigBytes,
     })),
-  ).toEqual({ applied: true, originalBytes: 0 });
+  ).toEqual({ applied: true, oldBytes: 0 });
 }
 
 /** 收看端到目前為止各層收到的 `pt-data` 位元組（`unknown` = 對不到 config 的資料）。 */
 export function ptTraffic(page: Page) {
   return page.evaluate(() => {
-    const out = { passthrough: 0, transcode: 0, unknown: 0 };
+    const out = { transcode: 0, unknown: 0 };
     const { bytes, tiers } = window.__ptTraffic;
     for (const [key, size] of Object.entries(bytes)) {
       const tier = tiers[key];
-      if (tier === "passthrough" || tier === "transcode") out[tier] += size;
+      if (tier === "transcode") out[tier] += size;
       else out.unknown += size;
     }
     return out;

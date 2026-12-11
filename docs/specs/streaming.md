@@ -151,7 +151,7 @@ Windows、多位收看者、實際送滿 8 Mbps、分頁在背景時的表現列
 | 滑桿 | 檔位 | 說明 |
 | --- | --- | --- |
 | 解析度 | `720P`／`900P`／`1080P`／`1440P`／`2160P`／`原片` | 目標高度。**不超過片源**：高於片源高度的數字檔位停用；房間設定比片源高時以片源高度送出（不放大）。`原片` **永遠可選**，不縮放 |
-| 畫質等級 | `最低`／`標準`／`高`／`超高畫質`／`原片` | `low`／`standard`／`high`／`ultra`／`source`。不再指定 Mbps：第二層轉碼依畫質等級決定每格 QP（`32`／`26`／`22`／`18`），實際位元率由畫質等級與畫面內容決定。**只有開關開啟且等級為 `原片`**（解析度、FPS 也不低於片源）才走第一層原片直送；其餘等級一律先試第二層轉碼，第二層不可用才退第三層；開關關閉時絕不送原片（`原片` 以 `超高畫質` 轉）（使用者 2026-12-09 決定，passthrough-transcode.md §1）。第三層保底時依解析度與畫質等級換算位元率 |
+| 畫質等級 | `最低`／`標準`／`高`／`超高畫質`／`原片` | `low`／`standard`／`high`／`ultra`／`source`。不再指定 Mbps：第二層轉碼依畫質等級決定每格 QP（`32`／`26`／`22`／`18`），實際位元率由畫質等級與畫面內容決定。P2P 先試第二層轉碼。「原片」等級依片源解析度與 FPS 採最高畫質轉碼，位元率以片源為上限（T-150，passthrough-transcode.md §2）。第三層保底時依解析度與畫質等級換算位元率 |
 | FPS | `24`／`30`／`60`／`原片` | `maxFramerate`；`原片` 不設上限，沿用片源幀率 |
 
 - 預設 `1080P`、`標準`（`standard`）、`30`（`DEFAULT_QUALITY`）。高畫質由房主自己選（ADR 0004、T-151）。
@@ -160,7 +160,7 @@ Windows、多位收看者、實際送滿 8 Mbps、分頁在背景時的表現列
   - 依實際送出高度級距與畫質等級換算第三層 `maxBitrate`；保底下限 720P ≥ 1、900P ≥ 2、1080P ≥ 3、2K ≥ 6、4K ≥ 9 Mbps，以本機 answer SDP 的 `x-google-min-bitrate` 實作。
   - **經 TURN 的例外**：經 TURN 的收看者維持 8 Mbps 上限，經 TURN 時下限取 `min(解析度下限, 8 Mbps)`：4K 的 9 Mbps 經 TURN 為 8 Mbps，1080P 經 TURN 仍是 3 Mbps（4K ≥ 9 Mbps 只適用直連）；直連↔TURN 改變時重新協商。
   - P2P 直播中下限改變時在同一條連線重新協商；轉發（WHIP）不能重新協商，下限停在開播時的值（已知限制）。
-  - 畫質面板「實際上傳」是全房實際送出位元組（第一、二層 `pt-data` 3 秒時間窗＋第三層 `outbound-rtp` 加總）；開播前的總上傳提醒用單路預估 × 人數。
+  - 畫質面板「實際上傳」是全房實際送出位元組（第二層 `pt-data` 3 秒時間窗＋第三層 `outbound-rtp` 加總）；開播前的總上傳提醒用單路預估 × 人數。
 - 調整時房主送 `room:update { quality }`，收到 `room:updated` 後對現有傳輸 `setQuality(encodingTarget)`（`setParameters`，不重建連線）。開播、停播、切換傳送方式或斷線同步中暫時停用畫質面板。
 - **連續調整以「最後的選擇」為準**（`host-session-quality.ts`）：每次放開滑桿都與「最後的選擇」比較（不是與廣播來的舊值比較）後送出；面板保留最後的選擇，直到依序收到相符的畫質廣播，且最後一筆請求已獲伺服器接受。鎖房或換邀請碼等無關廣播不影響尚未確認的選擇。最後一筆請求被拒絕或逾時時，面板顯示房間目前的畫質，並回報錯誤。重新驗證、斷線或等待畫質廣播逾 10 秒也會清除尚未確認的選擇。
 - **滑桿位置就是房間設定的檔位，不因片源而被夾住。** 房間設定不因片源而被改寫：片源 1000P、設定 1080P 時，解析度滑桿停在 1080P、右上角顯示實際送出的「1000P（片源）」，可選檔位只有 720P／900P，往左拉到 900P 就是一次可提交的變更；高於片源的檔位淡化且拉過去會被夾回。片源只有 720P 以上、900P 以下時只有 720P 可選，一樣能從 1080P 設定直接選到 720P。
@@ -169,7 +169,7 @@ Windows、多位收看者、實際送滿 8 Mbps、分頁在背景時的表現列
 - 收看者不顯示畫質控制。
 - **縮放與降級策略**（`videoEncodingPolicy(sourceHeight, targetHeight)`，ADR 0004 D3）：
   - `scaleResolutionDownBy = max(1, 片源高度 / 目標高度)`；`targetHeight` 為 null（原片）或片源高度未知時為 1。4K 片源選 1080P 以下時一定要縮放，否則會以 4K 編碼。
-  - **實際送出高度**（`sentVideoHeight`）= `min(片源高度, 目標高度)`，原片時為片源高度。**> 1080 時 `degradationPreference = 'maintain-resolution'`**（頻寬或 CPU 不夠時掉幀，不降解析度，收看端從第一格起就是所選解析度），≤ 1080 維持 `'maintain-framerate'`。換片、補回 video track 或 `setQuality` 時都依當下的片源高度重算。**例外（使用者 2026-12-09 決定）**：P2P 傳輸層有原片直送掛勾時（T-152 起 P2P 一律有）不論高度都用 `'maintain-resolution'`，第三層是第一、二層的退路，要照房間解析度送；本條的 ≤ 1080 `maintain-framerate` 只剩轉發模式適用。審查建議維持舊規則，使用者決定改（quality-levels.md §3）。
+  - **實際送出高度**（`sentVideoHeight`）= `min(片源高度, 目標高度)`，原片時為片源高度。**> 1080 時 `degradationPreference = 'maintain-resolution'`**（頻寬或 CPU 不夠時掉幀，不降解析度，收看端從第一格起就是所選解析度），≤ 1080 維持 `'maintain-framerate'`。換片、補回 video track 或 `setQuality` 時都依當下的片源高度重算。**例外（使用者 2026-12-09 決定）**：P2P 傳輸層有轉碼傳輸掛勾時（T-152 起 P2P 一律有）不論高度都用 `'maintain-resolution'`，第三層是第二層的退路，要照房間解析度送；本條的 ≤ 1080 `maintain-framerate` 只剩轉發模式適用。審查建議維持舊規則，使用者決定改（quality-levels.md §3）。
   - 實測：`maintain-framerate` 下選 4K，Chrome 的頻寬估計約 30 秒才爬到 30 Mbps，這段期間只送 1440P；頻寬不足時會一直停在 1440P，和面板顯示不一致（ADR 0004 實測 2）。
 - `videoTrack.contentHint = 'motion'`。
 - Codec 偏好：**H.264 優先**（收看端 Android 硬體解碼最普遍），其次 VP8。用 `RTCRtpTransceiver.setCodecPreferences` 設定。高畫質也不改用 VP9／AV1（Chrome 為軟體編碼，CPU 是硬體 H.264 的 3～5 倍）或 H.265（收看端不一定能解）。
@@ -215,7 +215,7 @@ Windows、多位收看者、實際送滿 8 Mbps、分頁在背景時的表現列
 ### P2P 總頻寬保護
 
 - 一般 3 位收看者，上限 7 位。
-- **開播前**（尚未開播或等待收看者）：預估總上傳量 = 單路預估（`perViewerUploadEstimate`：是否送原片與選層共用 `originalAllowed`，送原片時是原片平均位元率、不套第三層下限，否則是等級換算位元率；不用量測值）× 收看人數；超過 60 Mbps 時提示房主調低畫質或改用「轉發」模式，但不強制。
+- **開播前**（尚未開播或等待收看者）：預估總上傳量 = 單路預估（`perViewerUploadEstimate`，見 quality-levels.md §4）× 收看人數；超過 60 Mbps 時提示房主調低畫質或改用「轉發」模式，但不強制。
 - **直播中**：各路的層可能不同，每路成本不同，不再用人數相乘、側欄與房間頁都不顯示預估；畫質面板顯示全房「實際上傳」（quality-levels.md §4）。
 - 轉發模式只上傳一路、只編碼一次，與人數無關。Cloudflare Realtime 文件沒有寫單一 track 的位元率或解析度上限；計費只算 Cloudflare 送出的流量（4K 25 Mbps 約每位收看者每小時 11 GB）。見 ADR 0004 實測 4。
 
@@ -530,7 +530,7 @@ class TransportError extends Error { code; message; memberId?; cause? }
 - **傳輸 `onState` 為 `error`**（整體無法繼續）：取消開播意圖並送 `stream:status { live: false }`，讓收看者停止舊連線；顯示可讀錯誤。
 - **個別收看者的 `PEER_FAILED` 不顯示給房主**：由傳輸自己 `removePeer` 清理。個別失敗不影響 `room:members` 的 `online`。
 
-### 原片直送掛勾（T-141，ADR 0007 D10）
+### 轉碼傳輸掛勾（T-141，ADR 0007 D10）
 
 兩個工廠各多一個選填的 `passthrough` 選項（型別在 `features/transport/peer-link.ts`）。**省略時行為與先前完全相同**：不開 DataChannel、不呼叫掛勾。轉發模式忽略它。
 
@@ -543,13 +543,14 @@ createViewerTransport({ ..., passthrough?: { onPeerLink(link: ViewerPeerLink): v
 | --- | --- |
 | `HostPeerLink.memberId`、`control` | 每條 `RTCPeerConnection` 一個 link；`control` 是**第一次 offer 前**建立的 `pt-ctl`（可靠有序），所以 SDP 帶 `m=application` |
 | `HostPeerLink.openData()` | 在同一連線上開新的 `pt-data`（可靠有序、`binaryType = 'arraybuffer'`），換頻道不必重新協商 |
+| `HostPeerLink.recoverDataChannels()` | 第二層的送出佇列無進展時，房主以正常 P2P offer 取代舊連線，每次既有收看連線可自動重建一次（BUG-010）。回傳是否已開始重建 |
 | `HostPeerLink.setMediaPaused(paused)`、`mediaPaused` | 媒體暫停旗標（ADR 0007 附錄 C §5）：`true` 時兩個 sender `replaceTrack(null)`；之後換片、播完重播、`setQuality`、ICE restart、Safari 模式重新協商都維持 null；`false` 時恢復當下的 track 與編碼參數。不重新協商。兩軌在同一次操作裡更新，同一個值的重複呼叫等同一次結果；任一軌失敗時 reject 並走 `onError`（`TRACK_ERROR`），旗標保持新值但記為未套用，再以同一個值呼叫會重試 |
 | `ViewerPeerLink.hostId`、`onDataChannel(handler)` | 收看端每條連線一個 link；`onDataChannel` 先重播已收到的頻道，再通知新到的（頻道 `binaryType` 已設為 `arraybuffer`） |
 | `sctpMaxMessageSize`、`getStats()` | 兩端都有：SCTP 單則上限（尚未協商為 null）；`getStats()` 只用來記錄 |
-| `HostPeerLink.path()`、`onPathChange(handler)` | 原片閘門（附錄 H）：讀承載 DataChannel 的 ICE transport 的 `getSelectedCandidatePair()`；ICE 連通且兩端都不是 `relay` ⇒ `direct`，讀不到或 ICE restart 中 ⇒ `unknown`。ICE 狀態改變、`selectedcandidatepairchange`、房主建立 restart offer 時通知 |
+| `HostPeerLink.path()`、`onPathChange(handler)` | TURN 閘門（附錄 H）：讀承載 DataChannel 的 ICE transport 的 `getSelectedCandidatePair()`；ICE 連通且兩端都不是 `relay` ⇒ `direct`，讀不到或 ICE restart 中 ⇒ `unknown`。ICE 狀態改變、`selectedcandidatepairchange`、房主建立 restart offer 時通知 |
 | `closed: AbortSignal` | 連線關閉或被新連線取代時 abort。ICE restart、Safari 模式重新協商沿用同一個 link |
 
-- 新連線的 `mediaPaused` 一律從 `false` 開始（第三層有畫面），由原片直送層在握手成功後才設 `true`；`pt-ctl` 斷線或逾時時原片直送層設回 `false`（附錄 F §2）。
+- 新連線的 `mediaPaused` 一律從 `false` 開始（第三層有畫面），由轉碼傳輸層在握手成功後才設 `true`；`pt-ctl` 斷線或逾時時轉碼傳輸層設回 `false`（附錄 F §2）。
 - `RtcPeerConnection` 介面因此多了 `createDataChannel`、`ondatachannel`、`sctpMaxMessageSize`、`selectedCandidatePairTypes()`、`onSelectedCandidatePairChange()`；fake 在 `common/data-channel-fake.ts`（`FakeRtcDataChannel`、`linkFakeChannels`）與 `rtc-fake.ts`（`dataChannels`、`fireDataChannel`）。
 
 ### 匯出位置（p2p/ 與 relay/ 的交付）
@@ -568,6 +569,6 @@ createViewerTransport({ ..., passthrough?: { onPeerLink(link: ViewerPeerLink): v
 - 單元測試用 `common/rtc-fake.ts` 的 `createFakePeerConnectionFactory()` 注入
   （testing.md），不依賴真實瀏覽器。
 
-## 10. 原片直送（ADR 0007，第一、二層）
+## 10. P2P 轉碼傳輸（ADR 0007，第二層）
 
-規格見 [passthrough.md](passthrough.md)（由 T-141～T-147 依序從 ADR 0007 附錄搬入；尚未搬入的部分以附錄為準）。本檔 §1～§9 描述的是第三層（即時編碼）。
+規格見 [passthrough.md](passthrough.md)（由 T-141～T-147 依序從 ADR 0007 附錄搬入；未被 T-150 取代的部分以附錄為準）。本檔 §1～§9 描述的是第三層（即時編碼）。

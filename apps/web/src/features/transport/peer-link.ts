@@ -1,5 +1,5 @@
 /**
- * 原片直送的傳輸層掛勾（streaming.md §9「原片直送掛勾」，ADR 0007 D10）。
+ * P2P 轉碼的傳輸層掛勾（streaming.md §9「P2P 轉碼掛勾」，ADR 0007 D10）。
  *
  * 只有 P2P 支援；`passthrough` 選項省略時傳輸層的行為與 T-141 之前完全相同
  * （不開 DataChannel、不呼叫掛勾）。轉發模式忽略這個選項。
@@ -14,6 +14,10 @@ export interface HostPeerLink {
   readonly control: RtcDataChannel;
   /** 在同一條連線上開一條新的 `pt-data`（可靠有序、`binaryType = 'arraybuffer'`）。 */
   openData(): RtcDataChannel;
+  /** 重建停滯的 SCTP 連線；同一收看者的一次連線只自動重建一次。 */
+  recoverDataChannels?(): boolean;
+  /** 自動重建後沿用較低的資料送出上限。 */
+  readonly recoveringDataChannels?: boolean;
   /**
    * 媒體暫停旗標（ADR 0007 附錄 C §5）：`true` 時兩個 sender 都 `replaceTrack(null)`，
    * 之後換片、播完重播、`setQuality`、重新協商都維持 null；`false` 時恢復當下的 track。
@@ -23,7 +27,7 @@ export interface HostPeerLink {
   readonly mediaPaused: boolean;
   /** SCTP 協商後的單則上限；尚未協商時為 null。 */
   readonly sctpMaxMessageSize: number | null;
-  /** 原片閘門（附錄 H）的記錄用；判斷一律用 `path`。 */
+  /** TURN 閘門（附錄 H）的記錄用；判斷一律用 `path`。 */
   getStats(): Promise<RTCStatsReport>;
   /** 目前的路徑（附錄 H）：ICE 連通且選中的 pair 兩端都不是 relay ⇒ `direct`；其他（含讀不到）⇒ `unknown`／`relay`。 */
   path(): "direct" | "relay" | "unknown";

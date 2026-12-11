@@ -54,6 +54,7 @@ export function fakeStore(opts: {
     },
     measuredVideoBitrate: null,
     startMonitor: () => {},
+    setMaxVideoBitrate: () => {},
     close: () => {},
     get onTooSlow() {
       return slowCb;
@@ -73,13 +74,11 @@ export function fakeStore(opts: {
 export const BELOW = {
   targetHeight: 16,
   level: "standard" as const,
-  allowOriginal: true,
   maxBitrate: 1_000,
 };
 export const ORIGINAL = {
   targetHeight: null,
   level: "source" as const,
-  allowOriginal: true,
   maxBitrate: 40e6,
 };
 

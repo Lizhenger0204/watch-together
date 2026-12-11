@@ -10,14 +10,14 @@ import {
 import { test } from "./room-pages";
 
 // BUG-006 真 Chrome E2E：雙水位配速（使用者決定 2026-12-02，附錄 C §4 條件 1）。
-// 素材每 4 秒交替高（約 260 kbps）低（約 50 kbps）碼率、總長 40 秒，上傳選 500 Mbps 確認不是被預算壓住：
+// 素材每 4 秒交替高低複雜度，量測轉碼輸出的局部位元率、總長 40 秒，上傳選 500 Mbps 確認不是被預算壓住：
 // 1. 起播達 4 秒門檻才現新畫面；
 // 2. 低於 10 秒快速補到 10 秒；
 // 3. 10～20 秒穩態在高、低碼率段都依局部位元率 b_k 的 1.0 倍送，持續有請求、影格與媒體進度；
 // 4. 房主暫停讓超前量漲到上限 LEAD_S（20 秒，離片尾仍有未送段）後確實停送。
 // 全程斷言零重疊請求、沒有 silent 與任何非預期降層。
 
-test("原片直送雙水位：快速補、穩態高低碼率段 1.0 × b_k、觸及上限停送，起播先有 4 秒", async ({
+test("轉碼雙水位：快速補、穩態高低碼率段 1.0 × b_k、觸及上限停送，起播先有 4 秒", async ({
   newRoomPage,
 }, testInfo) => {
   test.setTimeout(120_000);
@@ -40,7 +40,7 @@ test("原片直送雙水位：快速補、穩態高低碼率段 1.0 × b_k、觸
     },
   );
   await joinAndWatch(viewer, invite, "朋友甲");
-  await expect(viewer.getByTestId("viewer-tier")).toHaveText("原片直送", {
+  await expect(viewer.getByTestId("viewer-tier")).toHaveText("轉碼", {
     timeout: 20_000,
   });
   await expectSynced(host, viewer, 20_000);
@@ -71,7 +71,7 @@ test("原片直送雙水位：快速補、穩態高低碼率段 1.0 × b_k、觸
   const steadyTrace = await readRateTrace(viewer);
   await video.screenshot({ path: testInfo.outputPath("steady.png") });
   const steadyEnd = steadyTrace.samples.length;
-  await expect(viewer.getByTestId("viewer-tier")).toHaveText("原片直送");
+  await expect(viewer.getByTestId("viewer-tier")).toHaveText("轉碼");
 
   // 分區 3（> 20 秒上限停送）：房主暫停，讓穩態續送到上限 LEAD_S（20 秒），確認還沒到片尾就停送。
   const high = leadSeconds(steadyTrace.bitrate);
@@ -89,7 +89,7 @@ test("原片直送雙水位：快速補、穩態高低碼率段 1.0 × b_k、觸
   const atPause = await readRateTrace(viewer);
   const capSample = atPause.samples.at(-1)!;
   await viewer.waitForTimeout(3_000);
-  await expect(viewer.getByTestId("viewer-tier")).toHaveText("原片直送");
+  await expect(viewer.getByTestId("viewer-tier")).toHaveText("轉碼");
 
   const paused = await readRateTrace(viewer);
   await video.screenshot({ path: testInfo.outputPath("paused.png") });
@@ -129,8 +129,11 @@ test("原片直送雙水位：快速補、穩態高低碼率段 1.0 × b_k、觸
     3,
     true,
   ).filter((w) => w.steady);
-  const hi = windows.filter((w) => w.localBps >= 180_000);
-  const lo = windows.filter((w) => w.localBps > 0 && w.localBps <= 90_000);
+  const minBps = Math.min(...windows.map((w) => w.localBps));
+  const maxBps = Math.max(...windows.map((w) => w.localBps));
+  const hi = windows.filter((w) => w.localBps >= maxBps * 0.9);
+  const lo = windows.filter((w) => w.localBps <= minBps * 1.1);
+  expect(maxBps).toBeGreaterThan(minBps * 1.5);
   const mean = (list: typeof windows) =>
     list.reduce((sum, w) => sum + w.ratio, 0) / Math.max(1, list.length);
   console.log(

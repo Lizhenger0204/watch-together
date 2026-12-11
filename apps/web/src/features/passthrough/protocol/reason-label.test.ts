@@ -7,7 +7,7 @@ import {
 
 describe("fallbackReasonLabel", () => {
   it("maps known fallback reasons to Traditional Chinese explanations", () => {
-    expect(fallbackReasonLabel("no-source")).toBe("片源不支援原片直送");
+    expect(fallbackReasonLabel("no-source")).toBe("片源不支援轉碼");
     expect(fallbackReasonLabel("budget")).toBe("房主上傳頻寬預算不足");
     expect(fallbackReasonLabel("codec")).toBe("收看端不支援片源編碼");
     expect(fallbackReasonLabel("relay")).toBe("經中繼伺服器連線");

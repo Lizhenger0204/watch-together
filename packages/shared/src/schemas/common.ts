@@ -154,8 +154,8 @@ export const memberStatusSchema = z.object({
   bitrateKbps: z.number().min(0).optional(),
   rttMs: z.number().min(0).optional(),
   packetLoss: z.number().min(0).max(1).optional(),
-  /** 原片直送（ADR 0007）的層級；選填，舊版略過。 */
-  tier: z.enum(["passthrough", "transcode", "live"]).optional(),
+  /** P2P 播放層級（ADR 0007）。 */
+  tier: z.enum(["transcode", "live"]).optional(),
   /** 收看端相對房主的偏差（毫秒，正值＝超前）。 */
   driftMs: z.number().min(-600_000).max(600_000).optional(),
   /** 最近一次連線失敗的原因（BUG-007）；選填，舊版略過。 */

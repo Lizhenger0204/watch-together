@@ -26,7 +26,6 @@ const idle = {
   pendingQuality: null,
   encoderLagging: false,
   safariMode: false,
-  passthrough: false,
   actualSendBps: null,
 };
 

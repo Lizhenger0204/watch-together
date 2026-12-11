@@ -8,8 +8,8 @@ import {
 } from "./passthrough-room";
 import { test } from "./room-pages";
 
-// T-142（ADR 0007 第一層）：房主開「原片直送（實驗）」後，收看端用 MSE 播放原片，並對房主同步。
-test("原片直送：收看端以 MSE 播放並與房主同步，跳轉 5 秒內恢復，中途加入也同步", async ({
+// P2P 第二層：收看端用 MSE 播放轉碼片段，並與房主同步。
+test("P2P 轉碼：收看端以 MSE 播放並與房主同步，跳轉 5 秒內恢復，中途加入也同步", async ({
   newRoomPage,
 }) => {
   test.setTimeout(120_000);

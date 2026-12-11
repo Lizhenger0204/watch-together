@@ -6,14 +6,10 @@ import {
 import type { HostSession } from "./host-session";
 import type {
   FallbackNotice,
-  PassthroughSwitchProps,
-} from "./PassthroughSwitch";
+  P2PStreamSettingsProps,
+} from "./P2PStreamSettings";
 
-/**
- * 把房主的 `<video>` 與目前片源檔交給原片直送／轉碼引擎，並組出開關的 props。
- * T-152：不論「原片直送」開關開或關，P2P 一律分析片源（傳輸層也一律開 DataChannel）；
- * 開關關閉時只是不送原片，照樣走第二層。轉發模式用不到，不分析。
- */
+/** 把 P2P 片源交給轉碼引擎，供房主頁面顯示傳輸狀態。 */
 export function usePassthroughHost(
   host: HostSession,
   source: {
@@ -21,14 +17,12 @@ export function usePassthroughHost(
     videoKey: number;
     file: File | null;
   },
-  enabled: boolean,
   p2p: boolean,
-  idle: boolean,
   members: readonly { memberId: string; nickname: string }[],
 ): {
-  switchProps: PassthroughSwitchProps;
+  streamSettings: P2PStreamSettingsProps;
   tierLabels: Record<string, string>;
-  /** 第一、二層最近 3 秒實際交給 pt-data 的總位元率（bps，全部收看者）；沒有連線時 null。 */
+  /** 第二層最近 3 秒實際交給 pt-data 的總位元率（bps，全部收看者）；沒有連線時 null。 */
   sentBps: number | null;
 } {
   const engine = host.passthrough;
@@ -51,17 +45,13 @@ export function usePassthroughHost(
     // 經 TURN（附錄 H）：「中繼・轉碼 1080P」「中繼・即時轉播 1080P（原因）」；判斷只在房主本機。
     const relay = view.relayed[memberId];
     const name =
-      tier === "passthrough"
-        ? "原片直送"
-        : tier === "transcode"
-          ? "轉碼"
-          : tier === "live"
-            ? "即時轉播"
-            : enabled
-              ? "原片直送準備中"
-              : "轉碼準備中";
+      tier === "transcode"
+        ? "轉碼"
+        : tier === "live"
+          ? "即時轉播"
+          : "轉碼準備中";
     const base =
-      relay === undefined || tier === "passthrough" || tier === "pending"
+      relay === undefined || tier === "pending"
         ? name
         : `中繼・${name}${relay ? ` ${relay}` : ""}`;
     const rawReason = tier === "live" ? view.reasons[memberId] : undefined;
@@ -86,15 +76,12 @@ export function usePassthroughHost(
       fallbackNotices.push({ memberId, nickname, reason });
     }
   }
-  const switchProps: PassthroughSwitchProps = {
-    on: enabled,
-    disabled: !idle,
+  const streamSettings: P2PStreamSettingsProps = {
     analyzing: view.analyzing,
     sourceIssue: view.sourceIssue,
     audioNotice: view.audioNotice,
     fallbackNotices,
     transcodeIssue: view.transcodeIssue,
-    onChange: (on) => host.setPassthrough(on),
     uploadBps: view.uploadBps,
     onUploadChange: (bps) => host.setPassthroughUploadBps(bps),
     waitingNames: view.waiting
@@ -107,5 +94,5 @@ export function usePassthroughHost(
     swarmOn,
     onSwarmChange: (on) => host.setSwarm(on),
   };
-  return { switchProps, tierLabels, sentBps: view.sentBps };
+  return { streamSettings, tierLabels, sentBps: view.sentBps };
 }

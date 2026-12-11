@@ -15,7 +15,7 @@ describe("member:status 轉送", () => {
       type: "member:status",
       state: "playing",
       bitrateKbps: 15000,
-      tier: "passthrough",
+      tier: "transcode",
       driftMs: -12.5,
       secret: "不轉",
     });
@@ -29,7 +29,7 @@ describe("member:status 轉送", () => {
           bitrateKbps: 15000,
           rttMs: undefined,
           packetLoss: undefined,
-          tier: "passthrough",
+          tier: "transcode",
           driftMs: -12.5,
           reason: undefined,
           retry: undefined,

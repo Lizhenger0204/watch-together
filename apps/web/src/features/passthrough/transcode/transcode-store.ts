@@ -1,6 +1,5 @@
 /**
  * 第二層的片段倉庫（ADR 0007 D6、附錄 F §2）：影像來自 `SlotEncoder`，音訊沿用原片的段。
- * 介面與原片的 `SegmentStore` 相同，房主協定 session 不必分辨。
  *
  * - 轉碼不保證可重現：已公布的段被清出快取後若又被要，重新轉碼會得到不同位元組，所以要開新的
  *   config（`onRegenerate`），收看端在下一次定位時切換。
@@ -10,7 +9,7 @@
  */
 import { initSegment } from "../fmp4/init";
 import { mediaSegment, type MuxSample } from "../fmp4/segment";
-import type { PackagedSegment, SegmentStore } from "../host/segment-store";
+import type { PackagedSegment, TrackSegmentStore } from "../host/segment-store";
 import type { SourceModel } from "../host/source-model";
 import { PIECE_BYTES } from "../protocol/constants";
 import { pieceHashes } from "../segment/package";
@@ -95,7 +94,7 @@ export class TranscodeStore {
   constructor(
     private readonly model: SourceModel,
     readonly target: TranscodeTarget,
-    private readonly original: SegmentStore,
+    private readonly audio: TrackSegmentStore | null,
     private readonly now: () => number = () => performance.now(),
     encoder?: SlotEncoder,
   ) {
@@ -109,12 +108,12 @@ export class TranscodeStore {
   }
 
   tracks(): (0 | 1)[] {
-    return this.original.tracks();
+    return this.audio ? [0, 1] : [0];
   }
 
   /** 影像：已轉好（公布過）的段才有大小；沒轉好時 0（不會被要）。 */
   size(track: 0 | 1, index: number): number {
-    if (track === 1) return this.original.size(1, index);
+    if (track === 1) return this.audio?.size(index) ?? 0;
     return this.cache.get(index)?.bytes.byteLength ?? 0;
   }
 
@@ -176,7 +175,8 @@ export class TranscodeStore {
 
   init(track: 0 | 1): Promise<PackagedSegment> {
     if (this.closed) return Promise.reject(new EncoderClosedError());
-    if (track === 1) return this.original.init(1);
+    if (track === 1)
+      return this.audio?.init() ?? Promise.reject(new RangeError("沒有音軌"));
     if (this.initSegmentCache) return Promise.resolve(this.initSegmentCache);
     this.initPending ??= this.buildInit().finally(() => {
       this.initPending = null;
@@ -211,7 +211,10 @@ export class TranscodeStore {
     opts?: { prefetch?: boolean },
   ): Promise<PackagedSegment> {
     if (this.closed) return Promise.reject(new EncoderClosedError());
-    if (track === 1) return this.original.segment(1, index);
+    if (track === 1)
+      return (
+        this.audio?.segment(index) ?? Promise.reject(new RangeError("沒有音軌"))
+      );
     const prefetch = opts?.prefetch === true;
     if (!prefetch) this.focusIndex = index;
     const hit = this.cache.get(index);
@@ -329,7 +332,7 @@ export class TranscodeStore {
     this.recordRate(
       rows[index]![1] - rows[index]![0],
       bytes.byteLength,
-      this.original.size(1, index),
+      this.size(1, index),
     );
     this.evict(index);
     return packaged;

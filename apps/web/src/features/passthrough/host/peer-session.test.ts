@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { decodeFrame } from "../protocol/frame";
 import type { HostMessage, ViewerMessage } from "../protocol/messages";
-import { HOST_TIMEOUTS, type PeerSource } from "./peer-session";
+import { HOST_TIMEOUTS } from "./peer-session";
 import {
   fixture,
   flush,
@@ -29,7 +29,7 @@ describe("HostPeerSession (appendix B §4, F §2, H)", () => {
     expect(types(h.received)).toEqual(["probe", "config", "segtable"]);
     const config = h.received[1] as Extract<HostMessage, { type: "config" }>;
     expect(config).toMatchObject({
-      tier: "passthrough",
+      tier: "transcode",
       chunk: 65536,
       offset: expect.any(Number),
     });
@@ -37,7 +37,7 @@ describe("HostPeerSession (appendix B §4, F §2, H)", () => {
     await until(h.received, "position");
     await until(h.received, "seg");
     expect(h.paused).toEqual([true]);
-    expect(h.tiers).toEqual(["passthrough"]);
+    expect(h.tiers).toEqual(["transcode"]);
   });
 
   it("replies with the same position for a repeated ready without restarting media", async () => {
@@ -66,7 +66,6 @@ describe("HostPeerSession (appendix B §4, F §2, H)", () => {
         targetHeight: 1080,
         maxBitrate: 25_000_000,
         level: "source",
-        allowOriginal: true,
       });
       await host.setFile(fixture("h264-2160p-aac.mp4"));
       const h = harness();
@@ -100,12 +99,12 @@ describe("HostPeerSession (appendix B §4, F §2, H)", () => {
       epoch: 2,
       until: 10.25,
     });
-    expect(h.tiers).toEqual(["passthrough"]);
+    expect(h.tiers).toEqual(["transcode"]);
   });
 
   it("sends transcode viewers playback state for their own configuration", async () => {
     const h = harness();
-    h.session.setSource({ ...(await source()), tier: "transcode", config: 2 });
+    h.session.setSource({ ...(await source()), config: 2 });
     h.send(hello);
     h.send({ type: "probeResult", config: 2, video: true, audio: true });
     await until(h.received, "config");
@@ -125,23 +124,6 @@ describe("HostPeerSession (appendix B §4, F §2, H)", () => {
     expect(h.state.config).toBe(1);
   });
 
-  it("switches to the affordable transcode source without falling back to RTP", async () => {
-    const original = await source();
-    const transcode: PeerSource = { ...original, tier: "transcode", config: 2 };
-    const h = harness("direct", (session) =>
-      session.currentSource === transcode ? 8_000_000 : transcode,
-    );
-    h.session.setSource(original);
-    h.send(hello);
-    h.send({ type: "probeResult", config: 1, video: true, audio: true });
-    expect(h.received.at(-1)).toMatchObject({ type: "probe", config: 2 });
-    h.send({ type: "probeResult", config: 2, video: true, audio: true });
-    await until(h.received, "segtable");
-    h.send({ type: "ready", config: 2, epoch: 1 });
-    expect(h.tiers).toEqual(["transcode"]);
-    expect(h.paused).toEqual([true]);
-  });
-
   it("packages and announces uncached transcode video at a late join position", async () => {
     const original = await source("h264-gop2-30s-aac.mp4");
     const h = harness();
@@ -150,7 +132,6 @@ describe("HostPeerSession (appendix B §4, F §2, H)", () => {
     h.session.setSource({
       ...original,
       config: 2,
-      tier: "transcode",
       store: {
         tracks: () => store.tracks(),
         size: (track, index) => (track === 0 ? 0 : store.size(track, index)),
@@ -179,7 +160,6 @@ describe("HostPeerSession (appendix B §4, F §2, H)", () => {
     h.session.setSource({
       ...original,
       model: { ...original.model, bitrate: 40_000_000 },
-      tier: "transcode",
       config: 2,
       bitrate: 8_128_000,
     });
@@ -187,7 +167,6 @@ describe("HostPeerSession (appendix B §4, F §2, H)", () => {
     h.send({ type: "probeResult", config: 2, video: true, audio: true });
     await until(h.received, "segtable");
     expect(h.received.find((m) => m.type === "config")).toMatchObject({
-      tier: "transcode",
       bitrate: 8_128_000,
     });
     h.send({ type: "ready", config: 2, epoch: 1 });
@@ -201,7 +180,7 @@ describe("HostPeerSession (appendix B §4, F §2, H)", () => {
 
   it("lets a transcode viewer participate in room waits after alignment", async () => {
     const h = harness();
-    h.session.setSource({ ...(await source()), tier: "transcode", config: 2 });
+    h.session.setSource({ ...(await source()), config: 2 });
     h.send(hello);
     h.send({ type: "probeResult", config: 2, video: true, audio: true });
     await until(h.received, "segtable");

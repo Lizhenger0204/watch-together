@@ -1,15 +1,15 @@
 /**
- * 房主端原片直送引擎的視圖型別與執行環境預設值：從 `engine.ts` 拆出，維持單檔精簡。
+ * 房主端P2P 轉碼引擎的視圖型別與執行環境預設值：從 `engine.ts` 拆出，維持單檔精簡。
  */
 import type { TranscodeIssue } from "../transcode/manager";
 import type { HostStateEnv } from "./host-state";
 
-export type MemberTier = "pending" | "passthrough" | "transcode" | "live";
+export type MemberTier = "pending" | "transcode" | "live";
 
 export interface PassthroughHostView {
   /** 片源分析中。 */
   analyzing: boolean;
-  /** 片源不能原片直送的原因（全房走第三層）；null = 可以或沒有片源。 */
+  /** 片源不能P2P 轉碼的原因（全房走第三層）；null = 可以或沒有片源。 */
   sourceIssue: string | null;
   /** 有音軌但不支援，只送影像（ADR D5）。 */
   audioNotice: string | null;

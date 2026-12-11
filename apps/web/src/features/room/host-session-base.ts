@@ -6,7 +6,6 @@ import {
 } from "@project/shared";
 import { SignalTimeoutError } from "../../lib/signal";
 import {
-  passthroughPreference,
   passthroughUploadPreference,
   swarmPreference,
 } from "../../lib/storage";
@@ -78,8 +77,7 @@ export abstract class HostSessionBase {
   protected abstract readonly encoderHealth: SenderStats;
   /** Safari 模式（streaming.md §2）：只在房主本機，建立傳輸時帶入，切換時套用到現有傳輸。 */
   protected safariMode = false;
-  protected passthroughOn = passthroughPreference.get();
-  /** 原片直送引擎（docs/specs/passthrough.md）；房間頁把房主 `<video>` 與片源檔交給它。 */
+  /** P2P 轉碼引擎（docs/specs/passthrough.md）；房間頁把房主 `<video>` 與片源檔交給它。 */
   readonly passthrough = (() => {
     const engine = new PassthroughHost();
     engine.setUploadBps(passthroughUploadPreference.get() * 1e6);
@@ -118,18 +116,7 @@ export abstract class HostSessionBase {
     this.publish();
   }
 
-  /**
-   * 原片直送（實驗）開關：pt-ctl 要在第一次 offer 前建立，所以只在沒有直播傳輸時切換，
-   * 下一次開播（或切模式重建傳輸）才生效。
-   */
-  setPassthrough(on: boolean): void {
-    if (this.destroyed || this.transport || this.passthroughOn === on) return;
-    this.passthroughOn = on;
-    passthroughPreference.set(on);
-    this.publish();
-  }
-
-  /** 房主調整原片直送的上傳頻寬（bit/s），同步存進 localStorage。 */
+  /** 房主調整P2P 的上傳頻寬（bit/s），同步存進 localStorage。 */
   setPassthroughUploadBps(bps: number): void {
     if (this.destroyed || !(bps > 0)) return;
     passthroughUploadPreference.set(Math.round(bps / 1e6));
@@ -165,22 +152,19 @@ export abstract class HostSessionBase {
   }
 
   /**
-   * 原片直送引擎的房間畫質（passthrough-transcode.md §1）：解析後的目標加上畫質等級與開關。
-   * 開關只能在沒有直播傳輸時切換，下一次建立傳輸時隨這裡生效。
+   * P2P 轉碼引擎的房間畫質（passthrough-transcode.md §1）：解析後的目標加上畫質等級。
    */
   protected roomTarget(target: EncodingTarget): RoomTarget {
     return {
       ...target,
       level: this.quality.level,
-      allowOriginal: this.passthroughOn,
     };
   }
 
-  /** 開播前每位收看者的預估上傳（bps，quality-levels.md §4；是否送原片與選層同一個判斷）。 */
+  /** 開播前每位收看者的預估上傳（bps，quality-levels.md §4）。 */
   uploadEstimate(): number {
     return perViewerUploadEstimate(
       this.roomTarget(this.encodingTarget()),
-      this.passthrough.sourceVideo,
       this.source.bitrate,
       this.source.height ?? null,
     );
@@ -277,7 +261,7 @@ export abstract class HostSessionBase {
       mode: this.mode,
       quality: (this.appliedTarget = this.encodingTarget()),
       safariMode: this.safariMode,
-      // T-152：P2P 模式一律建立 DataChannel，開關關閉時走第二層轉碼而不送原片。
+      // T-150：P2P 模式一律建立 DataChannel，先試第二層轉碼。
       passthrough: this.mode === "p2p" ? this.passthrough.hook : undefined,
       roomId: this.options.roomId,
       token: this.options.token,

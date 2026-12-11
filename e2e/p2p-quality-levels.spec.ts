@@ -2,14 +2,14 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { expect, type Page } from "@playwright/test";
 import { submitJoin } from "./join-room";
+import { observeVideoSegments, videoSegments } from "./passthrough-fps";
 import { observePeers } from "./p2p-media";
-import { enablePtDebug, joinAndWatch } from "./passthrough-room";
+import { enablePtDebug, hostRoom, joinAndWatch } from "./passthrough-room";
 import { setRoomQuality } from "./passthrough-traffic";
 import { test } from "./room-pages";
 
-// T-151＋T-152 真 Chrome E2E：
-// 1. T-152：原片直送開關關閉時不送原片，但仍走第二層轉碼（WebCodecs＋DataChannel＋MSE），房主顯示實際送出 Mbps。
-// 2. T-152＋T-151：開關關閉且第二層不可用時退到第三層，SDP 帶入解析度保底下限並回報即時送出 Mbps；
+// 房間畫質的 Chrome E2E：驗證原片轉碼、即時轉播下限與各畫質等級。
+// 第二層不可用時退到第三層，SDP 帶入解析度保底下限並回報即時送出 Mbps；
 //    直播中改到「原片」（4K）時同一條連線重新協商，下限換成 9000 kbps。
 // 3. T-151：四個畫質等級（最低／標準／高／超高畫質）在 WebCodecs quantizer 下輸出位元率隨等級遞增。
 
@@ -19,7 +19,7 @@ const clip4k = [
   ),
 ];
 
-async function createHostWithoutPassthroughSwitch(
+async function createHost(
   host: Page,
   fixtureRelPath: string,
   beforeLive?: () => Promise<void>,
@@ -30,17 +30,13 @@ async function createHostWithoutPassthroughSwitch(
   const code = host.getByTestId("invite-code");
   await expect(code).toHaveText(/^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
   const invite = await code.innerText();
-  // 確認「原片直送」開關維持關閉（預設）。
-  await expect(
-    host.getByRole("checkbox", { name: /原片直送/ }),
-  ).not.toBeChecked();
+  if (beforeLive) await beforeLive();
   await host
     .getByLabel("選擇影片")
     .setInputFiles(
       fileURLToPath(new URL(`./fixtures/${fixtureRelPath}`, import.meta.url)),
     );
   await expect(host.getByText("檢查通過，可以播放。")).toBeVisible();
-  if (beforeLive) await beforeLive();
   await host.locator("video").evaluate((v: HTMLVideoElement) => {
     v.loop = true;
   });
@@ -50,7 +46,7 @@ async function createHostWithoutPassthroughSwitch(
   return invite;
 }
 
-test("T-152：原片直送開關關閉時即使房間畫質選「原片」也不送原片，走第二層轉碼並顯示即時送出 Mbps", async ({
+test("原片等級沿用片源解析度與 FPS，受原片位元率上限約束並顯示實際上傳", async ({
   newRoomPage,
 }) => {
   test.setTimeout(120_000);
@@ -58,23 +54,33 @@ test("T-152：原片直送開關關閉時即使房間畫質選「原片」也不
   await Promise.all([host, viewer].map(observePeers));
   await enablePtDebug({ host, viewer });
 
-  const invite = await createHostWithoutPassthroughSwitch(
-    host,
-    "passthrough/h264-2160p-8s-aac.mp4",
-    async () => {
-      // 把解析度與畫質等級都調到「原片」：開關關閉下仍不可送第一層原片，必須走第二層轉碼。
-      await host.getByRole("button", { name: /^畫質/ }).click();
-      const panel = host.getByRole("dialog", { name: "畫質" });
-      await panel.getByLabel("解析度").press("End");
-      await panel.getByLabel("畫質等級").press("End");
-      await expect(panel.getByLabel("畫質等級")).toHaveAttribute(
-        "aria-valuetext",
-        /^原片/,
-      );
-      await host.keyboard.press("Escape");
-    },
+  await observeVideoSegments(viewer);
+  const originalClip = "passthrough/h264-2160p-8s-aac.mp4";
+  const invite = await createHost(host, originalClip, () =>
+    setRoomQuality(host, { level: "原片", height: "1080P", fps: "24 FPS" }),
   );
-
+  const originalBytes = [
+    ...readFileSync(new URL(`./fixtures/${originalClip}`, import.meta.url)),
+  ];
+  const source = await host.evaluate(async (input) => {
+    const url = "/src/features/passthrough/host/source-model.ts";
+    const { openSource } = (await import(
+      /* @vite-ignore */ url
+    )) as typeof import("../apps/web/src/features/passthrough/host/source-model");
+    const result = await openSource(new Blob([new Uint8Array(input)]));
+    if (!result.ok) throw new Error(result.reason);
+    const { timeline, video } = result.model;
+    const seconds = timeline.interval.end - timeline.interval.start;
+    const videoBps =
+      (video.samples.reduce((sum, sample) => sum + sample.size, 0) * 8) /
+      seconds;
+    const videoTicks = video.samples.reduce(
+      (sum, sample) => sum + sample.duration,
+      0,
+    );
+    const videoDuration = videoTicks / video.timescale;
+    return { fps: video.frameRate, videoBps, videoDuration, seconds };
+  }, originalBytes);
   await joinAndWatch(viewer, invite, "朋友甲");
   await expect(viewer.getByTestId("viewer-tier")).toHaveText("轉碼", {
     timeout: 20_000,
@@ -89,6 +95,25 @@ test("T-152：原片直送開關關閉時即使房間畫質選「原片」也不
     .toMatchObject({ mse: true, height: 2160 });
   await expect(host.getByText(/轉碼・/)).toBeVisible({ timeout: 15_000 });
 
+  await expect
+    .poll(
+      async () =>
+        (await videoSegments(viewer)).reduce(
+          (sum, segment) => sum + segment.ticks,
+          0,
+        ) / 90_000,
+    )
+    .toBeGreaterThanOrEqual(source.videoDuration - 0.01);
+  const segments = await videoSegments(viewer);
+  const frames = segments.reduce((n, segment) => n + segment.frames, 0);
+  const duration =
+    segments.reduce((n, segment) => n + segment.ticks, 0) / 90_000;
+  expect(frames / duration).toBeCloseTo(source.fps, 0);
+  const videoBytes = segments.reduce((sum, segment) => sum + segment.bytes, 0);
+  expect((videoBytes * 8) / source.seconds).toBeLessThanOrEqual(
+    source.videoBps,
+  );
+
   // 房主畫質面板顯示即時實際送出位元率。
   await host.getByRole("button", { name: /^畫質/ }).click();
   const panel = host.getByRole("dialog", { name: "畫質" });
@@ -98,7 +123,37 @@ test("T-152：原片直送開關關閉時即使房間畫質選「原片」也不
   );
 });
 
-test("T-152＋T-151：原片直送關閉且第二層不可用時退到第三層，SDP 帶 1080P 保底下限、顯示實際上傳，直播中改原片重新協商成 4K 下限", async ({
+test("原片等級在變動位元率的高複雜度片段維持轉碼", async ({ newRoomPage }) => {
+  test.setTimeout(120_000);
+  const [host, viewer] = await Promise.all([newRoomPage(), newRoomPage()]);
+  await enablePtDebug({ host, viewer });
+  const localPath =
+    process.env.T150_VBR_FILE ??
+    fileURLToPath(
+      new URL("./fixtures/passthrough/h264-vbr-40s-aac.mp4", import.meta.url),
+    );
+  const invite = await hostRoom(host, {
+    localPath,
+    quality: { level: "原片" },
+  });
+  await joinAndWatch(viewer, invite, "朋友甲");
+  await host.locator("video").evaluate((video: HTMLVideoElement) => {
+    video.currentTime = 30.2;
+  });
+  await expect
+    .poll(
+      () =>
+        viewer.locator("video").evaluate((video: HTMLVideoElement) => ({
+          advanced: video.currentTime > 34 && !video.paused,
+          mse: video.src.startsWith("blob:") && video.srcObject === null,
+        })),
+      { timeout: 20_000 },
+    )
+    .toEqual({ advanced: true, mse: true });
+  await expect(viewer.getByTestId("viewer-tier")).toHaveText("轉碼");
+});
+
+test("T-151：第二層不可用時退到第三層，SDP 帶 1080P 保底下限、顯示實際上傳，直播中改原片重新協商成 4K 下限", async ({
   newRoomPage,
 }) => {
   test.setTimeout(120_000);
@@ -109,10 +164,7 @@ test("T-152＋T-151：原片直送關閉且第二層不可用時退到第三層�
   });
   await enablePtDebug({ host, viewer });
 
-  const invite = await createHostWithoutPassthroughSwitch(
-    host,
-    "h264-2160p-aac.mp4",
-  );
+  const invite = await createHost(host, "h264-2160p-aac.mp4");
   await viewer.goto("/");
   const join = viewer
     .locator("form")
@@ -194,7 +246,7 @@ test("T-151：WebCodecs 四個畫質等級（最低／標準／高／超高畫�
     const { openSource } = (await load(
       "/src/features/passthrough/host/source-model.ts",
     )) as typeof import("../apps/web/src/features/passthrough/host/source-model");
-    const { SegmentStore } = (await load(
+    const { audioSegments } = (await load(
       "/src/features/passthrough/host/segment-store.ts",
     )) as typeof import("../apps/web/src/features/passthrough/host/segment-store");
     const { TranscodeStore } = (await load(
@@ -203,7 +255,7 @@ test("T-151：WebCodecs 四個畫質等級（最低／標準／高／超高畫�
     const opened = await openSource(new Blob([new Uint8Array(data)]));
     if (!opened.ok) throw new Error(opened.reason);
     const model = opened.model;
-    const original = new SegmentStore(model);
+    const original = audioSegments(model);
     // 與 shared 的 QUALITY_LEVEL_QP、1080P 參考位元率相同（頁面內不載入 shared）。
     const qps = { low: 32, standard: 26, high: 22, ultra: 18 } as const;
     const refs = {

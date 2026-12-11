@@ -49,7 +49,6 @@ it("逐段小幅上升（每段 < 15%）累積超過上次分配 15%：重新分
     host.setRoomTarget({
       targetHeight: 720,
       level: "standard",
-      allowOriginal: true,
       maxBitrate: 4e6,
     });
     await host.setFile(fixture("h264-2160p-aac.mp4"));
@@ -86,7 +85,6 @@ it("試轉期間把上傳從 100 改成 20 Mbps：第一份第二層設定用新
     host.setRoomTarget({
       targetHeight: 2160,
       level: "standard",
-      allowOriginal: false,
       maxBitrate: 20e6,
     });
     await host.setFile(fixture("h264-2160p-aac.mp4"));
@@ -103,18 +101,21 @@ it("試轉期間把上傳從 100 改成 20 Mbps：第一份第二層設定用新
   }
 });
 
-it("兩次取樣之間開了又關的資料頻道：已交給頻道的原片照樣算進實際上傳", async () => {
+it("兩次取樣之間開了又關的資料頻道：已交給頻道的轉碼片段照樣算進實際上傳", async () => {
   let now = 0;
   const ticks: (() => void)[] = [];
-  const host = new PassthroughHost({
-    ...realEnv(),
-    now: () => now,
-    setInterval: (tick, ms) => {
-      if (ms === 1000) ticks.push(tick);
-      return tick;
+  const host = new PassthroughHost(
+    {
+      ...realEnv(),
+      now: () => now,
+      setInterval: (tick, ms) => {
+        if (ms === 1000) ticks.push(tick);
+        return tick;
+      },
+      clearInterval: () => {},
     },
-    clearInterval: () => {},
-  });
+    () => fakeStore({}).store,
+  );
   try {
     host.setRoomTarget(ORIGINAL);
     await host.setFile(fixture("h264-gop2-30s-aac.mp4"));
@@ -123,7 +124,7 @@ it("兩次取樣之間開了又關的資料頻道：已交給頻道的原片照�
     host.hook.onPeerLink(keeper.link);
     ticks.forEach((tick) => tick()); // 起點
     const { h, config } = await joinViewer(host);
-    expect(config.tier).toBe("passthrough");
+    expect(config.tier).toBe("transcode");
     h.send({ type: "ready", config: config.config, epoch: 1 });
     const position = await waitFor(h.received, "position");
     for (const [reqId, index] of [null, position.entry].entries())
