@@ -123,7 +123,7 @@ describe("畫質檔位（streaming.md §2，T-151）", () => {
     });
   });
 
-  test("T-154：等級上限 = min(原片 × 百分比, 換算表)，量不到原片時只用換算表", () => {
+  test("T-154：等級上限 = min(原片 × 百分比, 換算表) − 音軌，量不到原片時只用換算表", () => {
     expect(QUALITY_LEVEL_SOURCE_SHARE).toEqual({
       low: 0.3,
       standard: 0.45,
@@ -142,6 +142,9 @@ describe("畫質檔位（streaming.md §2，T-151）", () => {
     // 百分比套影音合計：影像扣掉音軌；音軌本身就超過時只剩 1 bps。
     expect(levelBitrateCap(1080, "standard", 10e6, 500_000)).toBe(4_000_000);
     expect(levelBitrateCap(1080, "low", 1e6, 400_000)).toBe(1);
+    // 換算表也套影音合計（審查第 2 輪：720P 5.1 音軌 0.75 Mbps，表 2 Mbps 較小時影像只剩 1.25 Mbps）。
+    expect(levelBitrateCap(720, "low", 10.83e6, 750_000)).toBe(1_250_000);
+    expect(levelBitrateCap(1080, "standard", null, 500_000)).toBe(7_500_000);
     for (const unknown of [null, 0, -1, Number.NaN, Infinity])
       expect(levelBitrateCap(1080, "standard", unknown)).toBe(
         bitrateForLevel(1080, "standard"),
@@ -165,9 +168,14 @@ describe("畫質檔位（streaming.md §2，T-151）", () => {
     expect(
       resolveQuality({ height: 1080, level: "standard", fps: 30 }, 2.5e6, 1080),
     ).toMatchObject({ maxBitrate: 3_000_000, minBitrate: 3_000_000 });
-    // 量不到原片位元率：只用換算表（T-151 的值）
+    // 量不到原片位元率：只用換算表（T-151 的值；第三層換算表仍是影像編碼上限）
     expect(
       resolveQuality({ height: 1080, level: "standard", fps: 30 }, null, 1080)
+        .maxBitrate,
+    ).toBe(8_000_000);
+    // 換算表較小時第三層影像取換算表（不扣音訊）：1080P 40 Mbps 標準 → 8 Mbps
+    expect(
+      resolveQuality({ height: 1080, level: "standard", fps: 30 }, 40e6, 1080)
         .maxBitrate,
     ).toBe(8_000_000);
   });

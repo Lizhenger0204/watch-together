@@ -23,6 +23,11 @@ export const QP_GUARD = {
   hardMaxQp: 51,
   /** `variable` 重轉時目標位元率的下限（bps）；到了就不再重轉（片段預算盡力而為，T-154）。 */
   minVbr: 100_000,
+  /**
+   * 重轉後大小仍 > 上一次 × 此值，視為「再調也縮不了」（每格固定開銷占大半等），
+   * 停止重轉，之後的段在同一 QP（或更低目標）以上也不重轉（T-154，免得白白重轉拖慢試轉）。
+   */
+  ineffectiveShrink: 0.9,
 } as const;
 
 /**
@@ -53,6 +58,8 @@ export class RateGuard {
   private recentRates: number[] = [];
   /** 最近幾段用掉的片段預算比例（沒有片段預算時記 0）。 */
   private recentUsage: number[] = [];
+  /** 重轉已證實縮不了的 QP（`variable` 為目標位元率）；之後到了這裡就不再為片段預算重轉。 */
+  private floor: number | null = null;
 
   constructor(
     private readonly targetQp: number,
@@ -107,6 +114,17 @@ export class RateGuard {
   private resetWindow() {
     this.recentRates = [];
     this.recentUsage = [];
+  }
+
+  /** 重轉後大小沒有明顯變小：記下目前參數，之後的段到了這裡就不再為片段預算重轉。 */
+  noteIneffective(quantizer: boolean) {
+    this.floor = quantizer ? this.qp : this.vbrBitrate;
+  }
+
+  /** 已知目前參數再重轉也縮不了（見 `noteIneffective`）。 */
+  atFloor(quantizer: boolean) {
+    if (this.floor === null) return false;
+    return quantizer ? this.qp >= this.floor : this.vbrBitrate <= this.floor;
   }
 
   /** 超過 4 MiB 或片段預算（等級上限）時，調整參數重轉。 */

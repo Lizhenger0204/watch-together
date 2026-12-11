@@ -35,7 +35,7 @@ import {
   pickDecodersWithColor,
   resolveEncodedColor,
 } from "./frame-encode";
-import { RateGuard, sourceSlotByteLimits } from "./rate-guard";
+import { QP_GUARD, RateGuard, sourceSlotByteLimits } from "./rate-guard";
 import { decodeSlots, EncoderClosedError, SlotDecoder } from "./slot-decoder";
 
 export { EncoderClosedError } from "./slot-decoder";
@@ -374,18 +374,28 @@ export class SlotEncoder {
    * `quantizer` 模式再依最近幾段平均與預算用量調整之後的 QP。
    *
    * 片段預算盡力而為（T-154 方案 D，passthrough-transcode.md §2）：重轉用完仍超過片段預算（但沒超過 4 MiB）時，
-   * 接受最後一次的輸出（已是編碼器在最高 QP／最低目標下的最小值），不讓整房退回即時轉播。
+   * 接受各次嘗試中封裝後最小的輸出（QP 較高不一定較小；只選與目前編碼器設定相同的嘗試），不讓整房退回即時轉播。
+   * 重轉後大小沒有明顯變小（> 上一次 × `ineffectiveShrink`）時也立刻接受，並記下這個 QP，
+   * 之後的段到了這個 QP 就不再為片段預算重轉，免得白白重轉拖慢試轉與供片。
    */
   private async encodeWithinLimit(index: number) {
     const row = this.model.plan.rows[index]!;
     const seconds = row[1] - row[0];
     const budgetBytes = this.slotLimits?.[index] ?? Infinity;
     const maxBytes = Math.min(MAX_SEGMENT_BYTES, budgetBytes);
+    let previous = Infinity;
+    let smallest: Attempt | null = null;
     for (let attempt = 0; ; attempt++) {
-      const frames = await this.encodeSlot(index);
-      const payload = frames.reduce((sum, f) => sum + f.data.byteLength, 0);
+      const latest = await this.encodeSlot(index);
+      const latestPayload = latest.reduce(
+        (sum, f) => sum + f.data.byteLength,
+        0,
+      );
       const quantizer = this.encoderCandidates[0]?.mode === "quantizer";
-      const bytes = mediaSegmentBytes(frames.length, payload);
+      const latestBytes = mediaSegmentBytes(latest.length, latestPayload);
+      let frames = latest;
+      let payload = latestPayload;
+      let bytes = latestBytes;
       const accept = () => {
         this.rate.observe(
           (payload * 8) / seconds,
@@ -397,12 +407,30 @@ export class SlotEncoder {
         return frames;
       };
       if (bytes <= maxBytes) return accept();
+      const config = this.config;
+      if (smallest && (!config || !sameEncoderConfig(smallest.config, config)))
+        smallest = null;
+      if (!smallest || bytes < smallest.bytes)
+        smallest = { frames, payload, bytes, config };
       const before = quantizer ? this.rate.qp : this.rate.vbrBitrate;
+      if (
+        bytes <= MAX_SEGMENT_BYTES &&
+        bytes > previous * QP_GUARD.ineffectiveShrink
+      )
+        this.rate.noteIneffective(quantizer);
+      previous = bytes;
       const overCap =
         budgetBytes < MAX_SEGMENT_BYTES ? bytes / Math.max(budgetBytes, 1) : 1;
-      if (!this.rate.shrinkAfterOversize(attempt, quantizer, overCap)) {
+      const floored =
+        bytes <= MAX_SEGMENT_BYTES && this.rate.atFloor(quantizer);
+      if (
+        floored ||
+        !this.rate.shrinkAfterOversize(attempt, quantizer, overCap)
+      ) {
         if (bytes > MAX_SEGMENT_BYTES)
           throw new TranscodeError("error", "segment-too-large");
+        // 改送最小的那次（與目前設定相同，見上方檢查）。
+        ({ frames, payload, bytes } = smallest);
         ptLog("transcode over budget", index, bytes, budgetBytes, before);
         return accept();
       }
@@ -487,4 +515,24 @@ export class SlotEncoder {
     this.decoder = null;
     this.encoder = null;
   }
+}
+
+/** 一次轉碼嘗試的輸出與當時的編碼器設定（重轉後只能改送設定相同的嘗試）。 */
+type Attempt = {
+  frames: EncodedSlot["frames"];
+  payload: number;
+  bytes: number;
+  config: EncoderOutputConfig | null;
+};
+
+function sameEncoderConfig(
+  a: EncoderOutputConfig | null,
+  b: EncoderOutputConfig,
+): boolean {
+  return (
+    a !== null &&
+    a.codec === b.codec &&
+    sameBytes(a.description, b.description) &&
+    sameColorInfo(a.color, b.color)
+  );
 }

@@ -132,9 +132,10 @@ export function bitrateForLevel(
 
 /**
  * 畫質等級的**影像**位元率上限（bps，T-154，quality-levels.md §1）：
- * `min(原片影音位元率 × 百分比 − 音軌位元率, 換算表在 height 的值)`，至少 1 bps。
- * 百分比套在影音合計（「實際送出量 ≤ 原片 × 百分比」），音軌不能按比例縮，所以從影像扣掉。
- * 原片位元率量不到（null、≤ 0、非有限值）時只用換算表。`audioBitrate` 省略時為 0（面板、開播前預估顯示影音合計用）。
+ * `min(原片影音位元率 × 百分比, 換算表在 height 的值) − 音軌位元率`，至少 1 bps。
+ * 百分比與換算表都套在**影音合計**（「實際送出量 ≤ 等級目標」），音軌不能按比例縮，所以從影像扣掉。
+ * 原片位元率量不到（null、≤ 0、非有限值）時只用換算表。`audioBitrate` 省略時為 0：回傳值就是影音合計目標
+ * （面板、開播前預估顯示用）。
  */
 export function levelBitrateCap(
   height: number,
@@ -143,22 +144,36 @@ export function levelBitrateCap(
   audioBitrate = 0,
 ): number {
   const table = bitrateForLevel(height, level);
-  if (
-    sourceBitrate === null ||
-    !(sourceBitrate > 0) ||
-    !Number.isFinite(sourceBitrate)
-  )
-    return table;
+  const media = isKnownBitrate(sourceBitrate)
+    ? Math.min(table, sourceBitrate * QUALITY_LEVEL_SOURCE_SHARE[level])
+    : table;
+  return Math.max(1, Math.floor(media - Math.max(0, audioBitrate)));
+}
+
+/**
+ * 第三層的等級上限（影像編碼 maxBitrate，quality-levels.md §1）：`min(換算表, 原片 × 百分比 − AUDIO_MAX_BITRATE)`。
+ * 換算表照 T-151 仍是影像編碼上限（音訊另以 Opus 送出、最多 128 kbps）；百分比套影音合計，所以扣掉音訊。
+ */
+function relayLevelCap(
+  height: number,
+  level: TranscodeQualityLevel,
+  sourceBitrate: number | null,
+): number {
+  const table = bitrateForLevel(height, level);
+  if (!isKnownBitrate(sourceBitrate)) return table;
   return Math.min(
     table,
     Math.max(
       1,
       Math.floor(
-        sourceBitrate * QUALITY_LEVEL_SOURCE_SHARE[level] -
-          Math.max(0, audioBitrate),
+        sourceBitrate * QUALITY_LEVEL_SOURCE_SHARE[level] - AUDIO_MAX_BITRATE,
       ),
     ),
   );
+}
+
+function isKnownBitrate(bps: number | null): bps is number {
+  return bps !== null && bps > 0 && Number.isFinite(bps);
 }
 
 /**
@@ -232,13 +247,7 @@ export function resolveQuality(
       : // T-154：套原片百分比上限；與保底下限衝突時保底優先（quality-levels.md §1 方案 A，待使用者確認）。
         Math.max(
           minBitrate,
-          // 第三層音訊另以 Opus 送出、最多 AUDIO_MAX_BITRATE，從影像扣掉，使影音合計不超過原片 × 百分比。
-          levelBitrateCap(
-            effectiveHeight,
-            quality.level,
-            sourceBitrate,
-            AUDIO_MAX_BITRATE,
-          ),
+          relayLevelCap(effectiveHeight, quality.level, sourceBitrate),
         );
   return {
     targetHeight,
