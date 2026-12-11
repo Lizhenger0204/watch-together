@@ -375,8 +375,8 @@ export class SlotEncoder {
    *
    * 片段預算盡力而為（T-154 方案 D，passthrough-transcode.md §2）：重轉用完仍超過片段預算（但沒超過 4 MiB）時，
    * 接受各次嘗試中封裝後最小的輸出（QP 較高不一定較小；只選與目前編碼器設定相同的嘗試），不讓整房退回即時轉播。
-   * 重轉後大小沒有明顯變小（> 上一次 × `ineffectiveShrink`）時也立刻接受，並記下這個 QP，
-   * 之後的段到了這個 QP 就不再為片段預算重轉，免得白白重轉拖慢試轉與供片。
+   * 重轉後大小沒有明顯變小（> 上一次 × `ineffectiveShrink`）時也立刻接受，並記下這個 QP 與封裝位元率；
+   * 之後的段到了這個 QP、且封裝位元率不超過當時 × `floorReach` 時不再為片段預算重轉，免得白白重轉拖慢試轉與供片。
    */
   private async encodeWithinLimit(index: number) {
     const row = this.model.plan.rows[index]!;
@@ -417,12 +417,13 @@ export class SlotEncoder {
         bytes <= MAX_SEGMENT_BYTES &&
         bytes > previous * QP_GUARD.ineffectiveShrink
       )
-        this.rate.noteIneffective(quantizer);
+        this.rate.noteIneffective(quantizer, (bytes * 8) / seconds);
       previous = bytes;
       const overCap =
         budgetBytes < MAX_SEGMENT_BYTES ? bytes / Math.max(budgetBytes, 1) : 1;
       const floored =
-        bytes <= MAX_SEGMENT_BYTES && this.rate.atFloor(quantizer);
+        bytes <= MAX_SEGMENT_BYTES &&
+        this.rate.atFloor(quantizer, (bytes * 8) / seconds);
       if (
         floored ||
         !this.rate.shrinkAfterOversize(attempt, quantizer, overCap)

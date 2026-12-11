@@ -25,9 +25,11 @@ export const QP_GUARD = {
   minVbr: 100_000,
   /**
    * 重轉後大小仍 > 上一次 × 此值，視為「再調也縮不了」（每格固定開銷占大半等），
-   * 停止重轉，之後的段在同一 QP（或更低目標）以上也不重轉（T-154，免得白白重轉拖慢試轉）。
+   * 停止重轉；之後的段在同一 QP（或更低目標）以上、且封裝位元率不超過當時 × `floorReach` 時也不重轉
+   * （T-154，免得白白重轉拖慢試轉）。明顯較大的段（內容變複雜）仍可重轉。
    */
   ineffectiveShrink: 0.9,
+  floorReach: 1.5,
 } as const;
 
 /**
@@ -58,8 +60,8 @@ export class RateGuard {
   private recentRates: number[] = [];
   /** 最近幾段用掉的片段預算比例（沒有片段預算時記 0）。 */
   private recentUsage: number[] = [];
-  /** 重轉已證實縮不了的 QP（`variable` 為目標位元率）；之後到了這裡就不再為片段預算重轉。 */
-  private floor: number | null = null;
+  /** 重轉已證實縮不了的 QP（`variable` 為目標位元率）與當時的封裝位元率（bps）。 */
+  private floor: { param: number; bps: number } | null = null;
 
   constructor(
     private readonly targetQp: number,
@@ -116,15 +118,19 @@ export class RateGuard {
     this.recentUsage = [];
   }
 
-  /** 重轉後大小沒有明顯變小：記下目前參數，之後的段到了這裡就不再為片段預算重轉。 */
-  noteIneffective(quantizer: boolean) {
-    this.floor = quantizer ? this.qp : this.vbrBitrate;
+  /** 重轉後大小沒有明顯變小：記下目前參數與這段的封裝位元率（`bps`）。 */
+  noteIneffective(quantizer: boolean, bps: number) {
+    this.floor = { param: quantizer ? this.qp : this.vbrBitrate, bps };
   }
 
-  /** 已知目前參數再重轉也縮不了（見 `noteIneffective`）。 */
-  atFloor(quantizer: boolean) {
-    if (this.floor === null) return false;
-    return quantizer ? this.qp >= this.floor : this.vbrBitrate <= this.floor;
+  /**
+   * 已知目前參數再重轉也縮不了（見 `noteIneffective`）：參數已到記下的值，且這段（`bps`）不比當時大太多。
+   * 明顯較大的段代表內容不同，提高 QP 可能仍有效，照常重轉。
+   */
+  atFloor(quantizer: boolean, bps: number) {
+    const floor = this.floor;
+    if (floor === null || bps > floor.bps * QP_GUARD.floorReach) return false;
+    return quantizer ? this.qp >= floor.param : this.vbrBitrate <= floor.param;
   }
 
   /** 超過 4 MiB 或片段預算（等級上限）時，調整參數重轉。 */

@@ -116,4 +116,23 @@ describe("SlotEncoder 片段預算（T-154）", () => {
     const slot = await enc.encode(0);
     expect(slot.frames.every((f) => f.data.byteLength === 800)).toBe(true);
   });
+
+  it("T-154：記下的無效 QP 只略過大小相近的段，明顯較大的段（內容變複雜）仍重轉進預算", async () => {
+    const m = await testSourceModel();
+    let complex = false;
+    const { codecs, quantizers } = fakeCodecs({
+      // 靜態段：大小幾乎不隨 QP 變（略超預算）；複雜段：約 4 倍大，QP 40 起可壓進預算。
+      chunkBytes: (qp) =>
+        complex ? ((qp ?? 0) < 40 ? 2000 : 300) : 600 - (qp ?? 0),
+    });
+    const enc = new SlotEncoder(m, budgeted, codecs);
+    await enc.encode(0);
+    complex = true;
+    const hard = await enc.encode(1);
+    expect(hard.frames.every((f) => f.data.byteLength === 300)).toBe(true);
+    complex = false;
+    const before = quantizers.length;
+    const calm = await enc.encode(2);
+    expect(quantizers.length - before).toBe(calm.frames.length);
+  });
 });
