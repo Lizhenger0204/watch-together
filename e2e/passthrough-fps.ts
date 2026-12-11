@@ -1,6 +1,11 @@
 import type { Page } from "@playwright/test";
 
-type Segment = { frames: number; ticks: number; bytes: number };
+type Segment = {
+  frames: number;
+  ticks: number;
+  bytes: number;
+  sequence: number;
+};
 
 declare global {
   interface Window {
@@ -35,9 +40,10 @@ export async function observeVideoSegments(page: Page) {
           return null;
         };
         const moof = locate(0x6d6f6f66, 0, bytes.byteLength);
+        const mfhd = moof && locate(0x6d666864, ...moof);
         const traf = moof && locate(0x74726166, ...moof);
         const trun = traf && locate(0x7472756e, ...traf);
-        if (!trun) return; // init segment
+        if (!mfhd || !trun) return; // init segment
         const [start, end] = trun;
         const frames = bytes.getUint32(start + 4);
         // 此管線固定寫 data offset，並逐格寫 duration、size、flags、composition offset。
@@ -45,7 +51,9 @@ export async function observeVideoSegments(page: Page) {
         let ticks = 0;
         for (let i = 0; i < frames; i++)
           ticks += bytes.getUint32(start + 12 + i * 16);
-        segments.push({ frames, ticks, bytes: bytes.byteLength });
+        const sequence = bytes.getUint32(mfhd[0] + 4);
+        if (!segments.some((segment) => segment.sequence === sequence))
+          segments.push({ frames, ticks, bytes: bytes.byteLength, sequence });
       };
       return buffer;
     };

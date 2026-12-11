@@ -148,7 +148,7 @@ test("P2P 4K 影片：2160P 與原片送出 2160，改 1080P 後縮放 2 倍降�
   const heightSource = await inboundVideoHeight(viewer);
 
   // (c) 改回 1080P：房主 scale=2，收看端實際高度降回 >0 且 ≤1080。
-  // P2P 有原片直送掛勾時第三層一律 maintain-resolution（passthrough-transcode.md §6，T-152 起不論開關），
+  // P2P 第三層一律 maintain-resolution（passthrough-transcode.md §6），
   // 所以 1080P 也不是 ADR 0004 的 maintain-framerate（轉發模式才是）。
   await panel.getByLabel("解析度").press("ArrowLeft"); // 2160P
   await panel.getByLabel("解析度").press("ArrowLeft"); // 1440P

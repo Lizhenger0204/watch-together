@@ -6,7 +6,7 @@ import { enablePtDebug, expectSynced, joinAndWatch } from "./passthrough-room";
 import { test } from "./room-pages";
 
 // BUG-005 綜合真 Chrome E2E（全部使用 e2e/fixtures/ 內建素材，不需要本機安裝 ffmpeg）：
-// 1. Open-GOP HEVC（帶 RASL 的 CRA）MKV：第一層播放、跳轉 CRA 與中途加入皆同步。
+// 1. Open-GOP HEVC（帶 RASL 的 CRA）MKV：第二層播放、跳轉 CRA 與中途加入皆同步。
 // 2. 影音起訖容忍度 1 秒：晚 50 ms 與短 50 ms 自動裁齊走轉碼；超過 1 秒停用並雙端顯示原因。
 // 3. 落第三層雙端顯示原因，換片後同一連線自動恢復轉碼，且重新整理保留上傳頻寬設定。
 
@@ -82,7 +82,7 @@ test("Open-GOP HEVC（帶 RASL 的 CRA）MKV：轉碼播放、跳轉 CRA 與中�
   await expectSynced(host, first, 8_000);
   await expect(first.getByTestId("viewer-tier")).toHaveText("轉碼");
 
-  // 第二位收看者於第 2.5 秒中途加入（從 2s CRA 入口起播）：MSE 同步且維持第一層。
+  // 第二位收看者於第 2.5 秒中途加入（從 2s CRA 入口起播）：MSE 同步且維持第二層。
   await host.locator("video").evaluate((v: HTMLVideoElement) => {
     v.currentTime = 2.5;
   });

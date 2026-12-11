@@ -48,7 +48,7 @@ describe("PassthroughHost live recovery on host config changes", () => {
       host.hook.onPeerLink(h.link);
       h.send(hello);
 
-      // 1. 先成功上第一層，建立 pt-data 頻道。
+      // 1. 先成功上第二層，建立 pt-data 頻道。
       const probe1 = await waitFor(h.received, "probe");
       h.send({
         type: "probeResult",
@@ -86,7 +86,7 @@ describe("PassthroughHost live recovery on host config changes", () => {
       expect(h.received.slice(afterLive)).toHaveLength(0);
       expect(host.getView().tiers.viewer).toBe("live");
 
-      // 4. 調高上傳頻寬到 500 Mbps → 重新 probe 並回到第一層，且 pt-data 能再次送出資料。
+      // 4. 調高上傳頻寬到 500 Mbps → 重新 probe 並回到第二層，且 pt-data 能再次送出資料。
       host.setUploadBps(500e6);
       const probe2 = await waitFor(h.received, "probe", afterLive);
       h.send({
@@ -148,7 +148,7 @@ describe("PassthroughHost live recovery on host config changes", () => {
       expect(cfgLive).toMatchObject({ tier: "live", reason: "no-source" });
       expect(host.getView().tiers.viewer).toBe("live");
 
-      // 換成支援的影片 → 自動重試回到第一層。
+      // 換成支援的影片 → 自動重試回到第二層。
       const from = h.received.length;
       await host.setFile(fixture("h264-aac.mp4"));
       const probe = await waitFor(h.received, "probe", from);
@@ -206,7 +206,7 @@ describe("PassthroughHost live recovery on host config changes", () => {
       );
       expect(cfgLive).toMatchObject({ tier: "live", reason: "codec" });
 
-      // 換成 H.264 片源 → 重新選層，成功回到第一層。
+      // 換成 H.264 片源 → 重新選層，成功回到第二層。
       const from = h.received.length;
       await host.setFile(fixture("h264-aac.mp4"));
       const probe2 = await waitFor(h.received, "probe", from);

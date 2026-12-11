@@ -97,7 +97,7 @@ it("builds the neighbour graph per config", async () => {
   pairs.setLive(7);
   pairs.setMembers(["a", "b", "c", "d"].map((id, i) => member(id, `${i}`)));
   await vi.waitFor(() => expect(paired(requests)).toHaveLength(3));
-  // c 在第二層（config 2）：不和第一層的人配對。
+  // c 用 config 2，不和 config 1 的人配對。
   expect(paired(requests).some((p) => p.includes("c"))).toBe(false);
 });
 

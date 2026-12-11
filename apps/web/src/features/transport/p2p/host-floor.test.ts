@@ -70,7 +70,7 @@ it("級距不變（1080P 標準 → 1080P 高）不重新協商", async () => {
   expect(offers(h)).toBe(1);
 });
 
-it("直連 ↔ TURN（有原片直送掛勾）：4K 下限 9000 → 經 TURN min(9000, 8000) → 回直連升回 9000", async () => {
+it("直連 ↔ TURN（啟用第二層協定）：4K 下限 9000 → 經 TURN min(9000, 8000) → 回直連升回 9000", async () => {
   const h = makeHost(undefined, {
     quality: UHD,
     passthrough: { onPeerLink: () => {} },

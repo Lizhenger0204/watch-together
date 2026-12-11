@@ -8,7 +8,7 @@ import { test } from "./room-pages";
 // T-151 實測（手動）：設 T151_MEASURE_FILES=影片路徑（逗號分隔，建議 1080P 與 4K 各一支）才會跑，素材不 commit。
 // 1. 第二層：每支片源、四個畫質等級各轉 T151_MEASURE_SEGMENTS 段（預設 12 段，約 24 秒），記錄
 //    實際影像位元率、編碼器（硬體／軟體、quantizer／variable、QP）、速度；另列 isConfigSupported 矩陣。
-// 2. 第三層：開關關閉、房主沒有 VideoEncoder（第二層不可用），房間畫質「原片」解析度＋四個畫質等級，
+// 2. 第三層：房主沒有 VideoEncoder（第二層不可用），房間畫質「原片」解析度＋四個畫質等級，
 //    每秒取房主 outbound-rtp 的實際位元率、targetBitrate、可用頻寬、qualityLimitationReason；
 //    「最低」另跑一次拿掉 x-google-min-bitrate／start-bitrate 的對照組。
 // 報告只輸出數值與固定代碼，不含檔名。T151_MEASURE_OUT=JSON 輸出路徑。

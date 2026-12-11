@@ -1,3 +1,5 @@
+import type { SourceModel } from "../host/source-model";
+
 /**
  * 第二層位元率保護（passthrough-transcode.md §4「自動安全上限」，T-151）。
  *
@@ -20,6 +22,25 @@ export const QP_GUARD = {
   /** H.264 的 QP 上限。 */
   hardMaxQp: 51,
 } as const;
+
+/** 固定每個時段的預算，讓跳轉或重轉的順序不改變全片上限。 */
+export function sourceSlotByteLimits(
+  model: SourceModel,
+  sourceVideoCap: number,
+) {
+  const { rows, video } = model.plan;
+  if (rows.length === 0) return [];
+  const rowsDuration = rows.at(-1)![1] - rows[0]![0];
+  const { start, end } = model.timeline.interval;
+  const totalBudget = (sourceVideoCap * (end - start)) / 8;
+  const sourceBytes = video.reduce((sum, slice) => sum + slice.bytes, 0);
+  return rows.map(([from, to], index) => {
+    const timeShare = (to - from) / rowsDuration;
+    const sizeShare = video[index]!.bytes / sourceBytes;
+    // 依原始大小保留複雜場景的尖峰，並以時長保障低碼率片段仍有空間封裝與插入關鍵影格。
+    return Math.floor(totalBudget * (0.75 * sizeShare + 0.25 * timeShare));
+  });
+}
 
 export class RateGuard {
   /** 目前每格使用的 QP（安全上限可能調高）。 */
@@ -68,16 +89,27 @@ export class RateGuard {
     }
   }
 
-  /** 第 `attempt` 次轉出的段超過 4 MiB：可以重轉就調整參數並回傳 true，否則 false。 */
-  shrinkAfterOversize(attempt: number, quantizer: boolean): boolean {
+  /** 超過 4 MiB 或原片的片段預算時，調整參數重轉。 */
+  shrinkAfterOversize(
+    attempt: number,
+    quantizer: boolean,
+    overCap = 1,
+  ): boolean {
     if (
       attempt >= QP_GUARD.oversizeRetries ||
       (quantizer && this.qp >= QP_GUARD.hardMaxQp)
     )
       return false;
-    if (quantizer)
-      this.qp = Math.min(QP_GUARD.hardMaxQp, this.qp + QP_GUARD.oversizeStep);
-    else this.vbrBitrate = Math.floor(this.vbrBitrate * QP_GUARD.shrink);
+    if (quantizer) {
+      const step = Math.max(
+        QP_GUARD.oversizeStep,
+        Math.ceil(6 * Math.log2(overCap)),
+      );
+      this.qp = Math.min(QP_GUARD.hardMaxQp, this.qp + step);
+    } else {
+      const scale = Math.min(QP_GUARD.shrink, 0.9 / overCap);
+      this.vbrBitrate = Math.max(1, Math.floor(this.vbrBitrate * scale));
+    }
     return true;
   }
 }

@@ -28,7 +28,7 @@ import {
   type BitrateControl,
   type EncoderCandidate,
 } from "./codec-setup";
-import { RateGuard } from "./rate-guard";
+import { RateGuard, sourceSlotByteLimits } from "./rate-guard";
 import { decodeSlots, EncoderClosedError, SlotDecoder } from "./slot-decoder";
 
 export { EncoderClosedError } from "./slot-decoder";
@@ -136,6 +136,7 @@ export class SlotEncoder {
   /** 支援的編碼候選（見 codec-setup.ts 的順序）；用第一個，途中出錯就丟掉換下一個。 */
   private encoderCandidates: EncoderCandidate[] = [];
   private readonly rate: RateGuard;
+  private readonly originalSlotLimits: number[] | null;
   private prepared: Promise<void> | null = null;
   config: EncoderOutputConfig | null = null;
   readonly width: number;
@@ -151,6 +152,10 @@ export class SlotEncoder {
       target.bitrate,
       target.maxVideoBitrate,
     );
+    this.originalSlotLimits =
+      target.sourceVideoCap === undefined
+        ? null
+        : sourceSlotByteLimits(model, target.sourceVideoCap);
     this.budgets = target.maxFramerate
       ? frameBudgets(model.plan.rows, target.maxFramerate)
       : null;
@@ -336,27 +341,27 @@ export class SlotEncoder {
   }
 
   /**
-   * 轉一段並守住位元率：封裝後超過 4 MiB 就調高 QP（`variable` 降低目標）從入口重轉；
+   * 轉一段並守住位元率：封裝後超過 4 MiB 或原片預算就調高 QP（`variable` 降低目標）從入口重轉；
    * `quantizer` 模式再依最近幾段平均調整之後的 QP。
    */
   private async encodeWithinLimit(index: number) {
     const row = this.model.plan.rows[index]!;
     const seconds = row[1] - row[0];
-    const sourceBytes =
-      this.target.sourceVideoCap === undefined
-        ? Infinity
-        : Math.floor((this.target.sourceVideoCap * seconds) / 8);
+    const sourceBytes = this.originalSlotLimits?.[index] ?? Infinity;
     const maxBytes = Math.min(MAX_SEGMENT_BYTES, sourceBytes);
     for (let attempt = 0; ; attempt++) {
       const frames = await this.encodeSlot(index);
       const payload = frames.reduce((sum, f) => sum + f.data.byteLength, 0);
       const quantizer = this.encoderCandidates[0]?.mode === "quantizer";
-      if (mediaSegmentBytes(frames.length, payload) <= maxBytes) {
+      const bytes = mediaSegmentBytes(frames.length, payload);
+      if (bytes <= maxBytes) {
         this.rate.observe((payload * 8) / seconds, quantizer);
         return frames;
       }
       const before = quantizer ? this.rate.qp : this.rate.vbrBitrate;
-      if (!this.rate.shrinkAfterOversize(attempt, quantizer))
+      const overCap =
+        sourceBytes < MAX_SEGMENT_BYTES ? bytes / Math.max(sourceBytes, 1) : 1;
+      if (!this.rate.shrinkAfterOversize(attempt, quantizer, overCap))
         throw sourceBytes < MAX_SEGMENT_BYTES
           ? new TranscodeError("bitrate", "source-ceiling")
           : new TranscodeError("error", "segment-too-large");

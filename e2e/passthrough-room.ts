@@ -115,7 +115,7 @@ export async function expectSynced(host: Page, viewer: Page, timeout: number) {
     .toBeLessThan(0.1);
 }
 
-/** 失敗時方便判讀：輸出原片直送的診斷紀錄（不含 token、SDP、IP）。 */
+/** 失敗時方便判讀：輸出第二層的診斷紀錄（不含 token、SDP、IP）。 */
 export async function enablePtDebug(pages: Record<string, Page>) {
   for (const [name, page] of Object.entries(pages)) {
     await page.addInitScript(() => {

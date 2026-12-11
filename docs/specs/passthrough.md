@@ -70,7 +70,7 @@
 - **層級回報**：收看端每 5 秒的 `member:status` 帶 `tier`（`transcode`／`live`）與 `driftMs`（protocol.md `MemberStatus`）；第二層的 `bitrateKbps` 取 pt-data 的收到速率。伺服器逐欄轉給房主。
 - **房主成員列表與降層原因**：在房主本機依引擎的層級與 `reasons` 顯示：
   - `transcode` →「轉碼」（經 TURN 時加前綴「中繼・轉碼 {解析度}」）、`pending` →「轉碼準備中」。
-  - `live` →「即時轉播（{原因}）」（經 TURN 時為「中繼・即時轉播 {解析度}（{原因}）」），把引擎的 `reason` 轉成可讀繁體中文（如 `no-source` 片源不支援轉碼、`budget` 房主上傳預算不足、`codec` 裝置不支援片源編碼、`relay` 經中繼伺服器、`entry` 找不到合適關鍵影格、`transcode-*` 轉碼不可用或太慢（細分見 §8）、`timeout-*` 連線或定位逾時、`fail-*` 播放或解碼失敗、`wait-*` 緩衝等待逾時、`ctl-closed`／`silent` 資料頻道中斷、`caps` 瀏覽器不支援、`protocol` 協定錯誤）。當 `reason` 為 `no-source` 且房主本機有具體 `sourceIssue`（或尚未載入片源）時，房主成員列表與串流設定一併呈現具體說明與原因碼。
+  - `live` →「即時轉播（{原因}）」（經 TURN 時為「中繼・即時轉播 {解析度}（{原因}）」），把引擎的 `reason` 轉成可讀繁體中文（如 `no-source` 片源不支援轉碼、`budget` 房主上傳預算不足、`codec` 裝置不支援片源編碼、`relay` 經中繼伺服器、`entry` 找不到合適關鍵影格、`transcode-*` 轉碼不可用或太慢（細分見 §8）、`timeout-*` 連線或定位逾時、`fail-*` 播放或解碼失敗、`wait-*` 緩衝等待逾時、`ctl-closed`／`silent` 資料頻道中斷、`data-stalled` 資料頻道重連後仍無法送出、`caps` 瀏覽器不支援、`protocol` 協定錯誤）。當 `reason` 為 `no-source` 且房主本機有具體 `sourceIssue`（或尚未載入片源）時，房主成員列表與串流設定一併呈現具體說明與原因碼。
   - 房主側欄的串流設定顯示片源分析失敗與降層原因。片源分析失敗時附具體說明與原始原因碼。
 - **收看端提示**：
   - 轉發模式或未建立 `pt-ctl` 時，右上角不顯示層級標籤。

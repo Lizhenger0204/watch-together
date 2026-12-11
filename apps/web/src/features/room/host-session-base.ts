@@ -261,7 +261,7 @@ export abstract class HostSessionBase {
       mode: this.mode,
       quality: (this.appliedTarget = this.encodingTarget()),
       safariMode: this.safariMode,
-      // T-152：P2P 模式一律建立 DataChannel，開關關閉時走第二層轉碼而不送原片。
+      // T-150：P2P 模式一律建立 DataChannel，先試第二層轉碼。
       passthrough: this.mode === "p2p" ? this.passthrough.hook : undefined,
       roomId: this.options.roomId,
       token: this.options.token,

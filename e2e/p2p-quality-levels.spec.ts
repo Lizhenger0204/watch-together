@@ -4,7 +4,7 @@ import { expect, type Page } from "@playwright/test";
 import { submitJoin } from "./join-room";
 import { observeVideoSegments, videoSegments } from "./passthrough-fps";
 import { observePeers } from "./p2p-media";
-import { enablePtDebug, joinAndWatch } from "./passthrough-room";
+import { enablePtDebug, hostRoom, joinAndWatch } from "./passthrough-room";
 import { setRoomQuality } from "./passthrough-traffic";
 import { test } from "./room-pages";
 
@@ -74,7 +74,12 @@ test("原片等級沿用片源解析度與 FPS，受原片位元率上限約束�
     const videoBps =
       (video.samples.reduce((sum, sample) => sum + sample.size, 0) * 8) /
       seconds;
-    return { fps: video.frameRate, videoBps };
+    const videoTicks = video.samples.reduce(
+      (sum, sample) => sum + sample.duration,
+      0,
+    );
+    const videoDuration = videoTicks / video.timescale;
+    return { fps: video.frameRate, videoBps, videoDuration, seconds };
   }, originalBytes);
   await joinAndWatch(viewer, invite, "朋友甲");
   await expect(viewer.getByTestId("viewer-tier")).toHaveText("轉碼", {
@@ -91,17 +96,23 @@ test("原片等級沿用片源解析度與 FPS，受原片位元率上限約束�
   await expect(host.getByText(/轉碼・/)).toBeVisible({ timeout: 15_000 });
 
   await expect
-    .poll(async () => (await videoSegments(viewer)).length)
-    .toBeGreaterThan(0);
+    .poll(
+      async () =>
+        (await videoSegments(viewer)).reduce(
+          (sum, segment) => sum + segment.ticks,
+          0,
+        ) / 90_000,
+    )
+    .toBeGreaterThanOrEqual(source.videoDuration - 0.01);
   const segments = await videoSegments(viewer);
   const frames = segments.reduce((n, segment) => n + segment.frames, 0);
   const duration =
     segments.reduce((n, segment) => n + segment.ticks, 0) / 90_000;
   expect(frames / duration).toBeCloseTo(source.fps, 0);
-  for (const segment of segments)
-    expect((segment.bytes * 8 * 90_000) / segment.ticks).toBeLessThanOrEqual(
-      Math.ceil(source.videoBps) + 10,
-    );
+  const videoBytes = segments.reduce((sum, segment) => sum + segment.bytes, 0);
+  expect((videoBytes * 8) / source.seconds).toBeLessThanOrEqual(
+    source.videoBps,
+  );
 
   // 房主畫質面板顯示即時實際送出位元率。
   await host.getByRole("button", { name: /^畫質/ }).click();
@@ -110,6 +121,36 @@ test("原片等級沿用片源解析度與 FPS，受原片位元率上限約束�
     /\d+(\.\d)? Mbps/,
     { timeout: 15_000 },
   );
+});
+
+test("原片等級在變動位元率的高複雜度片段維持轉碼", async ({ newRoomPage }) => {
+  test.setTimeout(120_000);
+  const [host, viewer] = await Promise.all([newRoomPage(), newRoomPage()]);
+  await enablePtDebug({ host, viewer });
+  const localPath =
+    process.env.T150_VBR_FILE ??
+    fileURLToPath(
+      new URL("./fixtures/passthrough/h264-vbr-40s-aac.mp4", import.meta.url),
+    );
+  const invite = await hostRoom(host, {
+    localPath,
+    quality: { level: "原片" },
+  });
+  await joinAndWatch(viewer, invite, "朋友甲");
+  await host.locator("video").evaluate((video: HTMLVideoElement) => {
+    video.currentTime = 30.2;
+  });
+  await expect
+    .poll(
+      () =>
+        viewer.locator("video").evaluate((video: HTMLVideoElement) => ({
+          advanced: video.currentTime > 34 && !video.paused,
+          mse: video.src.startsWith("blob:") && video.srcObject === null,
+        })),
+      { timeout: 20_000 },
+    )
+    .toEqual({ advanced: true, mse: true });
+  await expect(viewer.getByTestId("viewer-tier")).toHaveText("轉碼");
 });
 
 test("T-151：第二層不可用時退到第三層，SDP 帶 1080P 保底下限、顯示實際上傳，直播中改原片重新協商成 4K 下限", async ({

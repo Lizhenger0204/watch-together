@@ -314,7 +314,7 @@ describe("房主編碼健康度（streaming.md §2「編碼跟不上」）", () 
   });
 });
 
-describe("T-151／T-152：即時送出位元率與原片直送開關", () => {
+describe("T-151／T-152：即時送出位元率與房間畫質", () => {
   test("P2P 一律建立轉碼傳輸掛勾並傳入房間畫質", async () => {
     const t = setup();
     const targetSpy = vi.spyOn(t.session.passthrough, "setRoomTarget");

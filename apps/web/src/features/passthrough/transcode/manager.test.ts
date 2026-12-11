@@ -204,7 +204,7 @@ describe("TranscodeManager", () => {
       trial: async () => 2.5,
       startMonitor() {},
       close() {},
-      measuredVideoBitrate: 60_000_000,
+      measuredVideoBitrate: 0,
       actualBitrate: 12_128_000,
       diagnostics: { width: 0, height: 0, mode: "quantizer", qp: 18 },
       setMaxVideoBitrate: vi.fn(),
@@ -237,16 +237,20 @@ describe("TranscodeManager", () => {
       qp: 18,
       maxFramerate: null,
     });
-    const cap = targets[0]!.maxVideoBitrate;
-    expect(cap).toBeLessThan(m.bitrate);
-    expect(cap).toBe(targets[0]!.sourceVideoCap);
+    const { sourceVideoCap, maxVideoBitrate } = targets[0]!;
+    expect(sourceVideoCap).toBeLessThan(m.bitrate);
+    expect(sourceVideoCap).toBeLessThan(8_000_000);
     expect(manager.source?.model.video.frameRate).toBe(m.video.frameRate);
-    // 預估位元率：試轉實測 60 Mbps 被安全上限夾住。
-    expect(manager.source?.videoBitrate).toBe(cap);
+    expect(manager.source?.videoBitrate).toBe(sourceVideoCap);
     expect(manager.source?.videoLevel).toBe("ultra");
-    // 播放中實測變動不到 15%（仍被安全上限夾住）：預估不變、不重新分配。
+    // 局部高於原片平均時仍回報實測，讓 TURN 閘門能看到已超過 8 Mbps。
+    store.measuredVideoBitrate = 9_000_000;
     store.onBitrate?.();
-    expect(estimates).toBe(0);
+    expect(manager.source?.videoBitrate).toBe(9_000_000);
+    expect(estimates).toBe(1);
+    store.measuredVideoBitrate = 60_000_000;
+    store.onBitrate?.();
+    expect(manager.source?.videoBitrate).toBe(maxVideoBitrate);
     // 改上傳頻寬只更新上限，不重新試轉。
     manager.setUploadBps(100_000_000);
     expect(store.setMaxVideoBitrate).toHaveBeenCalledWith(expect.any(Number));

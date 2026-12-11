@@ -42,7 +42,7 @@ $FF -f lavfi -i testsrc2=size=160x90:rate=30:duration=3 $(tone 3.17) \
   -c:a aac -b:a 12k -ac 1 h264-vfr-bframes-aac.mkv
 
 
-# 7. T-142 E2E：約 30 秒、GOP 2 秒的 H.264＋AAC（< 1 MB），放在 e2e/fixtures/ 給原片直送 E2E。
+# 7. T-142 E2E：約 30 秒、GOP 2 秒的 H.264＋AAC（< 1 MB），放在 e2e/fixtures/ 給第二層 E2E。
 $FF -f lavfi -i testsrc2=size=320x180:rate=30:duration=30 $(tone 30) \
   -c:v libx264 -profile:v high -bf 2 -g 60 -keyint_min 60 -sc_threshold 0 -crf 34 -pix_fmt yuv420p \
   -c:a aac -b:a 48k -movflags +faststart ../h264-gop2-30s-aac.mp4

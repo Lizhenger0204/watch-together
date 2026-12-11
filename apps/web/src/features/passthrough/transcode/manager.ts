@@ -160,8 +160,11 @@ export class TranscodeManager {
       height,
       level,
       qp: QUALITY_LEVEL_QP[level],
-      bitrate: bitrateForLevel(height, level),
-      maxVideoBitrate: Math.min(safe, sourceVideoCap ?? Infinity),
+      bitrate: Math.min(
+        bitrateForLevel(height, level),
+        sourceVideoCap ?? Infinity,
+      ),
+      maxVideoBitrate: safe,
       sourceVideoCap,
       maxFramerate: frameRateLimit(model, target),
     };
