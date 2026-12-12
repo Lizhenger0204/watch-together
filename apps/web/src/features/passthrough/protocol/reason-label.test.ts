@@ -36,7 +36,6 @@ describe("fallbackReasonLabel", () => {
     expect(fallbackReasonLabel("protocol-header")).toBe("協定錯誤");
     expect(fallbackReasonLabel("timeout-custom")).toBe("連線或定位逾時");
     expect(fallbackReasonLabel("fail-other")).toBe("播放或解碼失敗");
-    expect(fallbackReasonLabel("wait-other")).toBe("緩衝等待降層");
     expect(fallbackReasonLabel("mystery")).toBe("mystery");
   });
 });

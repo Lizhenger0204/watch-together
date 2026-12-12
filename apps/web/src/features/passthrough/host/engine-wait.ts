@@ -20,7 +20,6 @@ export class HostWaitGlue {
       state(): StateMessage | null;
       isWaiting(): boolean;
       onWaitingChange(waiting: readonly string[] | null): void;
-      onDegrade(memberId: string, reason: string): void;
     },
   ) {}
 
@@ -107,9 +106,6 @@ export class HostWaitGlue {
           }
           this.env.onWaitingChange(null);
           if (action.type === "resume") this.videoCall((v) => v.play());
-          break;
-        case "degrade":
-          this.env.onDegrade(action.memberId, action.reason);
           break;
       }
       tracker?.emitNow();

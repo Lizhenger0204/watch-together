@@ -9,8 +9,8 @@ import {
 } from "./engine.fallback.fixtures";
 import { fixture, harness, hello } from "./peer-session.fixtures";
 
-// T-151 審查 P1：第二層的預估位元率不能停在片頭試轉值。房間 720P 以下「標準」的參考值是 4 Mbps，
-// 試轉量到的更低 ⇒ 預估 4 Mbps；之後畫面變難壓、實測 9 Mbps 時，預估要跟上，
+// T-151 審查 P1：第二層的預估位元率不能停在片頭試轉值。試轉量到 4 Mbps（T-154 起測試片的等級上限
+// ＝原片 × 45% 遠低於此，預估取兩者較大值）⇒ 預估 4 Mbps；之後畫面變難壓、實測 9 Mbps 時，預估要跟上，
 // 經 TURN 的人（上限 8 Mbps）改第三層，直連的人依新預留重新分配。
 
 type Store = TranscodeStore & {
@@ -22,6 +22,7 @@ function hostWithStore() {
   let store: Store | null = null;
   const host = new PassthroughHost(undefined, () => {
     store = fakeStore({ trialSpeed: 2.5 }).store as Store;
+    store.measuredVideoBitrate = 4_000_000;
     return store;
   });
   return { host, store: () => store! };

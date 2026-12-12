@@ -1,17 +1,21 @@
 import { describe, expect, test } from "vitest";
 import {
+  AUDIO_MAX_BITRATE,
   DEFAULT_QUALITY,
   HIGH_RESOLUTION_HINT_ABOVE_HEIGHT,
   MAINTAIN_RESOLUTION_ABOVE_HEIGHT,
   QUALITY_LEVEL_QP,
+  QUALITY_LEVEL_SOURCE_SHARE,
   RELAY_MAX_BITRATE,
   SOURCE_BITRATE_FALLBACK,
   SOURCE_BITRATE_MAX,
   bitrateForLevel,
   estimateSourceBitrate,
+  levelBitrateCap,
   minBitrateForHeight,
   parseStoredQuality,
   qualitySchema,
+  LEVEL_MIN_VIDEO_BITRATE,
   relayEncodingTarget,
   resolveQuality,
   safeTranscodeVideoBps,
@@ -111,7 +115,7 @@ describe("畫質檔位（streaming.md §2，T-151）", () => {
       maxFramerate: 30,
     });
     expect(
-      resolveQuality({ height: 2160, level: "ultra", fps: 60 }, 40e6, 2160),
+      resolveQuality({ height: 2160, level: "ultra", fps: 60 }, null, 2160),
     ).toEqual({
       targetHeight: 2160,
       maxBitrate: 45_000_000,
@@ -120,7 +124,81 @@ describe("畫質檔位（streaming.md §2，T-151）", () => {
     });
   });
 
-  test("原片解析度與原片等級：依片源高度與位元率解析，且不低於下限", () => {
+  test("T-154：等級上限 = min(原片 × 百分比, 換算表) − 音軌，量不到原片時只用換算表", () => {
+    expect(QUALITY_LEVEL_SOURCE_SHARE).toEqual({
+      low: 0.3,
+      standard: 0.45,
+      high: 0.6,
+      ultra: 0.8,
+      source: 1,
+    });
+    // 4K 40 Mbps：超高 80% = 32 Mbps < 表 45 Mbps
+    expect(levelBitrateCap(2160, "ultra", 40e6)).toBe(32_000_000);
+    // 4K 高位元率原片縮到 720P：表 2 Mbps < 30% × 40 = 12 Mbps
+    expect(levelBitrateCap(720, "low", 40e6)).toBe(2_000_000);
+    // 1080P 10 Mbps：標準 45% = 4.5 Mbps < 表 8 Mbps；高 60% = 6 < 12；最低 30% = 3 < 4
+    expect(levelBitrateCap(1080, "standard", 10e6)).toBe(4_500_000);
+    expect(levelBitrateCap(1080, "high", 10e6)).toBe(6_000_000);
+    expect(levelBitrateCap(1080, "low", 10e6)).toBe(3_000_000);
+    // 百分比套影音合計：影像扣掉音軌；音軌本身就超過時只剩 1 bps。
+    expect(levelBitrateCap(1080, "standard", 10e6, 500_000)).toBe(4_000_000);
+    expect(levelBitrateCap(1080, "low", 1e6, 400_000)).toBe(1);
+    // 換算表也套影音合計（審查第 2 輪：720P 5.1 音軌 0.75 Mbps，表 2 Mbps 較小時影像只剩 1.25 Mbps）。
+    expect(levelBitrateCap(720, "low", 10.83e6, 750_000)).toBe(1_250_000);
+    expect(levelBitrateCap(1080, "standard", null, 500_000)).toBe(7_500_000);
+    for (const unknown of [null, 0, -1, Number.NaN, Infinity])
+      expect(levelBitrateCap(1080, "standard", unknown)).toBe(
+        bitrateForLevel(1080, "standard"),
+      );
+  });
+
+  test("T-154：第三層 maxBitrate 套等級上限（扣 128 kbps 音訊），與保底下限衝突時百分比優先", () => {
+    expect(
+      resolveQuality({ height: 2160, level: "ultra", fps: 60 }, 40e6, 2160)
+        .maxBitrate,
+    ).toBe(32_000_000 - AUDIO_MAX_BITRATE);
+    expect(
+      resolveQuality({ height: 1080, level: "standard", fps: 30 }, 10e6, 1080),
+    ).toEqual({
+      targetHeight: 1080,
+      maxBitrate: 4_500_000 - AUDIO_MAX_BITRATE,
+      minBitrate: 3_000_000,
+      maxFramerate: 30,
+    });
+    // 1080P 原片 2.5 Mbps、標準 45% = 1.125 Mbps < 保底 3 Mbps → 百分比優先（方案 B）：
+    // 上限 = 1.125 Mbps − 128 kbps，保底壓到上限
+    expect(
+      resolveQuality({ height: 1080, level: "standard", fps: 30 }, 2.5e6, 1080),
+    ).toMatchObject({
+      maxBitrate: 1_125_000 - AUDIO_MAX_BITRATE,
+      minBitrate: 1_125_000 - AUDIO_MAX_BITRATE,
+    });
+    // 音訊就超過等級目標的極低位元率片源（90P 約 0.2 Mbps）：影像上限至少 LEVEL_MIN_VIDEO_BITRATE
+    expect(
+      resolveQuality({ height: 1080, level: "ultra", fps: 30 }, 197_685, 90),
+    ).toMatchObject({
+      maxBitrate: LEVEL_MIN_VIDEO_BITRATE,
+      minBitrate: LEVEL_MIN_VIDEO_BITRATE,
+    });
+    // 經 TURN 再取 8 Mbps 時下限仍不超過上限
+    const relayed = relayEncodingTarget(
+      resolveQuality({ height: 2160, level: "low", fps: 30 }, 2e6, 2160),
+    );
+    expect(relayed.maxBitrate).toBe(600_000 - AUDIO_MAX_BITRATE);
+    expect(relayed.minBitrate).toBe(relayed.maxBitrate);
+    // 量不到原片位元率：只用換算表（T-151 的值；第三層換算表仍是影像編碼上限）
+    expect(
+      resolveQuality({ height: 1080, level: "standard", fps: 30 }, null, 1080)
+        .maxBitrate,
+    ).toBe(8_000_000);
+    // 換算表較小時第三層影像取換算表（不扣音訊）：1080P 40 Mbps 標準 → 8 Mbps
+    expect(
+      resolveQuality({ height: 1080, level: "standard", fps: 30 }, 40e6, 1080)
+        .maxBitrate,
+    ).toBe(8_000_000);
+  });
+
+  test("原片解析度與原片等級：依片源高度與位元率解析；原片等級 = 100%，上限優先於下限（方案 B）", () => {
     expect(
       resolveQuality({ height: "source", level: "high", fps: 30 }, null, 2160),
     ).toEqual({
@@ -130,12 +208,22 @@ describe("畫質檔位（streaming.md §2，T-151）", () => {
       maxFramerate: 30,
     });
     const q = { height: 2160, level: "source", fps: "source" } as const;
+    // 4K 原片 5 Mbps：上限 = 原片 − 128 kbps，4K 保底 9 Mbps 壓到上限（不再 max(保底, 原片)）
     expect(resolveQuality(q, 5_000_000, 2160)).toEqual({
       targetHeight: 2160,
-      maxBitrate: 9_000_000,
-      minBitrate: 9_000_000,
+      maxBitrate: 5_000_000 - AUDIO_MAX_BITRATE,
+      minBitrate: 5_000_000 - AUDIO_MAX_BITRATE,
       maxFramerate: null,
     });
+    // 原片夠高時保底照舊
+    expect(resolveQuality(q, 20_000_000, 2160)).toMatchObject({
+      maxBitrate: 20_000_000 - AUDIO_MAX_BITRATE,
+      minBitrate: 9_000_000,
+    });
+    // 極低位元率原片：影像至少 LEVEL_MIN_VIDEO_BITRATE
+    expect(resolveQuality(q, 150_000, 2160).maxBitrate).toBe(
+      LEVEL_MIN_VIDEO_BITRATE,
+    );
     expect(resolveQuality(q, 80_000_000, 2160).maxBitrate).toBe(
       SOURCE_BITRATE_MAX,
     );

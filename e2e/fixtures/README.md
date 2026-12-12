@@ -4,6 +4,7 @@
 
 - `h264-aac.mp4`、`h264-silent.mp4`：既有 H.264 有聲／無聲片源。
 - `h264-2160p-aac.mp4`：4K（3840 × 2160、30 FPS、4 秒）H.264 + AAC，供 `p2p-high-res.spec.ts` 驗證 2160P／原片不縮放與 1080P 縮放。
+- `h264-2160p-hi-aac.mp4`：高位元率 4K（3840 × 2160、30 FPS、10 格約 0.33 秒）H.264 + AAC，約 912 KB；以 x264 CBR＋filler 撐到約 21.9 Mbps（`estimateSourceBitrate` 的檔案大小 ÷ 片長），畫面本身仍好壓。T-154 起第三層上限是原片百分比（quality-levels.md §1 方案 B），驗 4K 保底 9 Mbps（「標準」45% 需原片 > 20.29 Mbps）、經 TURN 8 Mbps 上限與多收看者公平性要用這支。房主端循環播放。
 - `hevc-aac.mp4`：既有 HEVC Main、8-bit、`hvc1`、AAC LC。
 - `hevc-main10-aac.mp4`：HEVC Main 10、10-bit、`hvc1`、AAC LC；不代表 HDR 或 Dolby Vision 驗證。
 - `hevc-hev1-aac.mp4`：與既有 HEVC 片源相同位元流，改為 `hev1` tag。
@@ -15,10 +16,11 @@
 - `hevc-main10-8bit-fixed-aac.mp4`：由 `hevc-main10-8bit-malformed-aac.mp4` **免重新編碼**修補 `hvcC` 與 VPS／SPS 回到 Main（`general_profile_idc = 1`、`compat_flag[1] = 1`、`compat_flag[2] = 1`，經 EBSP↔RBSP 處理防偽零位元組）產生的修正版，解碼像素 MD5 與畸形版完全一致（`7603adce85ead7d180e5fc7a3ff680c7`）。
 - `hevc-main10-8bit-fixed-aac.mkv`：由 `hevc-main10-8bit-malformed-aac.mkv` **免重新編碼**修補 `CodecPrivate` 與所有關鍵幀前重複 VPS／SPS 回到 Main 產生的修正版，解碼像素 MD5 與畸形版完全一致（`a938f2d00d5737ac5a085773e9dee771`）。
 
-4K 測試片產生指令（crf 45、4 秒約 0.85 MB；E2E 會讓房主端循環播放）：
+4K 測試片產生指令（crf 45、4 秒約 0.85 MB；E2E 會讓房主端循環播放）；高位元率版用 CBR＋filler（`nal-hrd=cbr`）：
 
 ```sh
 ffmpeg -f lavfi -i "testsrc2=size=3840x2160:rate=30" -f lavfi -i "sine=f=440:sample_rate=48000" -t 4 -c:v libx264 -preset veryfast -crf 45 -pix_fmt yuv420p -c:a aac -b:a 32k -movflags +faststart e2e/fixtures/h264-2160p-aac.mp4
+ffmpeg -f lavfi -i "testsrc2=size=3840x2160:rate=30:duration=0.32" -f lavfi -i "sine=f=440:sample_rate=48000:duration=0.32" -c:v libx264 -preset veryfast -b:v 23M -minrate 23M -maxrate 23M -bufsize 4M -x264-params nal-hrd=cbr:force-cfr=1 -pix_fmt yuv420p -c:a aac -b:a 32k -movflags +faststart e2e/fixtures/h264-2160p-hi-aac.mp4
 ```
 
 HEVC 變體由既有 `hevc-aac.mp4` 產生，沒有使用真實電影：

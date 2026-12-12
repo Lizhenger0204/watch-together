@@ -1,6 +1,7 @@
 /** 房主選片與畫質變更時，試轉一份供全房共用的第二層影片。 */
 import {
   bitrateForLevel,
+  levelBitrateCap,
   QUALITY_LEVEL_QP,
   safeTranscodeVideoBps,
   transcodeQualityLevel,
@@ -140,6 +141,12 @@ export class TranscodeManager {
     return Math.max(1, this.model.bitrate - this.audioBitrate());
   }
 
+  /** 片源影音平均位元率（所選影音軌）；量不到時 null（T-154 只用換算表）。 */
+  private sourceMediaBitrate(): number | null {
+    const bps = this.model!.bitrate;
+    return Number.isFinite(bps) && bps > 0 ? bps : null;
+  }
+
   private encodeTarget(): TranscodeTarget {
     const model = this.model!;
     const target = this.target!;
@@ -151,6 +158,16 @@ export class TranscodeManager {
         : Math.min(target.targetHeight ?? sourceHeight, sourceHeight);
     const level = transcodeQualityLevel(target.level);
     const sourceVideoCap = this.sourceVideoCap;
+    // T-154：影像等級上限 = min(片源影音 × 百分比 − 沿用音軌, 換算表)，影音合計不超過原片 × 百分比；
+    // 「原片」是 100%（= 片源影音 − 音軌）、不查表（passthrough-transcode.md §2）。
+    const levelVideoCap =
+      sourceVideoCap ??
+      levelBitrateCap(
+        height,
+        level,
+        this.sourceMediaBitrate(),
+        this.audioBitrate(),
+      );
     const safe = safeTranscodeVideoBps(
       this.uploadBps,
       height,
@@ -160,12 +177,10 @@ export class TranscodeManager {
       height,
       level,
       qp: QUALITY_LEVEL_QP[level],
-      bitrate: Math.min(
-        bitrateForLevel(height, level),
-        sourceVideoCap ?? Infinity,
-      ),
+      bitrate: Math.min(bitrateForLevel(height, level), levelVideoCap),
       maxVideoBitrate: safe,
       sourceVideoCap,
+      levelVideoCap,
       maxFramerate: frameRateLimit(model, target),
     };
   }

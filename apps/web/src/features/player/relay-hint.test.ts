@@ -30,10 +30,10 @@ it("uses the frame height and the 8 Mbps-capped room target for tier 3", () => {
   const live = { tier: "live" } as const;
   expect(
     relayHintText(live, { quality: quality("ultra"), videoHeight: 1080 }),
-  ).toBe(`${PREFIX} 1080P・8 Mbps（即時轉播）。`);
+  ).toBe(`${PREFIX} 1080P・上限 8 Mbps（即時轉播）。`);
   expect(
     relayHintText(live, { quality: quality("standard"), videoHeight: 720 }),
-  ).toBe(`${PREFIX} 720P・4 Mbps（即時轉播）。`);
+  ).toBe(`${PREFIX} 720P・上限 4 Mbps（即時轉播）。`);
   // 房間畫質是「原片」：收看端拿不到片源位元率。
   expect(
     relayHintText(live, { quality: quality("source"), videoHeight: 0 }),

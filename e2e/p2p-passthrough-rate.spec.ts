@@ -1,6 +1,11 @@
 import { expect } from "@playwright/test";
 import { observePeers } from "./p2p-media";
-import { expectSynced, hostRoom, joinAndWatch } from "./passthrough-room";
+import {
+  expectSynced,
+  hostRoom,
+  joinAndWatch,
+  withoutLevelBudget,
+} from "./passthrough-room";
 import {
   installRateTrace,
   leadSeconds,
@@ -31,6 +36,8 @@ test("轉碼雙水位：快速補、穩態高低碼率段 1.0 × b_k、觸及上
   }
   await Promise.all([host, viewer].map(observePeers));
   await installRateTrace(viewer);
+  // 驗配速、不驗 T-154 位元率上限：預算會把高低碼率段都壓到 QP 上限，局部位元率失去高低差。
+  await withoutLevelBudget(host);
 
   const invite = await hostRoom(
     host,

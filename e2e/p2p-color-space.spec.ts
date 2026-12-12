@@ -4,7 +4,7 @@ import { inflateSync } from "node:zlib";
 import { expect, type Page } from "@playwright/test";
 import { joinViewer, requireNativeHevc } from "./hevc-main10-helpers";
 import { expectPlaying, forceLiveTier, observePeers } from "./p2p-media";
-import { hostRoom, joinAndWatch } from "./passthrough-room";
+import { hostRoom, joinAndWatch, withoutLevelBudget } from "./passthrough-room";
 import { test } from "./room-pages";
 
 // BUG-014：量化驗證第二層轉碼（WebCodecs＋fMP4＋MSE）與第三層即時轉播（WebRTC）
@@ -402,6 +402,8 @@ test("P2P 房間端到端：BT.709 片源在第二層轉碼與第三層即時轉
   await test.step("第二層轉碼（MSE）收看端色彩與房主一致", async () => {
     const [host, viewer] = await Promise.all([newRoomPage(), newRoomPage()]);
     await Promise.all([host, viewer].map(observePeers));
+    // 驗色彩、不驗 T-154 位元率上限：測試片幾乎是純色，80% 預算會把 QP 拉到 50 以上、暗部失真。
+    await withoutLevelBudget(host);
     const invite = await hostRoom(host, {
       localPath: path,
       quality: { height: "720P", level: "超高畫質", fps: "30 FPS" },

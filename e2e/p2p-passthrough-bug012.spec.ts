@@ -10,13 +10,15 @@ import {
   trackPtTraffic,
 } from "./passthrough-traffic";
 import { test } from "./room-pages";
+import { liveLevelCap, MOVIE_2160P_BPS } from "./p2p-room";
 
 // BUG-012（使用者決定 2026-12-02，passthrough.md §8）：房間畫質低於片源時絕不送原片。
 // 第二層不能用就走第三層，位元率照房間設定，兩端顯示分得出情況的原因；
 // 片源用 4K 測試片，從收看端加入前累計資料頻道位元組。
 // 試轉 1.2 倍的精確門檻由 manager.test.ts／transcode-store.test.ts 用可控時鐘守住，這裡只驗結果。
 
-const ROOM_BITRATE = 8_000_000;
+// T-154：4K 測試片約 1.7 Mbps，1080P「標準」= 原片 45% − 128 kbps ≈ 0.64 Mbps，低於 1080P 保底 3 Mbps 時百分比優先（quality-levels.md §1 方案 B）。
+const ROOM_BITRATE = liveLevelCap(MOVIE_2160P_BPS, 0.45);
 const ROOM_1080P = { height: "1080P", level: "標準", fps: "30 FPS" };
 
 async function pages(newRoomPage: () => Promise<Page>) {

@@ -449,8 +449,18 @@ describe("uploadHint（P2P 總頻寬保護，streaming.md §2）", () => {
     } as const;
     expect(perViewerUploadEstimate(target, 2e6, 2160)).toBe(2e6);
     expect(perViewerUploadEstimate(target, 49e6, 2160)).toBe(45e6);
+  });
+  test("T-154：開播前四個等級的預估 = min(原片 × 百分比, 換算表)，量不到原片時用換算表", () => {
+    const target = {
+      targetHeight: 1080,
+      maxBitrate: 8e6,
+      level: "standard",
+    } as const;
+    expect(perViewerUploadEstimate(target, 2e6, 2160)).toBe(900_000);
+    expect(perViewerUploadEstimate(target, 40e6, 2160)).toBe(8e6);
+    expect(perViewerUploadEstimate(target, null, 2160)).toBe(8e6);
     expect(
-      perViewerUploadEstimate({ ...target, level: "standard" }, 2e6, 2160),
+      perViewerUploadEstimate({ ...target, level: "ultra" }, 10e6, 2160),
     ).toBe(8e6);
   });
   test("直播中（bitrate 為 null）不提示預估", () => {

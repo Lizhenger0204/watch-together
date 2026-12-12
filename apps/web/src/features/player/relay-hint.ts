@@ -12,8 +12,9 @@ export function formatMbps(bps: number): string {
 
 /**
  * 經 TURN 觀看時的提示（ADR 0007 附錄 H、passthrough.md §9）。
- * 第二層用房主 `config` 的高度與影像位元率；第三層的解析度取畫面高度、位元率是
- * `min(房間畫質換算位元率, 8 Mbps)` 的目標值，房間畫質是「原片」時顯示「上限 8 Mbps」。
+ * 第二層用房主 `config` 的高度與影像位元率；第三層的解析度取畫面高度、位元率顯示「上限 X Mbps」：
+ * X = `min(房間畫質換算位元率, 8 Mbps)`。T-154 起房主端還會套原片百分比上限，收看端不知道原片位元率，
+ * 所以只能顯示上限；房間畫質是「原片」時顯示「上限 8 Mbps」。
  */
 export function relayHintText(
   relay: RelayInfo | null,
@@ -36,7 +37,7 @@ export function relayHintText(
         null,
         height ?? null,
       ).maxBitrate;
-      bitrate = formatMbps(Math.min(targetBps, RELAY_MAX_BITRATE));
+      bitrate = `上限 ${formatMbps(Math.min(targetBps, RELAY_MAX_BITRATE))}`;
     }
   }
   const quality = [height ? `${height}P` : null, bitrate]

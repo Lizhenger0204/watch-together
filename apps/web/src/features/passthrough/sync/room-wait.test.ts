@@ -59,7 +59,7 @@ describe("RoomWaitController (appendix I)", () => {
     expect(w.status(250, "a", lag(6000, { epoch: 2 }), ctx)).toEqual([]);
   });
 
-  it("adds a second member during the wait (host already paused) only once and does not reset the deadline", () => {
+  it("adds a second member during the wait (host already paused) only once and does not reset the deadline; timeouts only remove (T-154)", () => {
     const w = new RoomWaitController();
     started(w);
     const paused = { ...ctx, hostPlaying: false };
@@ -70,13 +70,9 @@ describe("RoomWaitController (appendix I)", () => {
     expect(w.status(1500, "b", lag(7000), paused)).toEqual([]);
     expect(w.tick(15_249)).toEqual([]);
     expect(w.tick(15_250)).toEqual([
-      { type: "degrade", memberId: "a", reason: "wait-timeout" },
       { type: "updateWait", waitId: 1, waitingFor: ["b"] },
     ]);
-    expect(w.tick(16_250)).toEqual([
-      { type: "degrade", memberId: "b", reason: "wait-timeout" },
-      { type: "resume", waitId: 1 },
-    ]);
+    expect(w.tick(16_250)).toEqual([{ type: "resume", waitId: 1 }]);
   });
 
   it("resumes only when every listed member reports ready for the current waitId", () => {
@@ -126,7 +122,6 @@ describe("RoomWaitController (appendix I)", () => {
     );
     // A 的期限沿用：從 250 ms 加入起 15 秒。
     expect(w.tick(15_250)).toEqual([
-      { type: "degrade", memberId: "a", reason: "wait-timeout" },
       { type: "updateWait", waitId: 1, waitingFor: ["b"] },
       { type: "resume", waitId: 1 },
     ]);
@@ -154,10 +149,7 @@ describe("RoomWaitController (appendix I)", () => {
     const paused = { ...ctx, hostPlaying: false };
     expect(
       w.status(15_250, "a", lag(9000, { readyWaitId: 1 }), paused),
-    ).toEqual([
-      { type: "degrade", memberId: "a", reason: "wait-timeout" },
-      { type: "resume", waitId: 1 },
-    ]);
+    ).toEqual([{ type: "resume", waitId: 1 }]);
   });
 
   it("does not let a removed member rejoin the same wait with a fresh deadline", () => {
@@ -193,7 +185,7 @@ describe("RoomWaitController (appendix I)", () => {
     expect(w.keepPaused()).toEqual([]);
   });
 
-  it("degrades on the 3rd trigger within 5 minutes instead of pausing, even while someone else waits", () => {
+  it("the 3rd trigger within 5 minutes neither pauses nor degrades, even while someone else waits; rejected triggers are not counted (T-154)", () => {
     const w = new RoomWaitController();
     started(w, "a", 0);
     w.skip(1_000);
@@ -202,10 +194,44 @@ describe("RoomWaitController (appendix I)", () => {
     started(w, "b", 140_000);
     const paused = { ...ctx, hostPlaying: false };
     w.status(150_000, "a", lag(9000), paused);
-    expect(w.status(150_250, "a", lag(9000), paused)).toEqual([
-      { type: "degrade", memberId: "a", reason: "repeat" },
-    ]);
+    expect(w.status(150_250, "a", lag(9000), paused)).toEqual([]);
     expect(w.waiting?.waitingFor).toEqual(["b"]);
+    // 沒有人在等時也不暫停全房。
+    w.skip(151_000);
+    w.status(160_000, "a", lag(9000), ctx);
+    expect(w.status(160_250, "a", lag(9000), ctx)).toEqual([]);
+    expect(w.waiting).toBeNull();
+    // 被拒絕的觸發不記次數（只記 0.25、70.25 秒兩次真的暫停），所以一直落後也不會被永久排除：
+    // 0.25 秒那次滑出 5 分鐘時間窗後就能再觸發一次。
+    w.status(300_000, "a", lag(9000), ctx);
+    expect(w.status(300_100, "a", lag(9000), ctx)).toEqual([]);
+    w.status(300_500, "a", lag(9000), ctx);
+    expect(w.status(300_750, "a", lag(9000), ctx)).toEqual([
+      { type: "startWait", waitId: 4, waitingFor: ["a"] },
+    ]);
+    // 紀錄變成 70.25、300.75 秒，下一次要等 70.25 秒那次滑出（370.25 秒）。
+    w.skip(301_000);
+    w.status(370_000, "a", lag(9000), ctx);
+    expect(w.status(370_200, "a", lag(9000), ctx)).toEqual([]);
+    w.status(370_500, "a", lag(9000), ctx);
+    expect(w.status(370_750, "a", lag(9000), ctx)).toEqual([
+      { type: "startWait", waitId: 5, waitingFor: ["a"] },
+    ]);
+  });
+
+  it("a member removed by the 15 s timeout cannot re-trigger for 60 s and is never degraded (T-154)", () => {
+    const w = new RoomWaitController();
+    started(w); // a 在 250 ms 加入
+    expect(w.tick(15_250)).toEqual([{ type: "resume", waitId: 1 }]);
+    w.status(20_000, "a", lag(9000), ctx);
+    expect(w.status(20_250, "a", lag(9000), ctx)).toEqual([]);
+    // 冷卻到 15_250 + 60_000 = 75_250 ms 為止。
+    w.status(75_000, "a", lag(9000), ctx);
+    expect(w.status(75_200, "a", lag(9000), ctx)).toEqual([]);
+    w.status(75_500, "a", lag(9000), ctx);
+    expect(w.status(75_750, "a", lag(9000), ctx)).toEqual([
+      { type: "startWait", waitId: 2, waitingFor: ["a"] },
+    ]);
   });
 
   it("forgets triggers older than 5 minutes and keeps counts across removal (reconnect)", () => {

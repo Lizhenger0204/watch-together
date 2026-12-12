@@ -10,6 +10,9 @@ import {
   trackPtTraffic,
 } from "./passthrough-traffic";
 import { observeVideoSegments, videoSegments } from "./passthrough-fps";
+// T-154：40 秒 4K 片只有約 0.17 Mbps（試轉不碰片尾要 40 秒，1 MB 素材上限下位元率只能這麼低），
+// 1080P「標準」第三層 = 技術下限 300 kbps（quality-levels.md §1；100 kbps 時畫面不動）。
+const LIVE_1080P_STANDARD = 300_000;
 import { test } from "./room-pages";
 
 const INITIAL = { height: "原片", level: "高", fps: "原片" };
@@ -44,13 +47,20 @@ for (const scenario of [
     name: "4K 轉碼調到 1080P（標準）",
     fpsOnly: false,
     disableEncoder: false,
+    level: ["標準", "standard"],
   },
   {
-    name: "4K 降到 1080P（標準，第三層 8 Mbps）、編碼器不可用",
+    name: "4K 降到 1080P（標準，第三層）、編碼器不可用",
     fpsOnly: false,
     disableEncoder: true,
+    level: ["標準", "standard"],
   },
-  { name: "原片 60 FPS 只降到 24 FPS", fpsOnly: true, disableEncoder: false },
+  {
+    name: "原片 60 FPS 只降到 24 FPS",
+    fpsOnly: true,
+    disableEncoder: false,
+    level: null,
+  },
 ]) {
   test(`BUG-012 直播中：${scenario.name}`, async ({ newRoomPage }, info) => {
     test.setTimeout(90_000);
@@ -81,7 +91,9 @@ for (const scenario of [
       trackPtTraffic(
         host,
         "outgoing",
-        scenario.fpsOnly ? { fps: 24 } : { height: 1080, level: "standard" },
+        scenario.level
+          ? { height: 1080, level: scenario.level[1] }
+          : { fps: 24 },
       ),
     ]);
     if (scenario.fpsOnly) await observeVideoSegments(viewer);
@@ -114,7 +126,9 @@ for (const scenario of [
     }
     await setRoomQuality(
       host,
-      scenario.fpsOnly ? { fps: "24 FPS" } : { height: "1080P", level: "標準" },
+      scenario.level
+        ? { height: "1080P", level: scenario.level[0] }
+        : { fps: "24 FPS" },
       async (panel) => {
         await panel.screenshot({ path: info.outputPath("2-room-quality.png") });
       },
@@ -145,7 +159,7 @@ for (const scenario of [
         .poll(() => hostVideoParameters(host))
         .toEqual([
           {
-            maxBitrate: 8_000_000,
+            maxBitrate: LIVE_1080P_STANDARD,
             scaleResolutionDownBy: 2,
             maxFramerate: null,
           },

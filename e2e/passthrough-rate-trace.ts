@@ -34,8 +34,6 @@ export const KNOWN_LIVE_REASONS = [
   "fail-append",
   "fail-quota",
   "fail-position",
-  "wait-wait-timeout",
-  "wait-repeat",
   "room-quality",
   "transcode-pending",
   "transcode-decoder",

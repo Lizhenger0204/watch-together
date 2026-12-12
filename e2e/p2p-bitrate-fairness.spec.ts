@@ -207,9 +207,11 @@ test("P2P 多收看者（模擬 Safari 僅支援 42e01f 與標準 Chrome）：�
   await expect(code).toHaveText(/^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
   const invite = await code.innerText();
 
-  // 使用 4K 片源搭配預設畫質（1080P／8 Mbps／30 FPS）：未修正前兩路會因編碼器不同（OpenH264 vs VideoToolbox）拉開明顯差距。
-  await playMovie(host, "h264-2160p-aac");
-  await startLive(host, "h264-2160p-aac");
+  // 使用高位元率 4K 片源搭配預設畫質（1080P／標準／30 FPS）：未修正前兩路會因編碼器不同（OpenH264 vs VideoToolbox）
+  // 拉開明顯差距。T-154 方案 B 下第三層上限 = min(1080P 換算表 8 Mbps, 原片 × 45% − 128 kbps)，
+  // 原片約 21.9 Mbps ⇒ 8 Mbps（quality-levels.md §1）；低位元率測試片量不出公平性。
+  await playMovie(host, "h264-2160p-hi-aac");
+  await startLive(host, "h264-2160p-hi-aac");
 
   // 先讓模擬 Safari 收看者加入，再讓標準 Chrome 收看者加入。
   for (const [viewer, nickname] of [
