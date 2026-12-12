@@ -25,13 +25,11 @@
 ## 3. 轉碼管線（`transcode/slot-encoder.ts`、`transcode/codec-setup.ts`）
 
 - **解碼與色彩（BUG-014）**：優先用硬體解碼，依容器 PTS 計算預期格數。選中的 `VideoFrame` 直送編碼器原生縮放與轉 8-bit，保留原色彩。段首對齊時用淺包覆改時間戳，送出後立即關閉包覆與原影格。略過倒退或重複的時間戳，後續段的影格留待該段處理。片尾排空解碼器一次。
-- **編碼背壓（BUG-013）**：最多送出 8 格即排空編碼器，解碼停滯 50 毫秒且有未排空的輸入時也先排空。排空期間暫存解碼輸出，完成後依序續送，段尾排空剩餘影格。此上限含編碼器內部參照，`encodeQueueSize` 只反映等待處理的請求。排空超過 2 秒按編碼失敗處理。
 - **容器色彩資訊傳遞（BUG-014）**：
   - 拆檔讀取片源容器的色彩標示（MP4 `stsd` 內的 `colr` `nclx` box、MKV `VideoDecoderConfig.colorSpace`），設定 `VideoDecoder.configure` 時帶入 `colorSpace`（若該組態在目前平台不被接受，退回不帶 `colorSpace` 重探測，不影響既有相容性）。
   - 編碼器輸出 `decoderConfig.colorSpace` 時記錄其 CICP 色彩資訊；若編碼器未回報或欄位缺失（部分硬體編碼器如 Windows MediaFoundation 可能省略 VUI），則以來源解碼影格的 `VideoFrame.colorSpace` 與片源容器色彩資訊補齊。輸出色彩資訊改變時，視同 `decoderConfig` 變更並開新 config。
   - fMP4 `initSegment` 的 `avc1` sample entry 若有任一明確色彩欄位，附帶 ISO/IEC 14496-12 `colr`（`nclx`）box，提供容器層保底色彩標示。
-- **解碼完成（BUG-013）**：當段收齊預期格數即可繼續。若已輸出時間戳到達當段終點或更晚的影格，或末尾排空完成，只要當段已有一格即可用收到的影格完成，並把短缺記入 `ptLog`。只要段內至少有一格且確定已完成，漏格比例不另設降層門檻。
-- **解碼失敗（BUG-013）**：已輸出後段影格或排空完成而當段仍是 0 格，或餵入樣本後等待 2 秒仍無法確認完成，沿用重試。0 格為 `decoder-no-output`。有部分影格但等不到完成為 `decoder-incomplete`。從入口重開一次，優先用支援的軟體設定，其次用不指定加速設定。兩次皆失敗才退第三層，仍受 15 秒試轉期限限制。診斷字串附上片段表索引（從 0 開始）、收到／預期格數和片源播放時間（秒）。
+- **解碼、背壓與完成判定（BUG-013）**：見 [passthrough-transcode-decode.md](passthrough-transcode-decode.md)。
 - **編碼**：`VideoEncoder`（H.264 High，≤ 1080P 用 `avc1.64002a`、更大用 `avc1.640033`，`latencyMode: 'quality'`、`avc: { format: 'avc' }`、`framerate` 為房間 FPS）。依序用 `isConfigSupported` 問下列候選，只留支援的，用第一個；**途中出錯就換下一個從入口重開**：
   1. 硬體 `prefer-hardware`＋`bitrateMode: 'quantizer'`（不帶 `bitrate`，每格 `encode(frame, { keyFrame, avc: { quantizer: QP } })`）；
   2. 硬體＋`bitrateMode: 'variable'`，`bitrate = min(參考位元率, 安全上限)`（硬體不支援 QP 時的退路）；

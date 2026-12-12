@@ -9,6 +9,7 @@
 - `hevc-main10-aac.mp4`：HEVC Main 10、10-bit、`hvc1`、AAC LC；不代表 HDR 或 Dolby Vision 驗證。
 - `hevc-hev1-aac.mp4`：與既有 HEVC 片源相同位元流，改為 `hev1` tag。
 - `hevc-partial-output.mp4`：BUG-013 第二次修正用的 12 秒、320 × 180、12 FPS HEVC Main `hev1`＋無聲 AAC，約 12 KB。影片保留 144 個樣本，解碼器只呈現 141 張。
+- `hevc-lone-tail.mkv`：BUG-013 第四次修正用的 4.16 秒、320 × 180、12.5 FPS HEVC Main（`hevc_nvenc`，B 幀 3、封閉 GOP 每 26 格一個 IDR、QP 51）＋無聲 AAC，約 18 KB。每個 GOP 最後一格是單獨的 P，因 2 秒上限自成一段，下一個樣本就是 IDR；只餵到下一段結尾時，解碼器會留著前一段最後一格。產生指令：`ffmpeg -f lavfi -i "testsrc2=s=320x180:r=25/2" -f lavfi -i "anullsrc=r=24000:cl=mono" -t 4.16 -c:v hevc_nvenc -preset p4 -bf 3 -b_ref_mode middle -g 26 -forced-idr 1 -no-scenecut 1 -rc constqp -qp 51 -pix_fmt yuv420p -c:a aac -b:a 8k -shortest e2e/fixtures/hevc-lone-tail.mkv`。
 - `hevc-aac.mkv`：HEVC Main、8-bit、AAC LC，取前 2 秒並降低影格率與碼率，以小型 Matroska 素材驗證容器路徑。
 - `hevc-main10-aac.mkv`：HEVC Main 10、10-bit、AAC LC 的小型 Matroska 素材（2 秒、約 15 KB），供 Main 10 跨容器連續換片與清理測試使用。
 - `hevc-main10-8bit-malformed-aac.mp4`：畸形 HEVC（`hvc1`，`hvcC` 與其 VPS／SPS 宣告 `general_profile_idc = 2` Main 10、`general_profile_compatibility_flag[1] = 0`，但 SPS 的 `bit_depth_luma_minus8 = 0`、`bit_depth_chroma_minus8 = 0`，實際畫面為 8-bit `yuv420p`；2 秒、約 19 KB）。

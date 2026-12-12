@@ -3,7 +3,13 @@ import { ptLog } from "../protocol/debug";
 import { DecoderSlotError, errorCode, TranscodeError } from "./codec-setup";
 
 const DECODE_TIMEOUT_MS = 2000;
-const ENCODER_DRAIN_IDLE_MS = 50;
+/** 解碼停滯這麼久就先排空編碼器，再往後多餵（BUG-013）。 */
+const STALL_MS = 50;
+/** 前瞻每次多餵的樣本數與累計上限（HEVC DPB 最多 16 格的兩倍，passthrough-transcode-decode.md）。 */
+const LOOKAHEAD_BATCH = 8;
+const MAX_LOOKAHEAD = 32;
+
+const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function sampleTime(ticks: number, timescale: number) {
   return Math.round((ticks / timescale) * 1e6);
@@ -50,6 +56,8 @@ export class SlotDecoder {
   private buffered: VideoFrame[] = [];
   private consume: ((frame: VideoFrame) => void) | null = null;
   private failure: unknown;
+  /** 解碼器輸出過的影格數（逾時以最後一次輸出起算）。 */
+  private outputs = 0;
   private flushing = false;
   private flushed = false;
   private closed = false;
@@ -65,6 +73,7 @@ export class SlotDecoder {
     this.fed = model.plan.video[entry]!.first;
     this.decoder = new Decoder({
       output: (frame) => {
+        this.outputs++;
         if (this.closed || this.failure) frame.close();
         else if (this.consume) this.consume(frame);
         else this.buffered.push(frame);
@@ -125,44 +134,67 @@ export class SlotDecoder {
       consumeBuffered();
       const next = this.model.plan.video[index + 1];
       const sampleCount = this.model.video.samples.length;
-      await this.feedUntil(next ? next.first + next.count : sampleCount);
+      const feedEnd = next ? next.first + next.count : sampleCount;
+      await this.feedUntil(feedEnd);
       this.check(checkEncoder);
-      if (this.fed === sampleCount && !this.flushing) this.flush();
+      if (this.fed === sampleCount && !this.flushing) void this.flush();
+      const lookaheadEnd = Math.min(sampleCount, feedEnd + MAX_LOOKAHEAD);
       const started = this.now();
+      // 逾時從最後一次進展起算（解碼輸出、多餵樣本、排空完成），排空等待不計入。
       let lastProgress = started;
-      let lastReceived = received;
+      let seenOutputs = this.outputs;
+      let midFlush = false;
+      const progress = () => {
+        seenOutputs = this.outputs;
+        lastProgress = this.now();
+      };
       for (;;) {
         this.check(checkEncoder);
         consumeBuffered();
         if (drainingEncoder) {
           await drainingEncoder;
           drainingEncoder = undefined;
+          progress();
           continue;
         }
         this.check(checkEncoder);
-        if (received > 0 && received >= count) break;
-        const now = this.now();
-        const elapsedMs = now - started;
+        // 片中排空沒有完成：解碼器已要求關鍵影格，不能接著餵，按逾時重試。
+        const flushStuck = this.flushing && !this.flushed && midFlush;
+        if (!flushStuck && received > 0 && received >= count) break;
         const passed = this.buffered.length > 0;
-        if (!passed && !this.flushed) {
-          if (received !== lastReceived) {
-            lastReceived = received;
-            lastProgress = now;
-          }
-          if (now - lastProgress >= ENCODER_DRAIN_IDLE_MS) {
+        if (!flushStuck && !passed && !this.flushed) {
+          if (this.outputs !== seenOutputs) progress();
+          const idleMs = this.now() - lastProgress;
+          if (idleMs >= STALL_MS) {
             pauseForEncoder(flushEncoder());
             if (drainingEncoder) continue;
+            if (!this.flushing && this.fed < lookaheadEnd) {
+              await this.feedUntil(
+                Math.min(lookaheadEnd, this.fed + LOOKAHEAD_BATCH),
+              );
+              if (this.fed === sampleCount) void this.flush();
+              progress();
+              continue;
+            }
+            if (!this.flushing && this.decoder.decodeQueueSize === 0) {
+              midFlush = true;
+              await this.flushWithin(DECODE_TIMEOUT_MS);
+              progress();
+              continue;
+            }
           }
-          if (elapsedMs < DECODE_TIMEOUT_MS) {
-            await new Promise((resolve) => setTimeout(resolve, 5));
+          if (idleMs < DECODE_TIMEOUT_MS) {
+            await delay(5);
             continue;
           }
         }
-        const completion = passed
-          ? "boundary"
-          : this.flushed
-            ? "flush"
-            : "timeout";
+        const completion = flushStuck
+          ? "timeout"
+          : passed
+            ? "boundary"
+            : this.flushed
+              ? "flush"
+              : "timeout";
         const slot = {
           index,
           received,
@@ -176,7 +208,7 @@ export class SlotDecoder {
           first: startedAt,
           fed: this.fed,
           queue: this.decoder.decodeQueueSize,
-          elapsedMs,
+          elapsedMs: this.now() - started,
         };
         if (received === 0 || completion === "timeout") {
           const error = new DecoderSlotError(slot);
@@ -187,9 +219,30 @@ export class SlotDecoder {
         break;
       }
       this.check(checkEncoder);
+      if (this.flushed && this.fed < sampleCount) this.resume();
     } finally {
       this.consume = null;
     }
+  }
+
+  /** 片中排空後解碼器要從關鍵影格接續；下一個樣本不是就退回最近的入口重新餵。 */
+  private resume() {
+    const { entries, samples } = this.model.video;
+    let at = this.fed;
+    if (!samples[at]!.key) {
+      let lo = 0;
+      let hi = entries.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (entries[mid]! <= at) lo = mid + 1;
+        else hi = mid;
+      }
+      at = entries[lo - 1] ?? entries[0]!;
+    }
+    ptLog("decoder-resume", { fed: this.fed, from: at });
+    this.fed = at;
+    this.flushing = false;
+    this.flushed = false;
   }
 
   private async feedUntil(end: number) {
@@ -211,12 +264,28 @@ export class SlotDecoder {
     }
   }
 
+  /** 片中排空，最多等 `ms`；逾時時 `flushing` 仍為 true、`flushed` 為 false。 */
+  private async flushWithin(ms: number) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        this.flush(),
+        new Promise((resolve) => (timer = setTimeout(resolve, ms))),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   private flush() {
     this.flushing = true;
-    void this.decoder.flush().then(
-      () => (this.flushed = true),
-      (error: unknown) =>
-        (this.failure ??= new TranscodeError("decoder", errorCode(error))),
+    return this.decoder.flush().then(
+      () => {
+        this.flushed = true;
+      },
+      (error: unknown) => {
+        this.failure ??= new TranscodeError("decoder", errorCode(error));
+      },
     );
   }
 
