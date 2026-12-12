@@ -20,7 +20,7 @@
 | BUG-010 | 多人同時收看時，資料通道（第一、二層）卡死而被降到即時轉播（原寫「收看人數一多，原片直送就中斷」，2026-12-10 協調者改寫） | 人工實測（使用者回報，2026-12-01） | 與 T-150 同一分支（GPT 實作、Claude Opus 審查） | FIXED（2026-12-11 合併 `d534209`，待上線與使用者多人實測；Chrome dcsctp 卡住的內部原因未確定，修的是應用層恢復） |
 | BUG-011 | 調整畫質時位元率失控：不是約為片源的三倍，就是只剩個位數 Mbps（原片直送開或關都會） | 人工實測（使用者回報，2026-12-01） | 原片直送開：BUG-006＋BUG-012；關：T-151＋T-152 | FIXED（2026-12-09 T-151＋T-152 合併 `38e5f13`，待上線與使用者實測） |
 | BUG-012 | 原片直送開啟、房間畫質選 1080P 8 Mbps，收看端卻收到約 69 Mbps | 人工實測（使用者回報，2026-12-02） | Claude 實作（`claude/BUG-010-honor-room-quality`）、Claude 審查 | FIXED（2026-12-05 第五輪 Claude Opus 審查通過，接在 BUG-006 之上合併 `03842fb` 上線，待使用者實測） |
-| BUG-013 | Windows（RTX 3080）房主播 4K HEVC（`hev1`）片源、房間畫質 4K 非「原片」等級時，第二層判定「解碼器只輸出部分畫面」，收看者退到即時轉播 | 人工實測（使用者回報，2026-12-09，T-151 上線後） | GPT 實作（Windows 實機，分支 `gpt/BUG-013-hevc-decoder-incomplete`）、Claude Opus 審查 | FIXED（2026-12-11 第二次修正合併 `9d5470b`，待上線與使用者在 3080 重測；若仍出現請回傳新診斷字串的 `end=` 值） |
+| BUG-013 | Windows（RTX 3080）房主播 4K HEVC（`hev1`）片源、房間畫質 4K 非「原片」等級時，第二層判定「解碼器只輸出部分畫面」，收看者退到即時轉播 | 人工實測（使用者回報，2026-12-09，T-151 上線後） | GPT 實作（Windows 實機，分支 `gpt/BUG-013-hevc-decoder-incomplete`）、Claude Opus 審查 | REOPENED（2026-12-13 第三次：`end=timeout`，疑為 BUG-014 改直送 YUV 後編碼佇列持有解碼影格；GPT 實作、Claude Opus 審查，分支 `gpt/BUG-013-encoder-backpressure`） |
 | BUG-014 | 收看端畫面比房主略顯慘白（轉碼與即時轉播兩層都一樣） | 人工實測（使用者回報，2026-12-11；房主 Windows 3080、收看端 Mac） | Gemini 實作（分支 `gemini/BUG-014-color-space`）、Claude Opus 審查（直接互傳） | FIXED（第二層，2026-12-12 合併 `12f71ec` 上線，待 3080 實測；第三層未修、無根因） |
 
 ---
@@ -98,6 +98,8 @@ BUG-001～BUG-004 的詳細記錄（含當時的「修正前待確認」）已�
 - **2026-12-11 重測仍出現（已第二次修正）**：3080、已重新整理到最新版，同一支片、房間 1080P，試轉通過（6.97 倍速）後**播一段時間**才出現。診斷：`transcode-decoder-incomplete hev1.1.6.H150.90 3840x2160→1920x1080 dec=any enc=hardware quantizer(qp=32) speed=6.97x err=decoder-incomplete`。協調者推論：`slot-decoder.ts` 的 `decode()` 要求段內收到的格數與依容器 PTS 算出的 `count` 完全相符，只要收到下一段的影格（`buffered.length > 0`）而本段還沒收齊就立刻判定不完整；片源某處若有解碼器不輸出的影格（錯誤隱藏丟格、不輸出的圖片、PTS 重複或與輸出時間戳不一致），就會讓全房退第三層（審查建議 (2) 預告的風險）。使用者暫不提供片子。
 
 - **2026-12-11 第二次修正（`9d5470b`，GPT 實作、Claude Opus 第二輪通過）**：解碼輸出越過本段或排空、且本段至少 1 格就以收到的影格完成該段，0 格或逾時才重試、退層；診斷字串加 `slot=… frames=收到/預期 t=… end=boundary|flush|timeout`。自製 `pic_output_flag=0` 片在舊版第 3 段判 `decoder-incomplete`、新版通過；3080 原片的實際漏格原因仍未確認。`main` 上 typecheck／lint／test 全綠、真 Chrome E2E 67 過 5 略過。審查建議：漏格比例未設門檻（解碼器長期只吐少數格時不會退層）；2 秒逾時仍從送完樣本起算（Mac VT 第 0 段誤判）。
+
+- **2026-12-13 第三次重測仍出現**：上線 `12215f8` 後，3080、1080P「標準」，試轉 13.32 倍速通過，播放中出現 `transcode-decoder-incomplete … quantizer(qp=27) speed=13.32x err=decoder-incomplete slot=22 frames=19/20 t=19.978-20.812s end=timeout`。這次是**逾時**（不是漏格）：本段收到 19／20 格後 2 秒內解碼器再無輸出、也沒越過段界。協調者推論：BUG-014（`12f71ec`）改成解碼影格直送 `VideoEncoder`，`encoder.encode()` 內部 clone 影格，編碼佇列持有解碼器影格（審查在 Mac 量到 25～28 格），而 `slot-encoder.ts` 只在整段收齊後才 `encoder.flush()`，沒有任何背壓；3080 D3D11 影格池約 10 格，於是解碼器等編碼器釋放、編碼器等整段收齊，形成 BUG-013 第一次的同型死結。BUG-014 審查建議 1 已預告。
 
 ---
 
