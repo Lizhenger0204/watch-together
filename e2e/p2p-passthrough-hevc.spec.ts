@@ -82,6 +82,58 @@ test("HEVC 試轉後段首及片尾漏格，收看端仍連續播放轉碼影像
   await viewer.screenshot({ path: testInfo.outputPath("viewer-tail.png") });
 });
 
+// BUG-013 第四次：GOP 最後一格（單獨的 P）因 2 秒上限自成一段，下一個樣本就是 IDR。
+// 只餵到下一段結尾時，解碼器依重排序延遲留著當段最後一格；要多餵到 IDR 才吐出。
+test("HEVC 下一段只有入口前一格時，多餵樣本收齊當段，收看端全程轉碼且不漏格", async ({
+  newRoomPage,
+}) => {
+  test.setTimeout(120_000);
+  const [host, viewer] = await Promise.all([newRoomPage(), newRoomPage()]);
+  for (const page of [host, viewer])
+    page.on("pageerror", (error) => {
+      throw error;
+    });
+  await enablePtDebug({ host });
+  const problems: string[] = [];
+  host.on("console", (message) => {
+    if (/^\[pt\] (decoder-|transcode issue )/.test(message.text()))
+      problems.push(message.text());
+  });
+  const trial = host.waitForEvent("console", {
+    predicate: (message) =>
+      /^\[pt\] transcode (trial|issue) /.test(message.text()),
+  });
+  const invite = await hostRoom(
+    host,
+    {
+      localPath: fixture("hevc-lone-tail.mkv"),
+      quality: { height: "1080P", level: "最低", fps: "30 FPS" },
+      startPaused: true,
+    },
+    async () => {
+      expect((await trial).text()).toContain("[pt] transcode trial ");
+    },
+  );
+  await joinAndWatch(viewer, invite, "朋友甲", { click: false });
+  await viewer.getByRole("button", { name: /點擊開始觀看/ }).click();
+  await host.getByRole("button", { name: "播放", exact: true }).click();
+  await expect(viewer.getByTestId("viewer-tier")).toHaveText("轉碼");
+  await expect
+    .poll(
+      () =>
+        viewer.locator("video").evaluate((video: HTMLVideoElement) => ({
+          reachedTail: video.currentTime > 3.5,
+          ranges: video.buffered.length,
+          height: video.videoHeight,
+        })),
+      { timeout: 25_000 },
+    )
+    .toEqual({ reachedTail: true, ranges: 1, height: 180 });
+  await expect(viewer.getByTestId("viewer-tier")).toHaveText("轉碼");
+  await expect(host.getByTestId("passthrough-transcode-issue")).toHaveCount(0);
+  expect(problems).toEqual([]);
+});
+
 // BUG-013：用 BUG013_HEVC_FILE 指定本機 4K HEVC＋AAC 片源，建議至少 12 秒。素材不進版控。
 const localPath = process.env.BUG013_HEVC_FILE;
 
