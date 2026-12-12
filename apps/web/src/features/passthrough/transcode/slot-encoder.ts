@@ -29,6 +29,7 @@ import {
   type BitrateControl,
   type EncoderCandidate,
 } from "./codec-setup";
+import { encoderDrain } from "./encoder-drain";
 import {
   decoderColorSpace,
   encodeDecodedFrame,
@@ -434,6 +435,7 @@ export class SlotEncoder {
     if (index !== this.nextSlot) this.restartAt(index);
     const decoder = this.decoder!;
     const encoder = this.encoder!;
+    const drain = encoderDrain(encoder);
     const checkEncoder = () => {
       this.ensureOpen();
       if (this.failure) throw this.failure;
@@ -462,10 +464,12 @@ export class SlotEncoder {
           this.encodeFrame(encoder, frame, key ? from : frame.timestamp, key);
           lastTick = tick;
           selected++;
+          return drain.afterEncode();
         },
         checkEncoder,
+        drain.flush,
       );
-      await encoder.flush();
+      await drain.flush();
       checkEncoder();
       const frames = this.encoded;
       this.encoded = [];

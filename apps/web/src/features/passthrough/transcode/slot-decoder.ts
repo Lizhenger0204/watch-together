@@ -3,6 +3,7 @@ import { ptLog } from "../protocol/debug";
 import { DecoderSlotError, errorCode, TranscodeError } from "./codec-setup";
 
 const DECODE_TIMEOUT_MS = 2000;
+const ENCODER_DRAIN_IDLE_MS = 50;
 
 function sampleTime(ticks: number, timescale: number) {
   return Math.round((ticks / timescale) * 1e6);
@@ -42,7 +43,7 @@ export class EncoderClosedError extends Error {
   }
 }
 
-/** 解碼只從入口開始。當段的影格收到就交給消費端，暫存的原生影格只屬於後續段。 */
+/** 解碼只從入口開始。排空編碼器期間與後續段的影格暫存後依序交付。 */
 export class SlotDecoder {
   private readonly decoder: VideoDecoder;
   private fed: number;
@@ -81,22 +82,25 @@ export class SlotDecoder {
 
   async decode(
     index: number,
-    accept: (frame: VideoFrame, ordinal: number) => void,
+    accept: (frame: VideoFrame, ordinal: number) => Promise<void> | undefined,
     checkEncoder: () => void,
+    flushEncoder: () => Promise<void> | undefined,
   ) {
     const { from, to, count } = this.slots[index]!;
     let received = 0;
     let lastTimestamp = from - 1;
     const startedAt = this.fed;
+    let drainingEncoder: Promise<void> | undefined;
+    const pauseForEncoder = (flush: Promise<void> | undefined) => {
+      drainingEncoder = flush?.catch((error: unknown) => {
+        this.failure ??= error;
+      });
+    };
     const consume = (frame: VideoFrame) => {
-      if (frame.timestamp >= to && !this.failure) {
-        this.buffered.push(frame);
-        return;
-      }
       try {
         if (!this.failure && frame.timestamp > lastTimestamp) {
           lastTimestamp = frame.timestamp;
-          accept(frame, received++);
+          pauseForEncoder(accept(frame, received++));
         }
       } catch (error) {
         this.failure = error;
@@ -104,24 +108,55 @@ export class SlotDecoder {
         frame.close();
       }
     };
-    this.consume = consume;
+    const consumeBuffered = () => {
+      while (
+        !drainingEncoder &&
+        this.buffered.length > 0 &&
+        this.buffered[0]!.timestamp < to
+      ) {
+        consume(this.buffered.shift()!);
+      }
+    };
+    this.consume = (frame) => {
+      if (drainingEncoder || frame.timestamp >= to) this.buffered.push(frame);
+      else consume(frame);
+    };
     try {
-      const buffered = this.buffered;
-      this.buffered = [];
-      for (const frame of buffered) consume(frame);
+      consumeBuffered();
       const next = this.model.plan.video[index + 1];
       const sampleCount = this.model.video.samples.length;
       await this.feedUntil(next ? next.first + next.count : sampleCount);
       this.check(checkEncoder);
       if (this.fed === sampleCount && !this.flushing) this.flush();
       const started = this.now();
-      while (received === 0 || received < count) {
+      let lastProgress = started;
+      let lastReceived = received;
+      for (;;) {
         this.check(checkEncoder);
-        const elapsedMs = this.now() - started;
-        const passed = this.buffered.length > 0;
-        if (!passed && !this.flushed && elapsedMs < DECODE_TIMEOUT_MS) {
-          await new Promise((resolve) => setTimeout(resolve, 5));
+        consumeBuffered();
+        if (drainingEncoder) {
+          await drainingEncoder;
+          drainingEncoder = undefined;
           continue;
+        }
+        this.check(checkEncoder);
+        if (received > 0 && received >= count) break;
+        const now = this.now();
+        const elapsedMs = now - started;
+        const passed = this.buffered.length > 0;
+        if (!passed && !this.flushed) {
+          if (received !== lastReceived) {
+            lastReceived = received;
+            lastProgress = now;
+          }
+          if (now - lastProgress >= ENCODER_DRAIN_IDLE_MS) {
+            pauseForEncoder(flushEncoder());
+            if (drainingEncoder) continue;
+          }
+          if (elapsedMs < DECODE_TIMEOUT_MS) {
+            await new Promise((resolve) => setTimeout(resolve, 5));
+            continue;
+          }
         }
         const completion = passed
           ? "boundary"
