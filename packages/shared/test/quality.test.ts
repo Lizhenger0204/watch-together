@@ -198,7 +198,7 @@ describe("畫質檔位（streaming.md §2，T-151）", () => {
     ).toBe(8_000_000);
   });
 
-  test("原片解析度與原片等級：依片源高度與位元率解析，且不低於下限", () => {
+  test("原片解析度與原片等級：依片源高度與位元率解析；原片等級 = 100%，上限優先於下限（方案 B）", () => {
     expect(
       resolveQuality({ height: "source", level: "high", fps: 30 }, null, 2160),
     ).toEqual({
@@ -208,12 +208,22 @@ describe("畫質檔位（streaming.md §2，T-151）", () => {
       maxFramerate: 30,
     });
     const q = { height: 2160, level: "source", fps: "source" } as const;
+    // 4K 原片 5 Mbps：上限 = 原片 − 128 kbps，4K 保底 9 Mbps 壓到上限（不再 max(保底, 原片)）
     expect(resolveQuality(q, 5_000_000, 2160)).toEqual({
       targetHeight: 2160,
-      maxBitrate: 9_000_000,
-      minBitrate: 9_000_000,
+      maxBitrate: 5_000_000 - AUDIO_MAX_BITRATE,
+      minBitrate: 5_000_000 - AUDIO_MAX_BITRATE,
       maxFramerate: null,
     });
+    // 原片夠高時保底照舊
+    expect(resolveQuality(q, 20_000_000, 2160)).toMatchObject({
+      maxBitrate: 20_000_000 - AUDIO_MAX_BITRATE,
+      minBitrate: 9_000_000,
+    });
+    // 極低位元率原片：影像至少 LEVEL_MIN_VIDEO_BITRATE
+    expect(resolveQuality(q, 150_000, 2160).maxBitrate).toBe(
+      LEVEL_MIN_VIDEO_BITRATE,
+    );
     expect(resolveQuality(q, 80_000_000, 2160).maxBitrate).toBe(
       SOURCE_BITRATE_MAX,
     );

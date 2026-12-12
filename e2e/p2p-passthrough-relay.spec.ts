@@ -1,6 +1,7 @@
 import { expect, type Page } from "@playwright/test";
 import { submitJoin } from "./join-room";
 import { observePeers } from "./p2p-media";
+import { liveLevelCap, MOVIE_2160P_HI_BPS } from "./p2p-room";
 import { enablePtDebug, hostRoom, joinAndWatch } from "./passthrough-room";
 import { setRoomQuality } from "./passthrough-traffic";
 import { test } from "./room-pages";
@@ -164,14 +165,14 @@ test("經 TURN 且第二層不可用：第三層壓到 8 Mbps，房主看到「�
     delete (globalThis as { VideoEncoder?: unknown }).VideoEncoder;
   });
   await enablePtDebug({ host, viewer });
-  // 4K 測試片約 1.7 Mbps：2160P「原片」等級 = max(4K 保底 9 Mbps, 原片)= 9 Mbps，高於中繼上限 8 Mbps。
-  // （四個百分比等級在 T-154 方案 B 下只有約 1.2 Mbps，quality-levels.md §1，碰不到 8 Mbps。）
-  const invite = await hostRoom(host, "h264-2160p-aac", () =>
-    setRoomQuality(host, { height: "2160P", level: "原片" }),
+  // 高位元率 4K 測試片約 21.9 Mbps：2160P 超高畫質 = 原片 × 80% − 128 kbps ≈ 17.4 Mbps（T-154 方案 B，
+  // quality-levels.md §1），高於中繼上限 8 Mbps。
+  const invite = await hostRoom(host, "h264-2160p-hi-aac", () =>
+    setRoomQuality(host, { height: "2160P", level: "超高畫質" }),
   );
   await expectRelayLive(host, viewer, invite, {
     height: "2160P",
-    roomBps: 9_000_000,
+    roomBps: liveLevelCap(MOVIE_2160P_HI_BPS, 0.8),
   });
 });
 

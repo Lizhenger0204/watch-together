@@ -154,7 +154,7 @@ export function levelBitrateCap(
  * 第三層四個百分比等級的影像上限下限（bps，quality-levels.md §1）：只有音訊就超過等級目標的極低位元率片源
  * 才會用到，免得 WebRTC 影像上限低到停送畫面。
  */
-export const LEVEL_MIN_VIDEO_BITRATE = 100_000;
+export const LEVEL_MIN_VIDEO_BITRATE = 300_000;
 
 /**
  * 第三層的等級上限（影像編碼 maxBitrate，quality-levels.md §1）：
@@ -175,6 +175,21 @@ function relayLevelCap(
       Math.floor(
         sourceBitrate * QUALITY_LEVEL_SOURCE_SHARE[level] - AUDIO_MAX_BITRATE,
       ),
+    ),
+  );
+}
+
+/**
+ * 第三層「原片」等級的影像上限：`min(SOURCE_BITRATE_MAX, max(原片 − AUDIO_MAX_BITRATE, LEVEL_MIN_VIDEO_BITRATE))`；
+ * 量不到原片位元率時用 `SOURCE_BITRATE_FALLBACK`（quality-levels.md §1）。
+ */
+function sourceLiveCap(sourceBitrate: number | null): number {
+  if (!isKnownBitrate(sourceBitrate)) return SOURCE_BITRATE_FALLBACK;
+  return Math.min(
+    SOURCE_BITRATE_MAX,
+    Math.max(
+      LEVEL_MIN_VIDEO_BITRATE,
+      Math.floor(sourceBitrate - AUDIO_MAX_BITRATE),
     ),
   );
 }
@@ -248,11 +263,11 @@ export function resolveQuality(
   const targetHeight = quality.height === "source" ? null : quality.height;
   const effectiveHeight = sentVideoHeight(sourceHeight ?? 0, targetHeight);
   const floor = minBitrateForHeight(effectiveHeight);
-  // T-154：四個百分比等級的上限優先於保底下限（quality-levels.md §1 方案 B，使用者 2026-12-12 決定），
-  // 做法同經 TURN 的 8 Mbps（`relayEncodingTarget`）；「原片」等級照舊 `max(保底, 原片)`。
+  // T-154：上限優先於保底下限（quality-levels.md §1 方案 B，使用者 2026-12-12 決定；「原片」= 100%，協調者 2026-12-12 裁定），
+  // 做法同經 TURN 的 8 Mbps（`relayEncodingTarget`）。
   const maxBitrate =
     quality.level === "source"
-      ? Math.max(floor, sourceBitrateOrFallback(sourceBitrate))
+      ? sourceLiveCap(sourceBitrate)
       : relayLevelCap(effectiveHeight, quality.level, sourceBitrate);
   const minBitrate = Math.min(floor, maxBitrate);
   return {

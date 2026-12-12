@@ -164,11 +164,9 @@ test("T-151：第二層不可用時退到第三層，SDP 帶 1080P 保底下限�
   });
   await enablePtDebug({ host, viewer });
 
-  // 等級用「原片」：保底 max(保底, 原片) 不被壓低。四個百分比等級在 4K 測試片（約 1.7 Mbps）上
-  // 會把下限壓到等級上限（T-154 方案 B，quality-levels.md §1），驗不到解析度保底。
-  const invite = await createHost(host, "h264-2160p-aac.mp4", () =>
-    setRoomQuality(host, { level: "原片" }),
-  );
+  // 預設「標準」。T-154 方案 B 下保底不超過原片 × 45% − 128 kbps（quality-levels.md §1），要碰到 4K 保底 9 Mbps
+  // 原片需 > 20.29 Mbps，所以用高位元率 4K 測試片（約 21.9 Mbps ⇒ 1080P 8 Mbps、4K 9.72 Mbps）。
+  const invite = await createHost(host, "h264-2160p-hi-aac.mp4");
   await viewer.goto("/");
   const join = viewer
     .locator("form")

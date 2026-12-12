@@ -34,12 +34,14 @@
 
 - 下限 720P ≥ 1、1080P ≥ 3、2K ≥ 6、4K ≥ 9 Mbps 是使用者 2026-12-02 的決定；**900P ≥ 2 Mbps 是使用者 2026-12-09 的決定**（原先依像素數內插得到同一個值）。
 - **第三層 `maxBitrate`**（shared `resolveQuality`，T-154）：
-  - `level === 'source'`：`max(sourceBitrateOrFallback(sourceBitrate), minBitrate)`（最高 `SOURCE_BITRATE_MAX = 50 Mbps`，T-150 不變）。
-  - 其他等級：`min(換算表, max(原片 × 百分比 − 128 kbps, 100 kbps))`。第三層的換算表照 T-151 仍是**影像編碼**上限（音訊另以 Opus 送出、最多 128 kbps，與 T-151 起的 E2E／中繼提示一致）；百分比套影音合計，所以扣 128 kbps。**不再以保底下限墊高**（方案 B，見下一條）。
+  - `level === 'source'`（原片 = 100%）：`min(50 Mbps, max(原片 − 128 kbps, 300 kbps))`（`SOURCE_BITRATE_MAX` 是「原片」等級原本的上限，當作它的換算表；協調者 2026-12-12 裁定）；量不到原片位元率時用 15 Mbps（`SOURCE_BITRATE_FALLBACK`）。T-154 前為 `max(保底, 原片)`。
+  - 其他等級：`min(換算表, max(原片 × 百分比 − 128 kbps, 300 kbps))`。第三層的換算表照 T-151 仍是**影像編碼**上限（音訊另以 Opus 送出、最多 128 kbps，與 T-151 起的 E2E／中繼提示一致）；百分比套影音合計，所以扣 128 kbps。**不再以保底下限墊高**（方案 B，見下一條）。
   - 經 TURN 時再取 `min(…, 8 Mbps)`（§2，上限優先於下限，不變）。
 - **百分比與保底下限衝突：百分比優先（方案 B，使用者 2026-12-12 決定）**：四個百分比等級的第三層上限就是上方的等級上限，**保底下限取 `min(保底, 上限)`**，做法同經 TURN 的 8 Mbps「上限優先於下限」（shared `relayEncodingTarget`）。例如 1080P、原片 2.5 Mbps、選「標準」：上限 = 1.125 Mbps − 128 kbps = 997 kbps，保底 3 Mbps 壓到 997 kbps。第三層一定不超過原片 × 百分比；代價是低位元率片源在第三層可能比較糊（WebRTC 即時編碼的壓縮效率比原片差）。
-  - **影像上限至少 100 kbps**（`LEVEL_MIN_VIDEO_BITRATE`）：原片 × 百分比扣掉 128 kbps 後不到 100 kbps（只有音訊就超過等級目標的極低位元率片源，例如 E2E 的 90P 約 0.2 Mbps 測試片）時用 100 kbps，免得 WebRTC 影像上限低到停送畫面；這種片源第三層會超過原片 × 百分比，與第二層「QP 51 仍超出的段可以超支」同理（協調者 2026-12-12 決定，沿用使用者 D 的原則）。
-  - 「原片」等級不受影響，照舊 `max(保底, 原片)`（T-150）。
+  - **影像上限至少 300 kbps**（`LEVEL_MIN_VIDEO_BITRATE`，技術下限）：原片 × 百分比（「原片」為 100%）扣掉 128 kbps 後不到 300 kbps（極低位元率片源，例如 E2E 的 90P 約 0.2 Mbps 測試片）時用 300 kbps，免得 WebRTC 停送畫面；這種片源第三層會超過原片 × 百分比，與第二層「QP 51 仍超出的段可以超支」同理（協調者 2026-12-12 依實測決定，沿用使用者 D 的原則）。
+    - 實測（真 Chrome、Mac VideoToolbox，`p2p-passthrough-live-downgrade`「編碼器不可用」：4K 靜態色塊片降到 1080P，只改這個下限）：100 kbps 連續兩次畫面不動（`framesAdvanced: false`），200、300、500 kbps 都正常前進。
+    - 已知限制：只量過 1080P；4K 等更高解析度在 300 kbps 是否仍有畫面未實測。
+  - **「原片」等級也一樣**（協調者 2026-12-12 裁定：原片就是 100%，使用者本意是送出量不超過片源）：保底取 `min(保底, 上限)`，不再 `max(保底, 原片)`。例如 4K、原片 5 Mbps：上限與下限都是 4.872 Mbps（原本 9 Mbps）。
   - 寫進 answer SDP 的下限（§2）本來就取 `min(minBitrate, maxBitrate)`，所以實作上 `resolveQuality` 的 `minBitrate` 與 SDP 下限一致；房主換等級使壓過的下限改變時，照 §2「直播中下限跟著改」重新協商（P2P）。
   - 曾評估的 A（保底優先，`max(保底, 等級上限)`）與 C（保底優先但不超過原片 100%）未採用。
   - 第二層不受這條影響：第二層沒有保底下限，以等級上限為片段預算；片源壓縮效率太高、怎樣都做不到時的處理（方案 D「盡力而為」，使用者 2026-12-12 決定）見 passthrough-transcode.md §2。
@@ -51,7 +53,7 @@
   - `x-google-start-bitrate` = `min(max(minBitrate × 1.25, minBitrate), maxBitrate)`。
   只改房主本機 `setRemoteDescription`，不送給任何人。下限依**套用 answer 當下** video track 的實際送出高度計算。
 - **經 TURN 的例外（使用者 2026-12-09 決定）**：P2P 經 TURN 的收看者維持影像上限 8 Mbps（passthrough.md §9 `RELAY_MAX_BITRATE`），**經 TURN 時下限取 `min(解析度下限, 8 Mbps)`：4K 的 9 Mbps 經 TURN 為 8 Mbps，1080P 經 TURN 仍是 3 Mbps**（4K ≥ 9 Mbps 只適用直連；協調者 2026-12-09 決議的寫法）。路徑在直連與 TURN 之間改變、使寫入的下限改變時重新協商（見下一條），TURN → 直連時升回 9 Mbps。轉發模式不受此例外影響（照轉發的上限）。
-- **等級上限低於保底時（T-154 方案 B）**：四個百分比等級的上限可能因原片位元率低而低於解析度保底，這時寫入的下限 = 上限（§1），與經 TURN 的處理相同。
+- **等級上限低於保底時（T-154 方案 B）**：五個等級（含「原片」）的上限可能因原片位元率低而低於解析度保底，這時寫入的下限 = 上限（§1），與經 TURN 的處理相同。
 - **直播中下限跟著改（P2P，審查 P2 修正）**：房主每次套用 answer 時記下寫入的下限。之後換畫質（`setQuality`）、換片或補回 video track，或某位收看者的路徑在直連與 TURN 之間改變，使寫入的下限值改變時（例如 1080P → 原片（4K 片源），3000 → 9000 kbps），就在**同一條連線、同一組 transceiver** 上重新協商一次，新的 answer 寫入新的下限。流程與 Safari 模式切換相同（§2「Safari 模式」）：新的 `negotiationId`、不 ICE restart、不換 track、房主不回報 `connecting`；還在等 answer 或 ICE 不通時先不協商，套用 answer 後或 ICE 連通時再判斷。只改上限（同一級距換等級）不重新協商，上限照舊由 `setParameters` 套用。
 - **限制**：
   - 此為 Chrome／libwebrtc 專有參數，只在套用 answer 時生效。

@@ -207,18 +207,11 @@ test("P2P 多收看者（模擬 Safari 僅支援 42e01f 與標準 Chrome）：�
   await expect(code).toHaveText(/^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
   const invite = await code.innerText();
 
-  // 使用 4K 片源搭配 1080P／30 FPS：未修正前兩路會因編碼器不同（OpenH264 vs VideoToolbox）拉開明顯差距。
-  // T-154：等級改用「原片」，第三層 = max(1080P 保底 3 Mbps, 原片)= 3 Mbps。4K 測試片只有約 1.7 Mbps，
-  // 四個百分比等級在方案 B 下會低於 1 Mbps（quality-levels.md §1），量不出兩路的公平性。
-  await playMovie(host, "h264-2160p-aac");
-  await host.getByRole("button", { name: /^畫質/ }).click();
-  const level = host
-    .getByRole("dialog", { name: "畫質" })
-    .getByLabel("畫質等級");
-  await level.press("End");
-  await expect(level).toHaveAttribute("aria-valuetext", /^原片/);
-  await host.keyboard.press("Escape");
-  await startLive(host, "h264-2160p-aac");
+  // 使用高位元率 4K 片源搭配預設畫質（1080P／標準／30 FPS）：未修正前兩路會因編碼器不同（OpenH264 vs VideoToolbox）
+  // 拉開明顯差距。T-154 方案 B 下第三層上限 = min(1080P 換算表 8 Mbps, 原片 × 45% − 128 kbps)，
+  // 原片約 21.9 Mbps ⇒ 8 Mbps（quality-levels.md §1）；低位元率測試片量不出公平性。
+  await playMovie(host, "h264-2160p-hi-aac");
+  await startLive(host, "h264-2160p-hi-aac");
 
   // 先讓模擬 Safari 收看者加入，再讓標準 Chrome 收看者加入。
   for (const [viewer, nickname] of [
@@ -303,8 +296,8 @@ test("P2P 多收看者（模擬 Safari 僅支援 42e01f 與標準 Chrome）：�
   expect(aAfter.powerEfficientEncoder).toBe(bAfter.powerEfficientEncoder);
   expect(aAfter.sdpFmtpLine).toContain("packetization-mode=1");
   expect(bAfter.sdpFmtpLine).toContain("packetization-mode=1");
-  expect(aAfter.maxBitrate).toBe(3_000_000);
-  expect(bAfter.maxBitrate).toBe(3_000_000);
+  expect(aAfter.maxBitrate).toBe(8_000_000);
+  expect(bAfter.maxBitrate).toBe(8_000_000);
   expect(aAfter.scaleResolutionDownBy).toBe(2);
   expect(bAfter.scaleResolutionDownBy).toBe(2);
 

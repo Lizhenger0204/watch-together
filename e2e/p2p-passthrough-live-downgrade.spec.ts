@@ -10,6 +10,9 @@ import {
   trackPtTraffic,
 } from "./passthrough-traffic";
 import { observeVideoSegments, videoSegments } from "./passthrough-fps";
+// T-154：40 秒 4K 片只有約 0.17 Mbps（試轉不碰片尾要 40 秒，1 MB 素材上限下位元率只能這麼低），
+// 1080P「標準」第三層 = 技術下限 300 kbps（quality-levels.md §1；100 kbps 時畫面不動）。
+const LIVE_1080P_STANDARD = 300_000;
 import { test } from "./room-pages";
 
 const INITIAL = { height: "原片", level: "高", fps: "原片" };
@@ -47,12 +50,10 @@ for (const scenario of [
     level: ["標準", "standard"],
   },
   {
-    // T-154：這支測試片只有約 0.17 Mbps，四個百分比等級的第三層上限會壓到 100 kbps（quality-levels.md §1 方案 B），
-    // 1080P 畫面幾乎不動；用「原片」等級驗第三層照房間設定 = max(1080P 保底 3 Mbps, 原片)。
-    name: "4K 降到 1080P（原片等級，第三層保底 3 Mbps）、編碼器不可用",
+    name: "4K 降到 1080P（標準，第三層）、編碼器不可用",
     fpsOnly: false,
     disableEncoder: true,
-    level: ["原片", "source"],
+    level: ["標準", "standard"],
   },
   {
     name: "原片 60 FPS 只降到 24 FPS",
@@ -158,7 +159,7 @@ for (const scenario of [
         .poll(() => hostVideoParameters(host))
         .toEqual([
           {
-            maxBitrate: 3_000_000,
+            maxBitrate: LIVE_1080P_STANDARD,
             scaleResolutionDownBy: 2,
             maxFramerate: null,
           },

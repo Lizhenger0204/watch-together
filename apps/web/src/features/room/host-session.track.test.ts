@@ -183,7 +183,8 @@ describe("畫質與成員", () => {
     expect(transport.options.quality).toEqual({
       targetHeight: 1080,
       minBitrate: 3_000_000,
-      maxBitrate: 12_000_000,
+      // 原片 = 100%：影像上限扣掉音訊 128 kbps（quality-levels.md §1 方案 B）。
+      maxBitrate: 12_000_000 - 128_000,
       maxFramerate: null,
     });
     transport.gate.resolve();
@@ -194,7 +195,7 @@ describe("畫質與成員", () => {
     t.session.setSource(readySource(stream, "電影", 12_000_000));
     expect(t.log).toEqual([]);
     t.session.setSource(readySource(stream, "續集", 20_000_000));
-    expect(t.log).toContain("setQuality 1080/20000000/source");
+    expect(t.log).toContain("setQuality 1080/19872000/source");
     // 量不到片源位元率時用 15 Mbps。
     t.session.setSource(readySource(stream, "續集", null));
     expect(t.log).toContain("setQuality 1080/15000000/source");
