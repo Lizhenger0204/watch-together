@@ -59,10 +59,17 @@ function syntheticModel() {
  * 依 DPB bumping 輸出的假解碼器：等待輸出的影格多於 `reorder` 才吐出 PTS 最小的；
  * `bumpOnKey` 時關鍵影格（IDR）先吐出全部；flush 吐出全部。flush 後下一個樣本必須是關鍵影格。
  */
+type DecoderLog = {
+  flushes: number;
+  keyAfterFlush: boolean[];
+  errors: unknown[];
+};
+
 function reorderDecoder(
   reorder: number,
   bumpOnKey: boolean,
-  log: { flushes: number; keyAfterFlush: boolean[] },
+  log: DecoderLog,
+  flushHangs = false,
 ) {
   return class {
     state = "unconfigured";
@@ -83,11 +90,9 @@ function reorderDecoder(
         log.keyAfterFlush.push(chunk.type === "key");
         this.needKey = false;
         if (chunk.type !== "key") {
-          queueMicrotask(() =>
-            this.init.error(
-              new DOMException("key frame required", "DataError"),
-            ),
-          );
+          const error = new DOMException("key frame required", "DataError");
+          log.errors.push(error);
+          queueMicrotask(() => this.init.error(error));
           return;
         }
       }
@@ -107,7 +112,8 @@ function reorderDecoder(
       log.flushes++;
       this.bump(0);
       this.needKey = true;
-      await Promise.resolve();
+      // 影格都吐出了，但排空的 promise 沒有結束（審查第 1 輪的情境）。
+      await (flushHangs ? new Promise(() => {}) : Promise.resolve());
     }
     close() {
       this.state = "closed";
@@ -115,20 +121,25 @@ function reorderDecoder(
   } as unknown as typeof VideoDecoder;
 }
 
-async function decodeAll(reorder: number, bumpOnKey: boolean) {
+async function decodeAll(
+  reorder: number,
+  bumpOnKey: boolean,
+  flushHangs = false,
+) {
   const model = syntheticModel();
   const slots = decodeSlots(model);
-  const log = { flushes: 0, keyAfterFlush: [] as boolean[] };
+  const log: DecoderLog = { flushes: 0, keyAfterFlush: [], errors: [] };
   let clock = 0;
   const decoder = new SlotDecoder(
     model,
     slots,
     0,
-    reorderDecoder(reorder, bumpOnKey, log),
+    reorderDecoder(reorder, bumpOnKey, log, flushHangs),
     { codec: "hev1" },
     () => (clock += 10),
   );
   const got: number[][] = [];
+  let error: unknown = null;
   try {
     for (let i = 0; i < slots.length; i++) {
       const frames: number[] = [];
@@ -140,10 +151,12 @@ async function decodeAll(reorder: number, bumpOnKey: boolean) {
       );
       got.push(frames);
     }
+  } catch (e) {
+    error = e;
   } finally {
     decoder.close();
   }
-  return { slots, got, log };
+  return { slots, got, log, error };
 }
 
 describe("SlotDecoder 解碼前瞻（BUG-013 第四次）", () => {
@@ -165,7 +178,22 @@ describe("SlotDecoder 解碼前瞻（BUG-013 第四次）", () => {
     got.forEach((frames, i) => expect(frames).toHaveLength(slots[i]!.count));
     expect(got.flat()).toEqual(Array.from({ length: GOP * GOPS }, (_, i) => i));
     expect(log.flushes).toBeGreaterThan(1);
+    expect(log.keyAfterFlush.length).toBeGreaterThan(0);
     expect(log.keyAfterFlush.every(Boolean)).toBe(true);
+    expect(log.errors).toEqual([]);
+  });
+
+  it("片中排空已吐出當段影格但沒有結束時，按逾時重試，不再對解碼器送 delta", async () => {
+    const { got, log, error } = await decodeAll(Infinity, false, true);
+    expect(got).toEqual([]);
+    expect(error).toBeInstanceOf(DecoderSlotError);
+    expect((error as DecoderSlotError).slot).toMatchObject({
+      index: 0,
+      completion: "timeout",
+    });
+    expect(log.flushes).toBe(1);
+    expect(log.keyAfterFlush).toEqual([]);
+    expect(log.errors).toEqual([]);
   });
 
   it("前瞻用完、解碼佇列不空又沒有新輸出時，2 秒後仍判逾時", async () => {

@@ -143,6 +143,7 @@ export class SlotDecoder {
       // 逾時從最後一次進展起算（解碼輸出、多餵樣本、排空完成），排空等待不計入。
       let lastProgress = started;
       let seenOutputs = this.outputs;
+      let midFlush = false;
       const progress = () => {
         seenOutputs = this.outputs;
         lastProgress = this.now();
@@ -157,9 +158,11 @@ export class SlotDecoder {
           continue;
         }
         this.check(checkEncoder);
-        if (received > 0 && received >= count) break;
+        // 片中排空沒有完成：解碼器已要求關鍵影格，不能接著餵，按逾時重試。
+        const flushStuck = this.flushing && !this.flushed && midFlush;
+        if (!flushStuck && received > 0 && received >= count) break;
         const passed = this.buffered.length > 0;
-        if (!passed && !this.flushed) {
+        if (!flushStuck && !passed && !this.flushed) {
           if (this.outputs !== seenOutputs) progress();
           const idleMs = this.now() - lastProgress;
           if (idleMs >= STALL_MS) {
@@ -174,9 +177,9 @@ export class SlotDecoder {
               continue;
             }
             if (!this.flushing && this.decoder.decodeQueueSize === 0) {
-              // 排空卡住時不再算進展，下一輪就按逾時處理。
-              await Promise.race([this.flush(), delay(DECODE_TIMEOUT_MS)]);
-              if (this.flushed) progress();
+              midFlush = true;
+              await this.flushWithin(DECODE_TIMEOUT_MS);
+              progress();
               continue;
             }
           }
@@ -185,11 +188,13 @@ export class SlotDecoder {
             continue;
           }
         }
-        const completion = passed
-          ? "boundary"
-          : this.flushed
-            ? "flush"
-            : "timeout";
+        const completion = flushStuck
+          ? "timeout"
+          : passed
+            ? "boundary"
+            : this.flushed
+              ? "flush"
+              : "timeout";
         const slot = {
           index,
           received,
@@ -256,6 +261,19 @@ export class SlotDecoder {
           data: data[this.fed - first]!,
         }),
       );
+    }
+  }
+
+  /** 片中排空，最多等 `ms`；逾時時 `flushing` 仍為 true、`flushed` 為 false。 */
+  private async flushWithin(ms: number) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        this.flush(),
+        new Promise((resolve) => (timer = setTimeout(resolve, ms))),
+      ]);
+    } finally {
+      clearTimeout(timer);
     }
   }
 
