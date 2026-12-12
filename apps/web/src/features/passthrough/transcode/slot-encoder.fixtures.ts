@@ -15,16 +15,25 @@ export async function testSourceModel() {
 
 type Accel = HardwareAcceleration | undefined;
 
+interface FakeFrame {
+  timestamp: number;
+  duration: number;
+  retain?: () => () => void;
+}
+
 export function fakeCodecs(opts: {
   decoderAccels?: Accel[];
   decoderStalls?: Accel[];
   decoderFramesBeforeStall?: number;
   decoderSurfaceLimit?: number;
+  encoderHoldsFramesUntilFlush?: boolean;
+  clockStepMs?: number;
   decoderDrops?: (timestamp: number) => boolean;
   probing?: { phase: "decode" | "encode"; gate: Promise<void> };
   encoderAccels?: Accel[];
   /** 這種加速方式的編碼器在第一次 encode 時出錯（模擬 NVENC 工作階段用完）。 */
   encoderFailsAt?: Accel;
+  encoderFlushFailsAt?: Accel;
   /** 支援的位元率控制（預設兩種都支援）。 */
   encoderModes?: VideoEncoderBitrateMode[];
   /** 每格輸出的位元組數（依 QP 或 VBR 目標）；預設 2。 */
@@ -34,6 +43,7 @@ export function fakeCodecs(opts: {
   const configs: VideoEncoderConfig[] = [];
   const quantizers: (number | null)[] = [];
   const decoderStarted: Accel[] = [];
+  const surfaces = { decoderPeak: 0, encoderPeak: 0, inUse: 0 };
   let now = 0;
   class FakeDecoder {
     state = "unconfigured";
@@ -84,13 +94,23 @@ export function fakeCodecs(opts: {
         const chunk = this.pending.shift()!;
         this.decodeQueueSize--;
         this.held++;
+        surfaces.inUse++;
+        surfaces.decoderPeak = Math.max(surfaces.decoderPeak, this.held);
+        let references = 1;
+        const release = () => {
+          if (--references !== 0) return;
+          this.held--;
+          surfaces.inUse--;
+          if (opts.decoderSurfaceLimit) queueMicrotask(() => this.drain());
+        };
         this.init.output({
           timestamp: chunk.timestamp,
           duration: chunk.duration,
-          close: () => {
-            this.held--;
-            if (opts.decoderSurfaceLimit) queueMicrotask(() => this.drain());
+          retain: () => {
+            references++;
+            return release;
           },
+          close: release,
         });
       }
       this.draining = false;
@@ -106,6 +126,9 @@ export function fakeCodecs(opts: {
   }
   class FakeEncoder {
     state = "unconfigured";
+    // 請求已交給底層編碼器，但底層仍可持有輸入影格。
+    readonly encodeQueueSize = 0;
+    private pending: { output: () => void; release: () => void }[] = [];
     private accel: Accel;
     private first = true;
     constructor(
@@ -134,7 +157,7 @@ export function fakeCodecs(opts: {
       configs.push(config);
       this.state = "configured";
     }
-    encode(frame: { timestamp: number }, options: VideoEncoderEncodeOptions) {
+    encode(frame: FakeFrame, options: VideoEncoderEncodeOptions) {
       const qp = options.avc?.quantizer ?? null;
       quantizers.push(qp);
       const size = opts.chunkBytes?.(qp, this.bitrate) ?? 2;
@@ -144,6 +167,22 @@ export function fakeCodecs(opts: {
         this.init.error(new Error("EncodingError: hardware session lost"));
         return;
       }
+      const output = () => this.output(frame, options, size);
+      if (opts.encoderHoldsFramesUntilFlush && frame.retain) {
+        this.pending.push({ output, release: frame.retain() });
+        surfaces.encoderPeak = Math.max(
+          surfaces.encoderPeak,
+          this.pending.length,
+        );
+      } else {
+        output();
+      }
+    }
+    private output(
+      frame: FakeFrame,
+      options: VideoEncoderEncodeOptions,
+      size: number,
+    ) {
       this.init.output(
         {
           byteLength: size,
@@ -164,10 +203,19 @@ export function fakeCodecs(opts: {
       this.first = false;
     }
     async flush() {
+      if (opts.encoderFlushFailsAt && this.accel === opts.encoderFlushFailsAt)
+        throw new DOMException("encoder flush rejected", "EncodingError");
+      const pending = this.pending.splice(0);
+      await Promise.resolve();
+      for (const { output, release } of pending) {
+        release();
+        if (this.state !== "closed") output();
+      }
       if (this.state === "closed") throw new Error("flush on closed encoder");
     }
     close() {
       this.state = "closed";
+      for (const { release } of this.pending.splice(0)) release();
     }
   }
   const codecs: Codecs = {
@@ -177,9 +225,9 @@ export function fakeCodecs(opts: {
       ({
         getContext: () => ({ drawImage() {} }),
       }) as unknown as OffscreenCanvas,
-    now: () => (now += 500),
+    now: () => (now += opts.clockStepMs ?? 500),
   };
-  return { codecs, configured, configs, quantizers, decoderStarted };
+  return { codecs, configured, configs, quantizers, decoderStarted, surfaces };
 }
 
 export function stubVideoFrames() {
@@ -195,10 +243,16 @@ export function stubVideoFrames() {
     "VideoFrame",
     class {
       timestamp: number;
-      constructor(_canvas: unknown, init: { timestamp: number }) {
+      retain?: FakeFrame["retain"];
+      private release?: () => void;
+      constructor(source: FakeFrame, init: { timestamp: number }) {
         this.timestamp = init.timestamp;
+        this.retain = source.retain;
+        this.release = source.retain?.();
       }
-      close() {}
+      close() {
+        this.release?.();
+      }
     },
   );
 }

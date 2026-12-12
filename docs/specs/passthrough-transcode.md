@@ -24,7 +24,8 @@
 
 ## 3. 轉碼管線（`transcode/slot-encoder.ts`、`transcode/codec-setup.ts`）
 
-- **解碼與色彩保留（BUG-014）**：WebCodecs 解碼（優先硬體）→ **直接將解碼器輸出的 `VideoFrame` 交給 `VideoEncoder`**（由編碼器原生處理縮放與 10-bit 轉換，不經 2D `OffscreenCanvas`，避免被強制轉進 sRGB／`iec61966-2-1` 而破壞原片的色域、轉移曲線、矩陣與範圍）。依容器樣本的呈現時間戳計算每段預期格數。解出當段影格時立即選格並同步送進編碼器（段首漏格需對齊時段起點時以 `new VideoFrame(frame, { timestamp, duration })` 淺包覆覆寫時間戳，不經畫布且送出後立即關閉），隨即關閉解碼器的 `VideoFrame`，避免持有整段影格耗盡硬體解碼緩衝。略過段內倒退或重複的時間戳。下一段已輸出的畫面留待該段處理。末尾只送出一次 `flush` 取出仍在解碼器內的影格。
+- **解碼與色彩（BUG-014）**：優先用硬體解碼，依容器 PTS 計算預期格數。選中的 `VideoFrame` 直送編碼器原生縮放與轉 8-bit，保留原色彩。段首對齊時用淺包覆改時間戳，送出後立即關閉包覆與原影格。略過倒退或重複的時間戳，後續段的影格留待該段處理。片尾排空解碼器一次。
+- **編碼背壓（BUG-013）**：最多送出 8 格即排空編碼器，解碼停滯 50 毫秒且有未排空的輸入時也先排空。排空期間暫存解碼輸出，完成後依序續送，段尾排空剩餘影格。此上限含編碼器內部參照，`encodeQueueSize` 只反映等待處理的請求。排空超過 2 秒按編碼失敗處理。
 - **容器色彩資訊傳遞（BUG-014）**：
   - 拆檔讀取片源容器的色彩標示（MP4 `stsd` 內的 `colr` `nclx` box、MKV `VideoDecoderConfig.colorSpace`），設定 `VideoDecoder.configure` 時帶入 `colorSpace`（若該組態在目前平台不被接受，退回不帶 `colorSpace` 重探測，不影響既有相容性）。
   - 編碼器輸出 `decoderConfig.colorSpace` 時記錄其 CICP 色彩資訊；若編碼器未回報或欄位缺失（部分硬體編碼器如 Windows MediaFoundation 可能省略 VUI），則以來源解碼影格的 `VideoFrame.colorSpace` 與片源容器色彩資訊補齊。輸出色彩資訊改變時，視同 `decoderConfig` 變更並開新 config。

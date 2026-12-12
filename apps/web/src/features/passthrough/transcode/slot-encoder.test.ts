@@ -276,6 +276,62 @@ it("解碼表面少於單段影格時，仍可轉完整段、續段及片尾", a
   encoder.close();
 });
 
+it.each([10, 5])(
+  "編碼器底層持有解碼影格時，%i 格影格池仍能轉完每段",
+  async (limit) => {
+    const source = await testSourceModel();
+    const { codecs, decoderStarted, surfaces } = fakeCodecs({
+      decoderSurfaceLimit: limit,
+      encoderHoldsFramesUntilFlush: true,
+      clockStepMs: 50,
+    });
+    const encoder = new SlotEncoder(source, target, codecs);
+    try {
+      for (const [index, [from, to]] of source.plan.rows.entries()) {
+        const start = Math.round(from * 1e6);
+        const end = Math.round(to * 1e6);
+        const timestamps = source.video.samples
+          .map(({ pts }) => Math.round((pts / source.video.timescale) * 1e6))
+          .filter((pts) => pts >= start && pts < end)
+          .sort((a, b) => a - b);
+        const { frames } = await encoder.encode(index);
+        expect(frames.map(({ timestamp }) => timestamp)).toEqual(timestamps);
+        expect(
+          frames.filter(({ key }) => key).map(({ timestamp }) => timestamp),
+        ).toEqual([start]);
+      }
+      expect(decoderStarted).toEqual(["prefer-hardware"]);
+      expect(surfaces).toEqual({
+        decoderPeak: limit,
+        encoderPeak: Math.min(limit, 8),
+        inUse: 0,
+      });
+    } finally {
+      encoder.close();
+    }
+  },
+);
+
+it("段內排空失敗會釋放影格並換下一個編碼候選重轉", async () => {
+  const source = await testSourceModel();
+  const { codecs, configured, surfaces } = fakeCodecs({
+    decoderSurfaceLimit: 10,
+    encoderHoldsFramesUntilFlush: true,
+    encoderAccels: ["prefer-hardware", "prefer-software"],
+    encoderModes: ["quantizer"],
+    encoderFlushFailsAt: "prefer-hardware",
+  });
+  const encoder = new SlotEncoder(source, target, codecs);
+  try {
+    const { frames } = await encoder.encode(0);
+    expect(frames).toHaveLength(source.plan.video[0]!.count);
+    expect(configured).toEqual(["prefer-hardware", "prefer-software"]);
+  } finally {
+    encoder.close();
+  }
+  expect(surfaces.inUse).toBe(0);
+});
+
 it("開頭完整，播到中段或片尾漏格時仍可轉碼，並保留片段時間軸", async () => {
   const src = await testSourceModel();
   const pts = Array.from({ length: 24 }, (_, i) => i * 500);
