@@ -92,7 +92,7 @@ export function QualityPanel({
       {mode === "p2p" && (
         <p className="text-xs text-white/70">
           {shown.level === "source"
-            ? "原片等級依片源的解析度與 FPS 轉碼，位元率以片源為目標。"
+            ? "原片等級依片源的解析度與 FPS 轉碼，位元率盡量不超過片源。"
             : `轉碼以原片位元率的 ${Math.round(QUALITY_LEVEL_SOURCE_SHARE[shown.level] * 100)}% 為目標（並受解析度上限約束）。`}
         </p>
       )}

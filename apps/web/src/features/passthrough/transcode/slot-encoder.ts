@@ -373,10 +373,10 @@ export class SlotEncoder {
    * 轉一段並守住位元率：封裝後超過 4 MiB 或片段預算（等級上限）就調高 QP（`variable` 降低目標）從入口重轉；
    * `quantizer` 模式再依最近幾段平均與預算用量調整之後的 QP。
    *
-   * 片段預算盡力而為（T-154 方案 D，passthrough-transcode.md §2）：重轉用完仍超過片段預算（但沒超過 4 MiB）時，
-   * 接受各次嘗試中封裝後最小的輸出（QP 較高不一定較小；只選與目前編碼器設定相同的嘗試），不讓整房退回即時轉播。
-   * 重轉後大小沒有明顯變小（> 上一次 × `ineffectiveShrink`）時也立刻接受，並記下這個 QP 與封裝位元率；
-   * 之後的段到了這個 QP、且封裝位元率不超過當時 × `floorReach` 時不再為片段預算重轉，免得白白重轉拖慢試轉與供片。
+   * 片段預算盡力而為（方案 D，使用者 2026-12-12 決定，passthrough-transcode.md §2）：一直重轉到合格；
+   * 只有 QP 已到 51（`variable` 已到 `minVbr`）仍超過片段預算（但沒超過 4 MiB）的段，才接受各次嘗試中
+   * 封裝後最小的輸出（QP 較高不一定較小；只選與目前編碼器設定相同的嘗試），不讓整房退回即時轉播。
+   * 重轉後大小沒有明顯變小（> 上一次 × `ineffectiveShrink`）時，下一次直接跳到上限，免得一步步重轉拖慢試轉。
    */
   private async encodeWithinLimit(index: number) {
     const row = this.model.plan.rows[index]!;
@@ -385,7 +385,7 @@ export class SlotEncoder {
     const maxBytes = Math.min(MAX_SEGMENT_BYTES, budgetBytes);
     let previous = Infinity;
     let smallest: Attempt | null = null;
-    for (let attempt = 0; ; attempt++) {
+    for (;;) {
       const latest = await this.encodeSlot(index);
       const latestPayload = latest.reduce(
         (sum, f) => sum + f.data.byteLength,
@@ -413,21 +413,11 @@ export class SlotEncoder {
       if (!smallest || bytes < smallest.bytes)
         smallest = { frames, payload, bytes, config };
       const before = quantizer ? this.rate.qp : this.rate.vbrBitrate;
-      if (
-        bytes <= MAX_SEGMENT_BYTES &&
-        bytes > previous * QP_GUARD.ineffectiveShrink
-      )
-        this.rate.noteIneffective(quantizer, (bytes * 8) / seconds);
+      const ineffective = bytes > previous * QP_GUARD.ineffectiveShrink;
       previous = bytes;
       const overCap =
         budgetBytes < MAX_SEGMENT_BYTES ? bytes / Math.max(budgetBytes, 1) : 1;
-      const floored =
-        bytes <= MAX_SEGMENT_BYTES &&
-        this.rate.atFloor(quantizer, (bytes * 8) / seconds);
-      if (
-        floored ||
-        !this.rate.shrinkAfterOversize(attempt, quantizer, overCap)
-      ) {
+      if (!this.rate.shrinkAfterOversize(quantizer, overCap, ineffective)) {
         if (bytes > MAX_SEGMENT_BYTES)
           throw new TranscodeError("error", "segment-too-large");
         // 改送最小的那次（與目前設定相同，見上方檢查）。

@@ -5,7 +5,7 @@ import type { SourceModel } from "../host/source-model";
  *
  * - `quantizer`：最近幾段平均超過安全上限 × 1.1 就把 QP 調高，回落到 × 0.75 以下時逐步調回目標 QP。
  * - 任一段封裝後超過 4 MiB 或片段預算（等級上限，T-154）：`quantizer` 調高 QP、`variable` 降低目標位元率，由呼叫端從入口重轉；
- *   重轉次數用完（或 QP 已到 H.264 上限）就放棄。
+ *   一直重轉到合格，或 QP 已到 H.264 上限 51（`variable` 已到 `minVbr`）才放棄（使用者 2026-12-12 決定的方案 D）。
  */
 
 /** 安全上限：最近幾段平均超過上限 × 1.1 時 QP + 2；低於 × 0.75 時逐步調回。 */
@@ -15,21 +15,18 @@ export const QP_GUARD = {
   under: 0.75,
   step: 2,
   maxQp: 45,
-  /** 超過 4 MiB 時每次重轉的 QP 增量與次數；`variable` 模式改把目標位元率乘上 `shrink`。 */
+  /** 超過 4 MiB 或片段預算時每次重轉的最小 QP 增量；`variable` 模式改把目標位元率乘上 `shrink`。 */
   oversizeStep: 4,
-  oversizeRetries: 3,
   shrink: 0.6,
   /** H.264 的 QP 上限。 */
   hardMaxQp: 51,
   /** `variable` 重轉時目標位元率的下限（bps）；到了就不再重轉（片段預算盡力而為，T-154）。 */
   minVbr: 100_000,
   /**
-   * 重轉後大小仍 > 上一次 × 此值，視為「再調也縮不了」（每格固定開銷占大半等），
-   * 停止重轉；之後的段在同一 QP（或更低目標）以上、且封裝位元率不超過當時 × `floorReach` 時也不重轉
-   * （T-154，免得白白重轉拖慢試轉）。明顯較大的段（內容變複雜）仍可重轉。
+   * 重轉後大小仍 > 上一次 × 此值，視為「一步步調縮不了多少」（每格固定開銷占大半等），
+   * 下一次直接跳到 QP 51（`variable` 為 `minVbr`），免得一步步重轉拖慢試轉（T-154）。
    */
   ineffectiveShrink: 0.9,
-  floorReach: 1.5,
 } as const;
 
 /**
@@ -60,8 +57,6 @@ export class RateGuard {
   private recentRates: number[] = [];
   /** 最近幾段用掉的片段預算比例（沒有片段預算時記 0）。 */
   private recentUsage: number[] = [];
-  /** 重轉已證實縮不了的 QP（`variable` 為目標位元率）與當時的封裝位元率（bps）。 */
-  private floor: { param: number; bps: number } | null = null;
 
   constructor(
     private readonly targetQp: number,
@@ -118,41 +113,28 @@ export class RateGuard {
     this.recentUsage = [];
   }
 
-  /** 重轉後大小沒有明顯變小：記下目前參數與這段的封裝位元率（`bps`）。 */
-  noteIneffective(quantizer: boolean, bps: number) {
-    this.floor = { param: quantizer ? this.qp : this.vbrBitrate, bps };
-  }
-
   /**
-   * 已知目前參數再重轉也縮不了（見 `noteIneffective`）：參數已到記下的值，且這段（`bps`）不比當時大太多。
-   * 明顯較大的段代表內容不同，提高 QP 可能仍有效，照常重轉。
+   * 超過 4 MiB 或片段預算（等級上限）時，調整參數重轉；已到 QP 51（`variable` 已到 `minVbr`）時回 false。
+   * `ineffective`：上一次重轉沒有明顯變小（見 `ineffectiveShrink`），直接跳到上限。
+   * 調高的 QP 會留給之後的段，由 `observe` 在預算用量回落後逐步調回。
    */
-  atFloor(quantizer: boolean, bps: number) {
-    const floor = this.floor;
-    if (floor === null || bps > floor.bps * QP_GUARD.floorReach) return false;
-    return quantizer ? this.qp >= floor.param : this.vbrBitrate <= floor.param;
-  }
-
-  /** 超過 4 MiB 或片段預算（等級上限）時，調整參數重轉。 */
   shrinkAfterOversize(
-    attempt: number,
     quantizer: boolean,
     overCap = 1,
+    ineffective = false,
   ): boolean {
     if (
-      attempt >= QP_GUARD.oversizeRetries ||
       (quantizer && this.qp >= QP_GUARD.hardMaxQp) ||
       (!quantizer && this.vbrBitrate <= QP_GUARD.minVbr)
     )
       return false;
     if (quantizer) {
-      const step = Math.max(
-        QP_GUARD.oversizeStep,
-        Math.ceil(6 * Math.log2(overCap)),
-      );
+      const step = ineffective
+        ? QP_GUARD.hardMaxQp
+        : Math.max(QP_GUARD.oversizeStep, Math.ceil(6 * Math.log2(overCap)));
       this.qp = Math.min(QP_GUARD.hardMaxQp, this.qp + step);
     } else {
-      const scale = Math.min(QP_GUARD.shrink, 0.9 / overCap);
+      const scale = ineffective ? 0 : Math.min(QP_GUARD.shrink, 0.9 / overCap);
       this.vbrBitrate = Math.max(
         QP_GUARD.minVbr,
         Math.floor(this.vbrBitrate * scale),

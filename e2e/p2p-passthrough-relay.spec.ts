@@ -164,10 +164,10 @@ test("經 TURN 且第二層不可用：第三層壓到 8 Mbps，房主看到「�
     delete (globalThis as { VideoEncoder?: unknown }).VideoEncoder;
   });
   await enablePtDebug({ host, viewer });
-  // 4K 測試片約 1.7 Mbps：2160P 超高畫質的等級上限（80%）低於 4K 保底 9 Mbps，第三層取保底 9 Mbps
-  // （T-154 方案 A，quality-levels.md §1），高於中繼上限 8 Mbps。
+  // 4K 測試片約 1.7 Mbps：2160P「原片」等級 = max(4K 保底 9 Mbps, 原片)= 9 Mbps，高於中繼上限 8 Mbps。
+  // （四個百分比等級在 T-154 方案 B 下只有約 1.2 Mbps，quality-levels.md §1，碰不到 8 Mbps。）
   const invite = await hostRoom(host, "h264-2160p-aac", () =>
-    setRoomQuality(host, { height: "2160P", level: "超高畫質" }),
+    setRoomQuality(host, { height: "2160P", level: "原片" }),
   );
   await expectRelayLive(host, viewer, invite, {
     height: "2160P",

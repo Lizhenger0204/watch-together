@@ -15,6 +15,7 @@ import {
   minBitrateForHeight,
   parseStoredQuality,
   qualitySchema,
+  LEVEL_MIN_VIDEO_BITRATE,
   relayEncodingTarget,
   resolveQuality,
   safeTranscodeVideoBps,
@@ -151,7 +152,7 @@ describe("畫質檔位（streaming.md §2，T-151）", () => {
       );
   });
 
-  test("T-154：第三層 maxBitrate 套等級上限（扣 128 kbps 音訊），與保底下限衝突時保底優先", () => {
+  test("T-154：第三層 maxBitrate 套等級上限（扣 128 kbps 音訊），與保底下限衝突時百分比優先", () => {
     expect(
       resolveQuality({ height: 2160, level: "ultra", fps: 60 }, 40e6, 2160)
         .maxBitrate,
@@ -164,10 +165,27 @@ describe("畫質檔位（streaming.md §2，T-151）", () => {
       minBitrate: 3_000_000,
       maxFramerate: 30,
     });
-    // 1080P 原片 2.5 Mbps、標準 45% = 1.125 Mbps < 保底 3 Mbps → 保底優先
+    // 1080P 原片 2.5 Mbps、標準 45% = 1.125 Mbps < 保底 3 Mbps → 百分比優先（方案 B）：
+    // 上限 = 1.125 Mbps − 128 kbps，保底壓到上限
     expect(
       resolveQuality({ height: 1080, level: "standard", fps: 30 }, 2.5e6, 1080),
-    ).toMatchObject({ maxBitrate: 3_000_000, minBitrate: 3_000_000 });
+    ).toMatchObject({
+      maxBitrate: 1_125_000 - AUDIO_MAX_BITRATE,
+      minBitrate: 1_125_000 - AUDIO_MAX_BITRATE,
+    });
+    // 音訊就超過等級目標的極低位元率片源（90P 約 0.2 Mbps）：影像上限至少 LEVEL_MIN_VIDEO_BITRATE
+    expect(
+      resolveQuality({ height: 1080, level: "ultra", fps: 30 }, 197_685, 90),
+    ).toMatchObject({
+      maxBitrate: LEVEL_MIN_VIDEO_BITRATE,
+      minBitrate: LEVEL_MIN_VIDEO_BITRATE,
+    });
+    // 經 TURN 再取 8 Mbps 時下限仍不超過上限
+    const relayed = relayEncodingTarget(
+      resolveQuality({ height: 2160, level: "low", fps: 30 }, 2e6, 2160),
+    );
+    expect(relayed.maxBitrate).toBe(600_000 - AUDIO_MAX_BITRATE);
+    expect(relayed.minBitrate).toBe(relayed.maxBitrate);
     // 量不到原片位元率：只用換算表（T-151 的值；第三層換算表仍是影像編碼上限）
     expect(
       resolveQuality({ height: 1080, level: "standard", fps: 30 }, null, 1080)

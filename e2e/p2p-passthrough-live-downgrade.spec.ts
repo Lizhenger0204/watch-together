@@ -44,13 +44,22 @@ for (const scenario of [
     name: "4K 轉碼調到 1080P（標準）",
     fpsOnly: false,
     disableEncoder: false,
+    level: ["標準", "standard"],
   },
   {
-    name: "4K 降到 1080P（標準，第三層保底 3 Mbps）、編碼器不可用",
+    // T-154：這支測試片只有約 0.17 Mbps，四個百分比等級的第三層上限會壓到 100 kbps（quality-levels.md §1 方案 B），
+    // 1080P 畫面幾乎不動；用「原片」等級驗第三層照房間設定 = max(1080P 保底 3 Mbps, 原片)。
+    name: "4K 降到 1080P（原片等級，第三層保底 3 Mbps）、編碼器不可用",
     fpsOnly: false,
     disableEncoder: true,
+    level: ["原片", "source"],
   },
-  { name: "原片 60 FPS 只降到 24 FPS", fpsOnly: true, disableEncoder: false },
+  {
+    name: "原片 60 FPS 只降到 24 FPS",
+    fpsOnly: true,
+    disableEncoder: false,
+    level: null,
+  },
 ]) {
   test(`BUG-012 直播中：${scenario.name}`, async ({ newRoomPage }, info) => {
     test.setTimeout(90_000);
@@ -81,7 +90,9 @@ for (const scenario of [
       trackPtTraffic(
         host,
         "outgoing",
-        scenario.fpsOnly ? { fps: 24 } : { height: 1080, level: "standard" },
+        scenario.level
+          ? { height: 1080, level: scenario.level[1] }
+          : { fps: 24 },
       ),
     ]);
     if (scenario.fpsOnly) await observeVideoSegments(viewer);
@@ -114,7 +125,9 @@ for (const scenario of [
     }
     await setRoomQuality(
       host,
-      scenario.fpsOnly ? { fps: "24 FPS" } : { height: "1080P", level: "標準" },
+      scenario.level
+        ? { height: "1080P", level: scenario.level[0] }
+        : { fps: "24 FPS" },
       async (panel) => {
         await panel.screenshot({ path: info.outputPath("2-room-quality.png") });
       },
@@ -145,7 +158,6 @@ for (const scenario of [
         .poll(() => hostVideoParameters(host))
         .toEqual([
           {
-            // T-154：4K 測試片約 1.7 Mbps，1080P「標準」= 原片 45% ≈ 0.8 Mbps 低於 1080P 保底 3 Mbps，第三層取保底（quality-levels.md §1 方案 A）。
             maxBitrate: 3_000_000,
             scaleResolutionDownBy: 2,
             maxFramerate: null,

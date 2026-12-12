@@ -29,13 +29,13 @@ test("直播中用畫質面板的滑桿調整，現有連線即時套用新的�
   newRoomPage,
 }) => {
   const { host } = await openLiveRoom(newRoomPage);
-  // T-154：測試片 90P 約 0.2 Mbps，標準（45%）與超高畫質（80%）的等級上限都低於 ≤ 720P 保底 1 Mbps，
-  // 第三層取保底（quality-levels.md §1 方案 A）；這裡改驗等級與 FPS 確實即時套用。
+  // T-154：測試片 90P 約 0.2 Mbps，標準（45%）與超高畫質（80%）扣掉音訊 128 kbps 都不到 100 kbps，
+  // 第三層影像上限取 100 kbps（quality-levels.md §1 方案 B）；這裡改驗等級與 FPS 確實即時套用。
   await expect
     .poll(() => videoEncodings(host))
     .toEqual([
-      { maxBitrate: 1_000_000, maxFramerate: 30 },
-      { maxBitrate: 1_000_000, maxFramerate: 30 },
+      { maxBitrate: 100_000, maxFramerate: 30 },
+      { maxBitrate: 100_000, maxFramerate: 30 },
     ]);
 
   await host.getByRole("button", { name: /^畫質/ }).click();
@@ -56,8 +56,8 @@ test("直播中用畫質面板的滑桿調整，現有連線即時套用新的�
   await expect
     .poll(() => videoEncodings(host))
     .toEqual([
-      { maxBitrate: 1_000_000, maxFramerate: null },
-      { maxBitrate: 1_000_000, maxFramerate: null },
+      { maxBitrate: 100_000, maxFramerate: null },
+      { maxBitrate: 100_000, maxFramerate: null },
     ]);
   await expect(panel.getByLabel("畫質等級")).toHaveAttribute(
     "aria-valuetext",

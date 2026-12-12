@@ -151,7 +151,14 @@ export function levelBitrateCap(
 }
 
 /**
- * 第三層的等級上限（影像編碼 maxBitrate，quality-levels.md §1）：`min(換算表, 原片 × 百分比 − AUDIO_MAX_BITRATE)`。
+ * 第三層四個百分比等級的影像上限下限（bps，quality-levels.md §1）：只有音訊就超過等級目標的極低位元率片源
+ * 才會用到，免得 WebRTC 影像上限低到停送畫面。
+ */
+export const LEVEL_MIN_VIDEO_BITRATE = 100_000;
+
+/**
+ * 第三層的等級上限（影像編碼 maxBitrate，quality-levels.md §1）：
+ * `min(換算表, max(原片 × 百分比 − AUDIO_MAX_BITRATE, LEVEL_MIN_VIDEO_BITRATE))`。
  * 換算表照 T-151 仍是影像編碼上限（音訊另以 Opus 送出、最多 128 kbps）；百分比套影音合計，所以扣掉音訊。
  */
 function relayLevelCap(
@@ -164,7 +171,7 @@ function relayLevelCap(
   return Math.min(
     table,
     Math.max(
-      1,
+      LEVEL_MIN_VIDEO_BITRATE,
       Math.floor(
         sourceBitrate * QUALITY_LEVEL_SOURCE_SHARE[level] - AUDIO_MAX_BITRATE,
       ),
@@ -240,15 +247,14 @@ export function resolveQuality(
 ): EncodingTarget {
   const targetHeight = quality.height === "source" ? null : quality.height;
   const effectiveHeight = sentVideoHeight(sourceHeight ?? 0, targetHeight);
-  const minBitrate = minBitrateForHeight(effectiveHeight);
+  const floor = minBitrateForHeight(effectiveHeight);
+  // T-154：四個百分比等級的上限優先於保底下限（quality-levels.md §1 方案 B，使用者 2026-12-12 決定），
+  // 做法同經 TURN 的 8 Mbps（`relayEncodingTarget`）；「原片」等級照舊 `max(保底, 原片)`。
   const maxBitrate =
     quality.level === "source"
-      ? Math.max(minBitrate, sourceBitrateOrFallback(sourceBitrate))
-      : // T-154：套原片百分比上限；與保底下限衝突時保底優先（quality-levels.md §1 方案 A，待使用者確認）。
-        Math.max(
-          minBitrate,
-          relayLevelCap(effectiveHeight, quality.level, sourceBitrate),
-        );
+      ? Math.max(floor, sourceBitrateOrFallback(sourceBitrate))
+      : relayLevelCap(effectiveHeight, quality.level, sourceBitrate);
+  const minBitrate = Math.min(floor, maxBitrate);
   return {
     targetHeight,
     maxBitrate,

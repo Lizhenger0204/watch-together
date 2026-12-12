@@ -7,7 +7,12 @@ import {
   forceLiveTier,
   observePeers,
 } from "./p2p-media";
-import { playMovie, startLive } from "./p2p-room";
+import {
+  liveLevelCap,
+  MOVIE_2160P_BPS,
+  playMovie,
+  startLive,
+} from "./p2p-room";
 import { test } from "./room-pages";
 
 /** 房主每條未關閉連線的 video sender 編碼策略與縮放參數。 */
@@ -54,10 +59,9 @@ function inboundVideoHeight(viewer: Page) {
   });
 }
 
-// T-154：測試片 4K 只有約 1.7 Mbps，「高」= 原片 60% ≈ 1 Mbps 低於保底下限，
-// 第三層上限取保底（quality-levels.md §1 方案 A）：2160 為 9 Mbps、1080 為 3 Mbps。
-const FLOOR_2160 = 9_000_000;
-const FLOOR_1080 = 3_000_000;
+// T-154：測試片 4K 只有約 1.7 Mbps，「高」= 原片 60% − 128 kbps ≈ 0.89 Mbps，低於換算表與保底下限，
+// 第三層上限取百分比（quality-levels.md §1 方案 B），2160／原片／1080 都一樣。
+const HIGH_CAP = liveLevelCap(MOVIE_2160P_BPS, 0.6);
 
 test("P2P 4K 影片：2160P 與原片送出 2160，改 1080P 後縮放 2 倍降到 ≤1080", async ({
   newRoomPage,
@@ -118,7 +122,7 @@ test("P2P 4K 影片：2160P 與原片送出 2160，改 1080P 後縮放 2 倍降�
       {
         degradationPreference: "maintain-resolution",
         scaleResolutionDownBy: 1,
-        maxBitrate: FLOOR_2160,
+        maxBitrate: HIGH_CAP,
       },
     ]);
   await expect
@@ -141,7 +145,7 @@ test("P2P 4K 影片：2160P 與原片送出 2160，改 1080P 後縮放 2 倍降�
       {
         degradationPreference: "maintain-resolution",
         scaleResolutionDownBy: 1,
-        maxBitrate: FLOOR_2160,
+        maxBitrate: HIGH_CAP,
       },
     ]);
   await expect
@@ -165,7 +169,7 @@ test("P2P 4K 影片：2160P 與原片送出 2160，改 1080P 後縮放 2 倍降�
       {
         degradationPreference: "maintain-resolution",
         scaleResolutionDownBy: 2,
-        maxBitrate: FLOOR_1080,
+        maxBitrate: HIGH_CAP,
       },
     ]);
   let height1080: number | null = null;

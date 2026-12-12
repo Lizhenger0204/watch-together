@@ -9,6 +9,16 @@ import {
 } from "./p2p-media";
 import type { NewRoomPage } from "./room-pages";
 
+/** 4K 測試片（`h264-2160p-aac`）的原片位元率估計：848,737 B × 8 ÷ 4 秒（`estimateSourceBitrate`）。 */
+export const MOVIE_2160P_BPS = 1_697_474;
+
+/**
+ * 第三層四個百分比等級的影像上限（quality-levels.md §1，方案 B 百分比優先）：
+ * `max(原片 × 百分比 − 128 kbps, 100 kbps)`，換算表較大時。下限也壓到這個值。
+ */
+export const liveLevelCap = (sourceBps: number, share: number) =>
+  Math.max(100_000, Math.floor(sourceBps * share - 128_000));
+
 export async function playMovie(
   host: Page,
   name: "h264-aac" | "h264-silent" | "h264-2160p-aac",
