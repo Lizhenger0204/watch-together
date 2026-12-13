@@ -51,6 +51,8 @@ export interface Timeline {
 
 function finish(
   video: { timescale: number; samples: TimedSample[] },
+  /** MP4 影像 edit 的終點（輸出 tick）；沒有 edit 或 MKV 為 null。 */
+  videoEditEnd: number | null,
   entries: number[],
   audio: {
     timescale: number;
@@ -77,7 +79,12 @@ function finish(
     )
   )
     return { ok: false, reason: "no-entry-in-10s" };
-  const vRange = videoRange(video.samples, entries[0]!, video.timescale);
+  const vRange = videoRange(
+    video.samples,
+    entries[0]!,
+    video.timescale,
+    videoEditEnd,
+  );
   const aRange = audio
     ? audioRange(audio.samples, audio.timescale, audio.editStart, audio.editEnd)
     : null;
@@ -150,7 +157,12 @@ export async function analyzeMp4(
       frameTicks: audio.frameTicks,
     };
   }
-  return finish({ timescale: video.timescale, samples: v.samples }, entries, a);
+  return finish(
+    { timescale: video.timescale, samples: v.samples },
+    video.edits.length > 0 ? v.editEnd : null,
+    entries,
+    a,
+  );
 }
 
 export async function analyzeMkv(
@@ -178,7 +190,12 @@ export async function analyzeMkv(
       frameTicks: audio.frameTicks,
     };
   }
-  return finish({ timescale: video.timescale, samples: v.samples }, entries, a);
+  return finish(
+    { timescale: video.timescale, samples: v.samples },
+    null,
+    entries,
+    a,
+  );
 }
 
 /** trun v1 的 composition offset 是 32 位元有號數：[−2^31, 2^31 − 1]。 */

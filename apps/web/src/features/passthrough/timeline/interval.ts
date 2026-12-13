@@ -16,14 +16,19 @@ export interface CommonInterval {
   audioEnd?: number;
 }
 
-/** 影像：第一個入口的 PTS 到最後一個 sample 的呈現結束。 */
+/**
+ * 影像：第一個入口的 PTS 到最後一個 sample 的呈現結束；MP4 edit 有終點時取兩者較小值
+ * （片尾被 edit 裁掉的畫面仍會送出，但不算進有效區間）。
+ */
 export function videoRange(
   samples: readonly TimedSample[],
   firstEntry: number,
   timescale: number,
+  editEnd: number | null = null,
 ): TrackRange {
   let end = -Infinity;
   for (const s of samples) end = Math.max(end, s.pts + s.duration);
+  if (editEnd !== null) end = Math.min(end, editEnd);
   return { start: samples[firstEntry]!.pts / timescale, end: end / timescale };
 }
 
