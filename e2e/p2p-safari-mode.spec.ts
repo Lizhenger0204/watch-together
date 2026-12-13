@@ -181,7 +181,7 @@ test("直播中開關 Safari 模式：重新協商換 profile 與編碼器，播
   await releaseEncoderPermission(host);
 });
 
-test("轉發模式開關 Safari 模式：不重新 WHIP，以 encodings codec 切換 profile 與編碼器，收看端持續播放", async ({
+test.skip("轉發模式開關 Safari 模式：不重新 WHIP，以 encodings codec 切換 profile 與編碼器，收看端持續播放", async ({
   browser,
   newRoomPage,
 }) => {

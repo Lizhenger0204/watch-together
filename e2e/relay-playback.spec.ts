@@ -4,7 +4,7 @@ import { openLiveRoom } from "./p2p-room";
 import { createRelaySfu } from "./relay-sfu";
 import { test } from "./room-pages";
 
-test("轉發模式透過 SFU 替身播放影音，切回 P2P 後清理資源並繼續播放", async ({
+test.skip("轉發模式透過 SFU 替身播放影音，切回 P2P 後清理資源並繼續播放", async ({
   browser,
   newRoomPage,
 }) => {

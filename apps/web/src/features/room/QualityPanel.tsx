@@ -187,8 +187,7 @@ export function QualityPanel({
               : "rounded-sm border border-white/15 bg-white/5 px-2.5 py-2 text-xs text-white/75"
           }
         >
-          高畫質需要房主電腦有硬體編碼。P2P
-          每位收看者各編碼一次，建議改用『轉發』。
+          高畫質需要房主電腦有硬體編碼，P2P 每位收看者各編碼一次。
         </p>
       )}
       <SafariModeSwitch on={safariMode} onChange={onSafariModeChange} />

@@ -1,22 +1,15 @@
-import type { Mode, RoomInfo } from "@project/shared";
-import { Notice, Segmented } from "../../components/ui";
+import type { RoomInfo } from "@project/shared";
+import { Notice } from "../../components/ui";
 import {
   P2PStreamSettings,
   type P2PStreamSettingsProps,
 } from "./P2PStreamSettings";
 import { formatMbps, uploadHint } from "./room-state";
 
-const MODE_OPTIONS: { value: Mode; label: string }[] = [
-  { value: "p2p", label: "P2P 直連" },
-  { value: "relay", label: "轉發" },
-];
-
 export function StreamSettings({
   room,
   viewers,
   bitrate,
-  busy = false,
-  onModeChange,
   onLockedChange,
   passthrough,
 }: {
@@ -26,9 +19,6 @@ export function StreamSettings({
   viewers: number;
   /** 開播前每位收看者的預估上傳（bps，`HostSession.uploadEstimate`，不用量測值）；直播中 null，不顯示預估。 */
   bitrate: number | null;
-  /** 開播、停播、切換傳送方式或重新連線同步中：暫時不能改傳送方式。 */
-  busy?: boolean;
-  onModeChange: (mode: Mode) => void;
   onLockedChange: (locked: boolean) => void;
 }) {
   const upload = uploadHint(room.mode, bitrate, viewers);
@@ -36,19 +26,10 @@ export function StreamSettings({
     <section className="px-4 py-3.5">
       <h3 className="mb-3 text-xs font-semibold text-zinc-500">播放設定</h3>
       <div className="grid gap-4">
-        <Segmented
-          label="傳送方式"
-          value={room.mode}
-          options={MODE_OPTIONS}
-          disabled={busy}
-          onChange={(mode) => {
-            if (mode !== room.mode) onModeChange(mode);
-          }}
-        />
         {upload && (
           <Notice tone={upload.warn ? "warning" : "info"}>
             {viewers} 位收看者，預估上傳 {formatMbps(upload.total)}。
-            {upload.warn && "超過 60 Mbps，建議調低畫質或改用「轉發」模式。"}
+            {upload.warn && "超過 60 Mbps，建議調低畫質。"}
           </Notice>
         )}
         {passthrough && room.mode === "p2p" && (

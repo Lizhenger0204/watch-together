@@ -214,7 +214,7 @@ function HostView({
             {showUploadWarn && upload && (
               <Notice tone="warning">
                 預估上傳 {formatMbps(upload.total)}，超過 60
-                Mbps，建議調低畫質或改用「轉發」模式。
+                Mbps，建議調低畫質。
               </Notice>
             )}
             {session.error && (
@@ -283,8 +283,6 @@ function HostView({
                 room={view.room}
                 viewers={viewers}
                 bitrate={bitrate}
-                busy={busy || !online}
-                onModeChange={(mode) => host.setMode(mode)}
                 onLockedChange={(locked) => run(actions.updateRoom({ locked }))}
                 passthrough={passthrough.streamSettings}
               />
