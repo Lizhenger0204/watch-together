@@ -26,6 +26,7 @@ import {
   errorCode,
   pickEncoders,
   TranscodeError,
+  type Acceleration,
   type BitrateControl,
   type EncoderCandidate,
 } from "./codec-setup";
@@ -154,6 +155,8 @@ export class SlotEncoder {
   /** 輸出的 `decoderConfig` 與之前的不同（例如重開編碼器後 SPS／PPS 變了）。 */
   private configChanged = false;
   private decoderConfigs: VideoDecoderConfig[] = [];
+  /** 依序使用過的解碼加速方式（診斷 `dec=` 用，BUG-016）。 */
+  private decoderHistory: Acceleration[] = [];
   /** 支援的編碼候選（見 codec-setup.ts 的順序）；用第一個，途中出錯就丟掉換下一個。 */
   private encoderCandidates: EncoderCandidate[] = [];
   private readonly rate: RateGuard;
@@ -207,12 +210,16 @@ export class SlotEncoder {
     this.resetCodecs();
     this.failure = null;
     this.encoded = [];
+    const decoderConfig = this.decoderConfigs[0]!;
+    const decoderAccel = accelName(decoderConfig.hardwareAcceleration);
+    if (decoderAccel && this.decoderHistory.at(-1) !== decoderAccel)
+      this.decoderHistory.push(decoderAccel);
     this.decoder = new SlotDecoder(
       this.model,
       this.decodePlan,
       entry,
       this.codecs.VideoDecoder,
-      this.decoderConfigs[0]!,
+      decoderConfig,
       () => this.codecs.now(),
     );
     this.encoder = new this.codecs.VideoEncoder({
@@ -275,6 +282,8 @@ export class SlotEncoder {
         {
           codec: this.sourceCodec(),
           description: entry.config,
+          codedWidth: entry.width,
+          codedHeight: entry.height,
         },
         decoderColorSpace(entry),
       );
@@ -300,9 +309,10 @@ export class SlotEncoder {
     return this.prepared;
   }
 
-  /** 實際使用的加速方式（`hardware`／`software`／`any`；還沒挑時 null）與位元率控制，診斷用。 */
+  /** 實際使用的加速方式（`hardware`／`software`／`any`；還沒挑時 null）、用過的解碼加速序列與位元率控制，診斷用。 */
   get acceleration(): {
     decoder: ReturnType<typeof accelName>;
+    decoders: Acceleration[];
     encoder: ReturnType<typeof accelName>;
     mode: BitrateControl | null;
     qp: number | null;
@@ -310,6 +320,7 @@ export class SlotEncoder {
     const candidate = this.encoderCandidates[0];
     return {
       decoder: accelName(this.decoderConfigs[0]?.hardwareAcceleration),
+      decoders: [...this.decoderHistory],
       encoder: accelName(candidate?.config.hardwareAcceleration),
       mode: candidate?.mode ?? null,
       qp: candidate?.mode === "quantizer" ? this.rate.qp : null,
@@ -348,6 +359,11 @@ export class SlotEncoder {
         this.ensureOpen();
         const cause = this.failure ?? error;
         if (cause instanceof TranscodeError) {
+          if (cause.kind === "decoder" && this.decoderConfigs.length > 1) {
+            this.decoderConfigs.shift();
+            this.nextSlot = -1;
+            continue;
+          }
           if (
             !retriedDecoder &&
             (cause.kind === "decoder-no-output" ||

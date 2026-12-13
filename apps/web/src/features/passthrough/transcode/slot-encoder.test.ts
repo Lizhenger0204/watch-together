@@ -35,6 +35,7 @@ describe("SlotEncoder codec selection", () => {
     expect(configured).toEqual(["prefer-hardware"]);
     expect(enc.acceleration).toEqual({
       decoder: "hardware",
+      decoders: ["hardware"],
       encoder: "hardware",
       mode: "quantizer",
       qp: 26,
@@ -52,6 +53,7 @@ describe("SlotEncoder codec selection", () => {
     expect(configured).toEqual(["prefer-software"]);
     expect(enc.acceleration).toEqual({
       decoder: "any",
+      decoders: ["any"],
       encoder: "software",
       mode: "quantizer",
       qp: 26,

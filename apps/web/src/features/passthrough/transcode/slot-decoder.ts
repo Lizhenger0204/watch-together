@@ -79,7 +79,7 @@ export class SlotDecoder {
         else this.buffered.push(frame);
       },
       error: (error) =>
-        (this.failure = new TranscodeError("decoder", errorCode(error))),
+        (this.failure ??= new TranscodeError("decoder", errorCode(error))),
     });
     try {
       this.decoder.configure(config);
@@ -252,15 +252,21 @@ export class SlotDecoder {
     const data = await video.readSlice(first, end - first);
     this.check();
     for (; this.fed < end; this.fed++) {
+      this.check();
       const s = video.samples[this.fed]!;
-      this.decoder.decode(
-        new EncodedVideoChunk({
-          type: s.key ? "key" : "delta",
-          timestamp: sampleTime(s.pts, video.timescale),
-          duration: sampleTime(s.duration, video.timescale),
-          data: data[this.fed - first]!,
-        }),
-      );
+      try {
+        this.decoder.decode(
+          new EncodedVideoChunk({
+            type: s.key ? "key" : "delta",
+            timestamp: sampleTime(s.pts, video.timescale),
+            duration: sampleTime(s.duration, video.timescale),
+            data: data[this.fed - first]!,
+          }),
+        );
+      } catch (error) {
+        this.failure ??= new TranscodeError("decoder", errorCode(error));
+        throw this.failure;
+      }
     }
   }
 
@@ -279,7 +285,14 @@ export class SlotDecoder {
 
   private flush() {
     this.flushing = true;
-    return this.decoder.flush().then(
+    let pending: Promise<void>;
+    try {
+      pending = this.decoder.flush();
+    } catch (error) {
+      this.failure ??= new TranscodeError("decoder", errorCode(error));
+      return Promise.resolve();
+    }
+    return pending.then(
       () => {
         this.flushed = true;
       },

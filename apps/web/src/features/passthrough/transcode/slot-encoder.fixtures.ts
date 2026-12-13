@@ -23,6 +23,11 @@ interface FakeFrame {
 
 export function fakeCodecs(opts: {
   decoderAccels?: Accel[];
+  decoderSupported?: (config: VideoDecoderConfig) => boolean;
+  decoderConfigureFailsAt?: Accel[];
+  decoderFailsAt?: Accel[];
+  decoderFailsAsync?: boolean;
+  decoderFlushFailsAt?: Accel[];
   decoderStalls?: Accel[];
   decoderFramesBeforeStall?: number;
   decoderSurfaceLimit?: number;
@@ -43,6 +48,8 @@ export function fakeCodecs(opts: {
   const configs: VideoEncoderConfig[] = [];
   const quantizers: (number | null)[] = [];
   const decoderStarted: Accel[] = [];
+  const decoderProbed: VideoDecoderConfig[] = [];
+  const decoderConfigured: VideoDecoderConfig[] = [];
   const surfaces = { decoderPeak: 0, encoderPeak: 0, inUse: 0 };
   let now = 0;
   class FakeDecoder {
@@ -54,9 +61,17 @@ export function fakeCodecs(opts: {
     private held = 0;
     private draining = false;
     private drained: (() => void) | null = null;
-    constructor(private readonly init: { output: (frame: unknown) => void }) {}
+    constructor(
+      private readonly init: {
+        output: (frame: unknown) => void;
+        error: (e: unknown) => void;
+      },
+    ) {}
     static async isConfigSupported(config: VideoDecoderConfig) {
+      decoderProbed.push(config);
       if (opts.probing?.phase === "decode") await opts.probing.gate;
+      if (opts.decoderSupported)
+        return { supported: opts.decoderSupported(config) };
       return {
         supported: (opts.decoderAccels ?? ["prefer-hardware"]).includes(
           config.hardwareAcceleration,
@@ -66,10 +81,30 @@ export function fakeCodecs(opts: {
     configure(config: VideoDecoderConfig) {
       this.accel = config.hardwareAcceleration;
       decoderStarted.push(this.accel);
+      decoderConfigured.push(config);
+      if (opts.decoderConfigureFailsAt?.includes(this.accel))
+        throw new DOMException(
+          "decoder configure rejected",
+          "NotSupportedError",
+        );
       this.state = "configured";
     }
     decode(chunk: { timestamp: number; duration: number }) {
+      if (this.state === "closed")
+        throw new DOMException("decoder closed", "InvalidStateError");
       const i = this.submitted++;
+      if (opts.decoderFailsAt?.includes(this.accel)) {
+        const fail = () => {
+          if (this.state === "closed") return;
+          this.state = "closed";
+          this.init.error(
+            new DOMException("hardware decode failed", "EncodingError"),
+          );
+        };
+        if (opts.decoderFailsAsync) queueMicrotask(fail);
+        else fail();
+        return;
+      }
       if (
         opts.decoderStalls?.includes(this.accel) &&
         i >= (opts.decoderFramesBeforeStall ?? 0)
@@ -117,6 +152,8 @@ export function fakeCodecs(opts: {
       if (!this.pending.length) this.drained?.();
     }
     async flush() {
+      if (opts.decoderFlushFailsAt?.includes(this.accel))
+        throw new DOMException("decoder flush rejected", "EncodingError");
       if (this.pending.length)
         await new Promise<void>((resolve) => (this.drained = resolve));
     }
@@ -227,7 +264,16 @@ export function fakeCodecs(opts: {
       }) as unknown as OffscreenCanvas,
     now: () => (now += opts.clockStepMs ?? 500),
   };
-  return { codecs, configured, configs, quantizers, decoderStarted, surfaces };
+  return {
+    codecs,
+    configured,
+    configs,
+    quantizers,
+    decoderStarted,
+    decoderProbed,
+    decoderConfigured,
+    surfaces,
+  };
 }
 
 export function stubVideoFrames() {

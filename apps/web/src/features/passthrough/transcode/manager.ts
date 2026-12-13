@@ -227,7 +227,10 @@ export class TranscodeManager {
     const d = store?.diagnostics;
     const parts = [`${codec} ${from}→${d ? `${d.width}x${d.height}` : "?"}`];
     if (d) {
-      parts.push(`dec=${d.decoder ?? "?"} enc=${d.encoder ?? "?"}`);
+      const dec = d.decoders?.length
+        ? d.decoders.join(">")
+        : (d.decoder ?? "?");
+      parts.push(`dec=${dec} enc=${d.encoder ?? "?"}`);
       if (d.mode) parts.push(d.qp === null ? d.mode : `${d.mode}(qp=${d.qp})`);
     }
     if (this.speed !== null) parts.push(`speed=${this.speed.toFixed(2)}x`);
