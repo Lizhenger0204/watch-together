@@ -28,6 +28,11 @@ export function fakeCodecs(opts: {
   decoderFailsAt?: Accel[];
   decoderFailsAsync?: boolean;
   decoderFlushFailsAt?: Accel[];
+  onDecoderOutput?: (
+    accel: Accel,
+    outputs: number,
+    emitError: (e: unknown) => void,
+  ) => void;
   decoderStalls?: Accel[];
   decoderFramesBeforeStall?: number;
   decoderSurfaceLimit?: number;
@@ -50,6 +55,10 @@ export function fakeCodecs(opts: {
   const decoderStarted: Accel[] = [];
   const decoderProbed: VideoDecoderConfig[] = [];
   const decoderConfigured: VideoDecoderConfig[] = [];
+  const decoderControls: {
+    accel: Accel;
+    emitError: (e: unknown) => void;
+  }[] = [];
   const surfaces = { decoderPeak: 0, encoderPeak: 0, inUse: 0 };
   let now = 0;
   class FakeDecoder {
@@ -57,6 +66,7 @@ export function fakeCodecs(opts: {
     decodeQueueSize = 0;
     private accel: Accel;
     private submitted = 0;
+    private emitted = 0;
     private pending: { timestamp: number; duration: number }[] = [];
     private held = 0;
     private draining = false;
@@ -82,6 +92,10 @@ export function fakeCodecs(opts: {
       this.accel = config.hardwareAcceleration;
       decoderStarted.push(this.accel);
       decoderConfigured.push(config);
+      decoderControls.push({
+        accel: this.accel,
+        emitError: (e) => this.init.error(e),
+      });
       if (opts.decoderConfigureFailsAt?.includes(this.accel))
         throw new DOMException(
           "decoder configure rejected",
@@ -147,6 +161,9 @@ export function fakeCodecs(opts: {
           },
           close: release,
         });
+        opts.onDecoderOutput?.(this.accel, ++this.emitted, (e) =>
+          this.init.error(e),
+        );
       }
       this.draining = false;
       if (!this.pending.length) this.drained?.();
@@ -272,6 +289,7 @@ export function fakeCodecs(opts: {
     decoderStarted,
     decoderProbed,
     decoderConfigured,
+    decoderControls,
     surfaces,
   };
 }

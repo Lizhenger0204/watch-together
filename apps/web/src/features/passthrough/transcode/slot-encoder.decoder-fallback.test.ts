@@ -278,4 +278,151 @@ describe("SlotEncoder 解碼器退回與探測尺寸（BUG-016）", () => {
       enc2.close();
     }
   });
+
+  it("跳段：第 0 段成功後前瞻報錯，再要求第 0 段改用軟體設定且診斷記錄 hardware>software", async () => {
+    const model = await testSourceModel();
+    const { codecs, decoderStarted, decoderControls } = fakeCodecs({
+      decoderAccels: ["prefer-hardware", "prefer-software"],
+    });
+    const encoder = new SlotEncoder(model, target, codecs);
+    let now = 0;
+    const store = new TranscodeStore(
+      model,
+      target,
+      null,
+      () => (now += 10),
+      encoder,
+    );
+    try {
+      await encoder.encode(0);
+      expect(decoderStarted).toEqual(["prefer-hardware"]);
+      // 第 0 段完成後，前瞻樣本使仍在開啟中的硬體解碼器回報錯誤。
+      decoderControls[0]!.emitError(
+        new DOMException("lookahead decode error", "EncodingError"),
+      );
+      // 接著跳回第 0 段（非 nextSlot）：不可丟掉舊失敗而重開硬體設定。
+      const second = await encoder.encode(0);
+      expect(second.frames.length).toBeGreaterThan(0);
+      expect(decoderStarted).toEqual(["prefer-hardware", "prefer-software"]);
+      expect(store.diagnostics).toMatchObject({
+        decoder: "software",
+        decoders: ["hardware", "software"],
+      });
+      // 透過 TranscodeManager 產出的診斷字串呈現 dec=hardware>software。
+      const manager = new TranscodeManager(
+        () => 1,
+        () => {
+          store.trial = async () => 0.8;
+          return store;
+        },
+      );
+      manager.setTarget({
+        targetHeight: 90,
+        level: "standard",
+        maxBitrate: 8_000_000,
+      });
+      manager.setSource(model);
+      await vi.waitFor(() => expect(manager.pending).toBe(false));
+      expect(manager.issue?.detail).toContain("dec=hardware>software ");
+      manager.close();
+    } finally {
+      store.close();
+    }
+
+    // 只剩一組設定時，前瞻報錯後跳段直接回報 transcode-decoder，不重開失敗設定。
+    const single = fakeCodecs({ decoderAccels: ["prefer-hardware"] });
+    const singleEnc = new SlotEncoder(model, target, single.codecs);
+    try {
+      await singleEnc.encode(0);
+      single.decoderControls[0]!.emitError(
+        new DOMException("lookahead decode error", "EncodingError"),
+      );
+      const err = await singleEnc.encode(0).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(TranscodeError);
+      expect(failureReason(err)).toBe("transcode-decoder");
+      expect(errorCode(err)).toBe("EncodingError");
+      expect(single.decoderStarted).toEqual(["prefer-hardware"]);
+    } finally {
+      singleEnc.close();
+    }
+  });
+
+  it("同輪雙錯：先編碼器錯、再硬體解碼器錯，下一次直接換成軟體編碼與軟體解碼", async () => {
+    const model = await testSourceModel();
+    const { codecs, configured, decoderStarted } = fakeCodecs({
+      decoderAccels: ["prefer-hardware", "prefer-software", "no-preference"],
+      encoderAccels: ["prefer-hardware", "prefer-software"],
+      encoderModes: ["quantizer"],
+      encoderFailsAt: "prefer-hardware",
+      onDecoderOutput: (accel, outputs, emitError) => {
+        // 第 1 格已觸發硬體編碼器錯誤、第 2 格 consume 已記下編碼錯誤後，硬體解碼器也回報錯誤。
+        if (accel === "prefer-hardware" && outputs === 2) {
+          emitError(new DOMException("hardware decode error", "EncodingError"));
+        }
+      },
+    });
+    const encoder = new SlotEncoder(model, target, codecs);
+    try {
+      const slot = await encoder.encode(0);
+      expect(slot.frames.length).toBeGreaterThan(0);
+      expect(configured).toEqual(["prefer-hardware", "prefer-software"]);
+      expect(decoderStarted).toEqual(["prefer-hardware", "prefer-software"]);
+      expect(encoder.acceleration).toMatchObject({
+        decoder: "software",
+        decoders: ["hardware", "software"],
+        encoder: "software",
+      });
+    } finally {
+      encoder.close();
+    }
+  });
+
+  it("舊實例關閉後才觸發的 error 回呼不影響新實例，且 close() 不淘汰或重試", async () => {
+    const model = await testSourceModel();
+    const { codecs, decoderStarted, decoderControls } = fakeCodecs({
+      decoderAccels: ["prefer-hardware", "prefer-software", "no-preference"],
+    });
+    const encoder = new SlotEncoder(model, target, codecs);
+    try {
+      await encoder.encode(0);
+      // 跳段使第 0 個解碼實例關閉並開啟新的硬體解碼實例。
+      await encoder.encode(0);
+      expect(decoderControls).toHaveLength(2);
+      // 已關閉的舊實例晚到觸發 error 回呼，不可影響新實例或淘汰硬體設定。
+      decoderControls[0]!.emitError(
+        new DOMException("late error from closed decoder", "EncodingError"),
+      );
+      await encoder.encode(1);
+      await encoder.encode(0);
+      expect(decoderStarted).toEqual([
+        "prefer-hardware",
+        "prefer-hardware",
+        "prefer-hardware",
+      ]);
+      expect(encoder.acceleration).toMatchObject({
+        decoder: "hardware",
+        decoders: ["hardware"],
+      });
+    } finally {
+      encoder.close();
+    }
+
+    // SlotEncoder.close() 後觸發 error 也不淘汰設定或重試。
+    const closing = fakeCodecs({
+      decoderAccels: ["prefer-hardware", "prefer-software"],
+      onDecoderOutput: (accel, outputs, emitError) => {
+        if (accel === "prefer-hardware" && outputs === 1) {
+          closingEnc.close();
+          emitError(new DOMException("after close", "EncodingError"));
+        }
+      },
+    });
+    const closingEnc = new SlotEncoder(model, target, closing.codecs);
+    await expect(closingEnc.encode(0)).rejects.toThrow("transcode-closed");
+    expect(closing.decoderStarted).toEqual(["prefer-hardware"]);
+    expect(closingEnc.acceleration).toMatchObject({
+      decoder: "hardware",
+      decoders: ["hardware"],
+    });
+  });
 });

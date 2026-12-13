@@ -13,7 +13,6 @@
  *
  * 解碼器只能從入口開始：要的時段不是「下一個」時就從它所在或之前的入口重新開始，前面的輸出丟掉。
  */
-import type { TranscodeQualityLevel } from "@project/shared";
 import { sameColorInfo, type VideoColorInfo } from "../fmp4/color";
 import { mediaSegmentBytes } from "../fmp4/segment";
 import type { SourceModel } from "../host/source-model";
@@ -39,106 +38,32 @@ import {
 } from "./frame-encode";
 import { QP_GUARD, RateGuard, sourceSlotByteLimits } from "./rate-guard";
 import { decodeSlots, EncoderClosedError, SlotDecoder } from "./slot-decoder";
+import {
+  browserCodecs,
+  copyDescription,
+  encoderCodec,
+  outputSize,
+  sameBytes,
+  sameEncoderConfig,
+  transcodeTick,
+  type Attempt,
+  type Codecs,
+  type EncodedSlot,
+  type EncoderOutputConfig,
+  type TranscodeTarget,
+} from "./slot-encoder-config";
 
 export { EncoderClosedError } from "./slot-decoder";
-
-export const TRANSCODE_TIMESCALE = 90_000;
-
-export function transcodeTick(seconds: number) {
-  return Math.round(seconds * TRANSCODE_TIMESCALE);
-}
-
-export interface TranscodeTarget {
-  height: number;
-  /** 轉碼畫質等級（T-151）。 */
-  level: TranscodeQualityLevel;
-  /** `quantizer` 模式每格的目標 QP（`QUALITY_LEVEL_QP[level]`）。 */
-  qp: number;
-  /** `variable` 退路的參考位元率（bps，影像；實際用 `min(bitrate, maxVideoBitrate)`）。 */
-  bitrate: number;
-  /** 自動安全上限（bps，影像）。 */
-  maxVideoBitrate: number;
-  /** 原片畫質的片源影像平均位元率上限。 */
-  sourceVideoCap?: number;
-  /**
-   * 等級上限（bps，影像全片平均，T-154）：全片影像位元組預算依此分配給各時段（`sourceSlotByteLimits`），
-   * 每段封裝後不超過自己的預算。「原片」等於 `sourceVideoCap`。未設定時不設片段預算（只有 4 MiB 單段上限）。
-   */
-  levelVideoCap?: number;
-  maxFramerate?: number | null;
-}
-
-export interface EncodedSlot {
-  /** 每格（呈現順序）：時間戳（微秒）、時長（微秒）、是否關鍵影格、資料。 */
-  frames: {
-    timestamp: number;
-    duration: number;
-    key: boolean;
-    data: Uint8Array;
-  }[];
-  /** 這個時段的轉碼耗時（毫秒）。 */
-  elapsedMs: number;
-}
-
-export interface EncoderOutputConfig {
-  codec: string;
-  description: Uint8Array;
-  width: number;
-  height: number;
-  /** 輸出色彩資訊（供 fMP4 `colr` box，BUG-014）。 */
-  color?: VideoColorInfo;
-}
-
-/** 測試可注入的 WebCodecs 建構子。 */
-export interface Codecs {
-  VideoDecoder: typeof VideoDecoder;
-  VideoEncoder: typeof VideoEncoder;
-  /** 已不再經 2D canvas 縮放；保留選填相容既有測試介面。 */
-  createCanvas?: (width: number, height: number) => OffscreenCanvas;
-  now(): number;
-}
-
-function browserCodecs(): Codecs {
-  const g = globalThis as Partial<Codecs>;
-  if (!g.VideoDecoder) throw new TranscodeError("decoder", "missing-api");
-  if (!g.VideoEncoder) throw new TranscodeError("encoder", "missing-api");
-  return {
-    VideoDecoder: g.VideoDecoder,
-    VideoEncoder: g.VideoEncoder,
-    now: () => performance.now(),
-  };
-}
-
-/** 依輸出尺寸挑 H.264 profile／level（High；1080P 用 4.2 以支援 60 fps，4K 用 5.1）。 */
-export function encoderCodec(width: number, height: number): string {
-  return width * height > 1920 * 1088 ? "avc1.640033" : "avc1.64002a";
-}
-
-/** `decoderConfig.description` 可能是 ArrayBuffer 或任一 view（含 byteOffset）。 */
-function copyDescription(description: AllowSharedBufferSource): Uint8Array {
-  const view = ArrayBuffer.isView(description)
-    ? new Uint8Array(
-        description.buffer,
-        description.byteOffset,
-        description.byteLength,
-      )
-    : new Uint8Array(description);
-  return view.slice();
-}
-
-function sameBytes(a: Uint8Array, b: Uint8Array) {
-  return a.length === b.length && a.every((v, i) => v === b[i]);
-}
-
-export function outputSize(
-  sourceWidth: number,
-  sourceHeight: number,
-  targetHeight: number,
-) {
-  const height = Math.min(targetHeight, sourceHeight) & ~1;
-  const width = Math.round((sourceWidth * height) / sourceHeight / 2) * 2;
-  return { width, height };
-}
+export {
+  encoderCodec,
+  outputSize,
+  TRANSCODE_TIMESCALE,
+  transcodeTick,
+  type Codecs,
+  type EncodedSlot,
+  type EncoderOutputConfig,
+  type TranscodeTarget,
+} from "./slot-encoder-config";
 
 export class SlotEncoder {
   private decoder: SlotDecoder | null = null;
@@ -206,10 +131,25 @@ export class SlotEncoder {
     return changed;
   }
 
+  /** 取出並關閉已回報解碼錯誤的舊實例，避免重開或重試時重複淘汰同一筆失敗。 */
+  private takeDecoderFailure(): TranscodeError | null {
+    const failure = this.decoder?.decoderFailure ?? null;
+    if (failure) {
+      this.decoder!.close();
+      this.decoder = null;
+    }
+    return failure;
+  }
+
   private open(entry: number) {
+    const priorDecoderFailure = this.takeDecoderFailure();
     this.resetCodecs();
     this.failure = null;
     this.encoded = [];
+    if (priorDecoderFailure) {
+      if (this.decoderConfigs.length > 1) this.decoderConfigs.shift();
+      else throw priorDecoderFailure;
+    }
     const decoderConfig = this.decoderConfigs[0]!;
     const decoderAccel = accelName(decoderConfig.hardwareAcceleration);
     if (decoderAccel && this.decoderHistory.at(-1) !== decoderAccel)
@@ -222,8 +162,9 @@ export class SlotEncoder {
       decoderConfig,
       () => this.codecs.now(),
     );
-    this.encoder = new this.codecs.VideoEncoder({
+    const encoder = new this.codecs.VideoEncoder({
       output: (chunk, meta) => {
+        if (this.encoder !== encoder) return;
         const decoderConfig = meta?.decoderConfig;
         if (decoderConfig?.description) {
           const description = copyDescription(decoderConfig.description);
@@ -257,9 +198,12 @@ export class SlotEncoder {
           data,
         });
       },
-      error: (e) =>
-        (this.failure = new TranscodeError("encoder", errorCode(e))),
+      error: (e) => {
+        if (this.encoder !== encoder) return;
+        this.failure ??= new TranscodeError("encoder", errorCode(e));
+      },
     });
+    this.encoder = encoder;
     const candidate = this.encoderCandidates[0]!;
     try {
       this.encoder.configure(
@@ -357,13 +301,36 @@ export class SlotEncoder {
         return { frames, elapsedMs: this.codecs.now() - started };
       } catch (error) {
         this.ensureOpen();
+        const encoderError =
+          this.failure instanceof TranscodeError &&
+          this.failure.kind === "encoder"
+            ? this.failure
+            : error instanceof TranscodeError && error.kind === "encoder"
+              ? error
+              : null;
+        const decoderError =
+          this.takeDecoderFailure() ??
+          (error instanceof TranscodeError && error.kind === "decoder"
+            ? error
+            : null);
+        if (encoderError || decoderError) {
+          if (encoderError && this.encoderCandidates.length > 1) {
+            this.encoderCandidates.shift();
+          } else if (encoderError) {
+            if (decoderError && this.decoderConfigs.length > 1)
+              this.decoderConfigs.shift();
+            throw encoderError;
+          }
+          if (decoderError && this.decoderConfigs.length > 1) {
+            this.decoderConfigs.shift();
+          } else if (decoderError) {
+            throw decoderError;
+          }
+          this.nextSlot = -1;
+          continue;
+        }
         const cause = this.failure ?? error;
         if (cause instanceof TranscodeError) {
-          if (cause.kind === "decoder" && this.decoderConfigs.length > 1) {
-            this.decoderConfigs.shift();
-            this.nextSlot = -1;
-            continue;
-          }
           if (
             !retriedDecoder &&
             (cause.kind === "decoder-no-output" ||
@@ -371,11 +338,6 @@ export class SlotEncoder {
           ) {
             retriedDecoder = true;
             if (this.decoderConfigs.length > 1) this.decoderConfigs.shift();
-            this.nextSlot = -1;
-            continue;
-          }
-          if (cause.kind === "encoder" && this.encoderCandidates.length > 1) {
-            this.encoderCandidates.shift();
             this.nextSlot = -1;
             continue;
           }
@@ -526,24 +488,4 @@ export class SlotEncoder {
     this.decoder = null;
     this.encoder = null;
   }
-}
-
-/** 一次轉碼嘗試的輸出與當時的編碼器設定（重轉後只能改送設定相同的嘗試）。 */
-type Attempt = {
-  frames: EncodedSlot["frames"];
-  payload: number;
-  bytes: number;
-  config: EncoderOutputConfig | null;
-};
-
-function sameEncoderConfig(
-  a: EncoderOutputConfig | null,
-  b: EncoderOutputConfig,
-): boolean {
-  return (
-    a !== null &&
-    a.codec === b.codec &&
-    sameBytes(a.description, b.description) &&
-    sameColorInfo(a.color, b.color)
-  );
 }

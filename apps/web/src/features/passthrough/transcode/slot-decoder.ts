@@ -56,6 +56,8 @@ export class SlotDecoder {
   private buffered: VideoFrame[] = [];
   private consume: ((frame: VideoFrame) => void) | null = null;
   private failure: unknown;
+  /** 解碼器本身回報的錯誤（`error` 回呼、`decode`／`flush` 失敗），獨立於編碼器錯誤記錄（BUG-016）。 */
+  private ownFailure: TranscodeError | null = null;
   /** 解碼器輸出過的影格數（逾時以最後一次輸出起算）。 */
   private outputs = 0;
   private flushing = false;
@@ -78,8 +80,9 @@ export class SlotDecoder {
         else if (this.consume) this.consume(frame);
         else this.buffered.push(frame);
       },
-      error: (error) =>
-        (this.failure ??= new TranscodeError("decoder", errorCode(error))),
+      error: (error) => {
+        this.failDecoder(error);
+      },
     });
     try {
       this.decoder.configure(config);
@@ -87,6 +90,18 @@ export class SlotDecoder {
       this.close();
       throw new TranscodeError("decoder", errorCode(error));
     }
+  }
+
+  /** 解碼器本身已回報的錯誤（已關閉後不再更新），供 `SlotEncoder` 在重開或雙錯時淘汰失敗設定。 */
+  get decoderFailure(): TranscodeError | null {
+    return this.ownFailure;
+  }
+
+  private failDecoder(error: unknown): TranscodeError | null {
+    if (this.closed) return null;
+    this.ownFailure ??= new TranscodeError("decoder", errorCode(error));
+    this.failure ??= this.ownFailure;
+    return this.ownFailure;
   }
 
   async decode(
@@ -264,8 +279,8 @@ export class SlotDecoder {
           }),
         );
       } catch (error) {
-        this.failure ??= new TranscodeError("decoder", errorCode(error));
-        throw this.failure;
+        const failed = this.failDecoder(error);
+        throw failed ?? new EncoderClosedError();
       }
     }
   }
@@ -289,7 +304,7 @@ export class SlotDecoder {
     try {
       pending = this.decoder.flush();
     } catch (error) {
-      this.failure ??= new TranscodeError("decoder", errorCode(error));
+      this.failDecoder(error);
       return Promise.resolve();
     }
     return pending.then(
@@ -297,7 +312,7 @@ export class SlotDecoder {
         this.flushed = true;
       },
       (error: unknown) => {
-        this.failure ??= new TranscodeError("decoder", errorCode(error));
+        this.failDecoder(error);
       },
     );
   }
