@@ -22,6 +22,7 @@
 | BUG-012 | 原片直送開啟、房間畫質選 1080P 8 Mbps，收看端卻收到約 69 Mbps | 人工實測（使用者回報，2026-12-02） | Claude 實作（`claude/BUG-010-honor-room-quality`）、Claude 審查 | FIXED（2026-12-05 第五輪 Claude Opus 審查通過，接在 BUG-006 之上合併 `03842fb` 上線，待使用者實測） |
 | BUG-013 | Windows（RTX 3080）房主播 4K HEVC（`hev1`）片源、房間畫質 4K 非「原片」等級時，第二層判定「解碼器只輸出部分畫面」，收看者退到即時轉播 | 人工實測（使用者回報，2026-12-09，T-151 上線後） | 第一～三次 GPT 實作、Claude Opus 審查；第四次 Claude Opus 在 Windows 3080 實作、GPT 審查實測 | FIXED（2026-12-13 第四次修正合併 `9937041`：解碼停滯時往後多餵樣本；Windows 3080 原片實測通過，待使用者確認） |
 | BUG-014 | 收看端畫面比房主略顯慘白（轉碼與即時轉播兩層都一樣） | 人工實測（使用者回報，2026-12-11；房主 Windows 3080、收看端 Mac） | Gemini 實作（分支 `gemini/BUG-014-color-space`）、Claude Opus 審查（直接互傳） | FIXED（第二層，2026-12-12 合併 `12f71ec` 上線，待 3080 實測；第三層未修、無根因） |
+| BUG-015 | OBS 錄的 MP4（60 fps、B 幀、停止錄影時最後一組 B 幀不完整）無法轉碼，全部收看者退到即時轉播（`edit-video-trims-frame`） | 人工實測（使用者回報，2026-12-13） | Claude Opus 診斷並實作（`claude/BUG-015-edit-tail-tolerance`），使用者決定放寬規格、免審查直接合併 | FIXED（2026-12-13 合併 `cec2cee`：影像 edit 允許片尾裁切 ≤ 1 秒、段長捨入誤差 < 1 個 movie tick；真實片源分析通過，待瀏覽器實測） |
 
 ---
 
