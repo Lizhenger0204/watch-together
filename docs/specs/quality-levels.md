@@ -41,6 +41,7 @@
   - **影像上限至少 300 kbps**（`LEVEL_MIN_VIDEO_BITRATE`，技術下限）：原片 × 百分比（「原片」為 100%）扣掉 128 kbps 後不到 300 kbps（極低位元率片源，例如 E2E 的 90P 約 0.2 Mbps 測試片）時用 300 kbps，免得 WebRTC 停送畫面；這種片源第三層會超過原片 × 百分比，與第二層「QP 51 仍超出的段可以超支」同理（協調者 2026-12-12 依實測決定，沿用使用者 D 的原則）。
     - 實測（真 Chrome、Mac VideoToolbox，`p2p-passthrough-live-downgrade`「編碼器不可用」：4K 靜態色塊片降到 1080P，只改這個下限）：100 kbps 連續兩次畫面不動（`framesAdvanced: false`），200、300、500 kbps 都正常前進。
     - 已知限制：只量過 1080P；4K 等更高解析度在 300 kbps 是否仍有畫面未實測。
+    - **依實際送出高度分級（T-155，協調者 2026-12-14 依 T-154 審查實測裁定）**：技術下限改為 shared `levelMinVideoBitrate(height)`，取代固定的 `LEVEL_MIN_VIDEO_BITRATE`：**≤ 1080P 300 kbps、1081–1440P 450 kbps、> 1440P 600 kbps**。依據：T-154 審查實測 0.17 Mbps 的 4K 片在第三層 4K 送出時，300 kbps 幾乎不動、600 kbps 正常。1440P 的 450 kbps 依像素比例內插，T-155 要實測（真 Chrome，同上方法）；若 450 kbps 畫面不動就改 600 kbps 並回報。高度用第三層**實際送出高度**（與換算表同一個高度）；「原片」等級用片源高度。上方公式中的 300 kbps 一律改讀這個函式。
   - **「原片」等級也一樣**（協調者 2026-12-12 裁定：原片就是 100%，使用者本意是送出量不超過片源）：保底取 `min(保底, 上限)`，不再 `max(保底, 原片)`。例如 4K、原片 5 Mbps：上限與下限都是 4.872 Mbps（原本 9 Mbps）。
   - 寫進 answer SDP 的下限（§2）本來就取 `min(minBitrate, maxBitrate)`，所以實作上 `resolveQuality` 的 `minBitrate` 與 SDP 下限一致；房主換等級使壓過的下限改變時，照 §2「直播中下限跟著改」重新協商（P2P）。
   - 曾評估的 A（保底優先，`max(保底, 等級上限)`）與 C（保底優先但不超過原片 100%）未採用。
