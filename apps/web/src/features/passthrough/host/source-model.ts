@@ -21,12 +21,7 @@ import { fromVideoColorSpace, type VideoColorInfo } from "../fmp4/color";
 import { mediaSegmentBytes } from "../fmp4/segment";
 import type { TrackEntry } from "../fmp4/sample-entry";
 import { planSegments, type SegmentPlan } from "../segment/segtable";
-import {
-  analyzeMkv,
-  analyzeMp4,
-  nalLengthSize,
-  type Timeline,
-} from "../timeline/analyze";
+import { analyzeMkv, analyzeMp4, type Timeline } from "../timeline/analyze";
 import type { VideoCodec } from "../timeline/entries";
 import { scanMkvClusters, type MkvTrackScan } from "../timeline/mkv-reader";
 import {
@@ -225,10 +220,8 @@ async function openMp4(blob: Blob): Promise<SourceModelResult> {
   const analyzed = await analyzeMp4(
     {
       codec: info.codec,
-      lengthSize: nalLengthSize(info.codec, v.entry.config.data),
       timescale: v.timescale,
       samples: v.samples,
-      sampleData: async (i) => (await readSlice(v)(i, 1))[0]!,
       edits: v.edits,
       movieTimescale: v.movieTimescale,
     },
@@ -444,7 +437,6 @@ async function openMkv(blob: Blob): Promise<SourceModelResult> {
   const analyzed = await analyzeMkv(
     {
       codec: info.codec,
-      lengthSize: nalLengthSize(info.codec, description),
       timescale: vScan.timescale,
       samples: vScan.samples.map((s) => ({
         dts: null,
@@ -453,7 +445,6 @@ async function openMkv(blob: Blob): Promise<SourceModelResult> {
         size: s.size,
         key: s.key,
       })),
-      sampleData: async (i) => (await readVideo(i, 1))[0]!,
       defaultDuration: frameTicks,
       ticksPerMs: vScan.ticksPerMs,
     },

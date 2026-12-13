@@ -5,10 +5,7 @@
 import {
   findEntries,
   firstEntryInTime,
-  isRandomAccessCandidate,
   leadingPictures,
-  MAX_ENTRY_GAP_SECONDS,
-  nalUnitTypes,
   type VideoCodec,
 } from "./entries";
 import {
@@ -29,12 +26,12 @@ import type {
 
 export interface VideoInput {
   codec: VideoCodec;
-  /** NAL 長度欄位位元組數（avcC／hvcC 的 lengthSizeMinusOne + 1）。 */
-  lengthSize: 1 | 2 | 4;
+  /** NAL 長度欄位位元組數（選填；保留欄位供呼叫端相容，分析階段不讀影格 payload）。 */
+  lengthSize?: 1 | 2 | 4;
   timescale: number;
   samples: readonly SourceSample[];
-  /** 依解碼順序取第 i 個 sample 的資料（只用來判斷入口）。 */
-  sampleData: (index: number) => Promise<Uint8Array>;
+  /** 保留欄位供呼叫端相容；分析階段直接採用容器 `sample.key`，不逐格讀檔。 */
+  sampleData?: (index: number) => Promise<Uint8Array>;
 }
 
 export interface AudioInput {
@@ -50,66 +47,6 @@ export interface Timeline {
   interval: CommonInterval;
   /** 封裝位移（整數秒）。 */
   offset: number;
-}
-
-/** 依解碼順序判斷每個 sample 是不是入口候選（容器的同步旗標＋NAL）。 */
-async function candidates(video: VideoInput): Promise<boolean[]> {
-  const n = video.samples.length;
-  const out = new Array<boolean>(n).fill(false);
-  const scan = new Uint8Array(n);
-  const maxGap = MAX_ENTRY_GAP_SECONDS * video.timescale;
-
-  if (video.codec === "hevc" && n > 0) {
-    const keys: number[] = [];
-    for (let i = 0; i < n; i++) {
-      if (video.samples[i]!.key) {
-        scan[i] = 1;
-        keys.push(i);
-      }
-    }
-    if (keys.length === 0) {
-      scan.fill(1);
-    } else {
-      // 只在相鄰 key（或片頭到首個 key、末個 key 到片尾）間距超過 10 秒的區間補掃未標 key 的樣本：
-      // 可找回 MP4Box 等把 CRA 放在 rap/sap 而不放 stss 的入口，同時避免對正常長片逐格讀檔。
-      const markRange = (from: number, to: number) => {
-        for (let i = from; i <= to; i++) scan[i] = 1;
-      };
-      if (video.samples[keys[0]!]!.cts - video.samples[0]!.cts > maxGap)
-        markRange(0, keys[0]!);
-      for (let k = 1; k < keys.length; k++) {
-        const prev = keys[k - 1]!;
-        const curr = keys[k]!;
-        if (video.samples[curr]!.cts - video.samples[prev]!.cts > maxGap)
-          markRange(prev, curr);
-      }
-      const last = keys[keys.length - 1]!;
-      if (video.samples[n - 1]!.cts - video.samples[last]!.cts > maxGap)
-        markRange(last, n - 1);
-    }
-  } else {
-    for (let i = 0; i < n; i++) if (video.samples[i]!.key) scan[i] = 1;
-  }
-
-  const indices: number[] = [];
-  for (let i = 0; i < n; i++) if (scan[i]) indices.push(i);
-  const CONCURRENCY = 8;
-  let cursor = 0;
-  const worker = async () => {
-    while (cursor < indices.length) {
-      const i = indices[cursor++]!;
-      const types = nalUnitTypes(
-        await video.sampleData(i),
-        video.lengthSize,
-        video.codec,
-      );
-      out[i] = types !== null && isRandomAccessCandidate(types, video.codec);
-    }
-  };
-  await Promise.all(
-    Array.from({ length: Math.min(CONCURRENCY, indices.length) }, worker),
-  );
-  return out;
 }
 
 function finish(
@@ -180,10 +117,9 @@ export async function analyzeMp4(
   audio: (AudioInput & { edits: readonly EditEntry[] }) | null,
   movieTimescale: number,
 ): Promise<TimelineResult<{ timeline: Timeline }>> {
-  const flags = await candidates(video);
-  const marks = video.samples.map((s, i) => ({
+  const marks = video.samples.map((s) => ({
     pts: s.cts,
-    candidate: flags[i]!,
+    candidate: s.key,
   }));
   const entries = findEntries(marks, video.codec);
   if (entries.length === 0) return { ok: false, reason: "no-entry" };
@@ -226,9 +162,8 @@ export async function analyzeMkv(
     defaultDuration: video.defaultDuration,
   });
   if (!v.ok) return v;
-  const flags = await candidates(video);
   const entries = findEntries(
-    v.samples.map((s, i) => ({ pts: s.pts, candidate: flags[i]! })),
+    v.samples.map((s) => ({ pts: s.pts, candidate: s.key })),
     video.codec,
   );
   let a = null;

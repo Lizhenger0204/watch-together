@@ -486,69 +486,8 @@ describe("analyzeMp4 offset range", () => {
     expect(audio).toEqual({ ok: false, reason: "cts-offset-range" });
   });
 
-  it("skips non-key HEVC frames when container marks keyframes, and falls back to full scan when unmarked", async () => {
-    const { analyzeMkv } = await import("./analyze");
-    // HEVC IDR_N_LP (NAL 20 -> 0x28), non-IRAP TRAIL (NAL 1 -> 0x02), CRA (NAL 21 -> 0x2a)
-    const idr = Uint8Array.of(0, 0, 0, 2, 0x28, 0);
-    const trail = Uint8Array.of(0, 0, 0, 2, 0x02, 0);
-    const cra = Uint8Array.of(0, 0, 0, 2, 0x2a, 0);
-    const markedSamples = Array.from({ length: 10 }, (_, i) => ({
-      dts: null,
-      cts: i * 1000,
-      duration: null,
-      size: 6,
-      key: i === 0 || i === 5,
-    }));
-    const readMarked: number[] = [];
-    const r1 = await analyzeMkv(
-      {
-        codec: "hevc",
-        lengthSize: 4,
-        timescale: 1000,
-        samples: markedSamples,
-        sampleData: async (i) => {
-          readMarked.push(i);
-          return i === 0 ? idr : i === 5 ? cra : trail;
-        },
-        defaultDuration: 1000,
-        ticksPerMs: 1,
-      },
-      null,
-    );
-    expect(r1.ok).toBe(true);
-    expect(readMarked).toEqual([0, 5]);
-    if (r1.ok) expect(r1.timeline.video.entries).toEqual([0, 5]);
-
-    // 長片只有第 0 格標 key（模擬未將 CRA 寫入 stss 的容器）：退回全掃找出 CRA。
-    const unmarkedSamples = Array.from({ length: 15 }, (_, i) => ({
-      dts: null,
-      cts: i * 1000,
-      duration: null,
-      size: 6,
-      key: i === 0,
-    }));
-    const readUnmarked: number[] = [];
-    const r2 = await analyzeMkv(
-      {
-        codec: "hevc",
-        lengthSize: 4,
-        timescale: 1000,
-        samples: unmarkedSamples,
-        sampleData: async (i) => {
-          readUnmarked.push(i);
-          return i === 0 ? idr : i === 8 ? cra : trail;
-        },
-        defaultDuration: 1000,
-        ticksPerMs: 1,
-      },
-      null,
-    );
-    expect(r2.ok).toBe(true);
-    expect(readUnmarked.length).toBe(15);
-    if (r2.ok) expect(r2.timeline.video.entries).toEqual([0, 8]);
-
-    // 兩個 key（0s 與 15s）之間距超過 10 秒（如 MP4Box 把 CRA 放進 rap 而不放 stss），
-    // 只補掃超標區間 0..15 找出 7s 的未標記 CRA，正常區間 15..20 仍略過非 key 樣本。
+  it("trusts container key flags without reading sample payloads, even when keyframe gaps exceed 10s", async () => {
+    const { analyzeMkv, analyzeMp4 } = await import("./analyze");
     const sparseKeySamples = Array.from({ length: 21 }, (_, i) => ({
       dts: null,
       cts: i * 1000,
@@ -556,24 +495,70 @@ describe("analyzeMp4 offset range", () => {
       size: 6,
       key: i === 0 || i === 15 || i === 20,
     }));
-    const readSparse: number[] = [];
-    const r3 = await analyzeMkv(
+    let readCount = 0;
+    const mkvResult = await analyzeMkv(
       {
         codec: "hevc",
         lengthSize: 4,
         timescale: 1000,
         samples: sparseKeySamples,
-        sampleData: async (i) => {
-          readSparse.push(i);
-          return i === 0 || i === 15 || i === 20 ? idr : i === 7 ? cra : trail;
+        sampleData: async () => {
+          readCount++;
+          throw new Error("should not read sample payloads during analysis");
         },
         defaultDuration: 1000,
         ticksPerMs: 1,
       },
       null,
     );
-    expect(r3.ok).toBe(true);
-    if (r3.ok) expect(r3.timeline.video.entries).toEqual([0, 7, 15, 20]);
-    expect(readSparse).not.toContain(17);
+    expect(mkvResult.ok).toBe(true);
+    expect(readCount).toBe(0);
+    if (mkvResult.ok)
+      expect(mkvResult.timeline.video.entries).toEqual([0, 15, 20]);
+
+    const mp4SamplesList = Array.from({ length: 21 }, (_, i) => ({
+      dts: i * 1000,
+      cts: i * 1000,
+      duration: 1000,
+      size: 6,
+      key: i === 0 || i === 12,
+    }));
+    const mp4Result = await analyzeMp4(
+      {
+        codec: "avc",
+        timescale: 1000,
+        samples: mp4SamplesList,
+        sampleData: async () => {
+          readCount++;
+          throw new Error("should not read sample payloads during analysis");
+        },
+        edits: [],
+        movieTimescale: 1000,
+      },
+      null,
+      1000,
+    );
+    expect(mp4Result.ok).toBe(true);
+    expect(readCount).toBe(0);
+    if (mp4Result.ok) expect(mp4Result.timeline.video.entries).toEqual([0, 12]);
+
+    const noKeySamples = Array.from({ length: 5 }, (_, i) => ({
+      dts: null,
+      cts: i * 1000,
+      duration: null,
+      size: 6,
+      key: false,
+    }));
+    const noKeyResult = await analyzeMkv(
+      {
+        codec: "hevc",
+        timescale: 1000,
+        samples: noKeySamples,
+        defaultDuration: 1000,
+        ticksPerMs: 1,
+      },
+      null,
+    );
+    expect(noKeyResult).toEqual({ ok: false, reason: "no-entry" });
   });
 });
