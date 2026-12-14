@@ -38,7 +38,7 @@
 
 | 方向 | type | 實作上的定案 |
 | --- | --- | --- |
-| 收看者 → 房主 | `hello` | `{ version, chunk, caps: { mse, h264, platform } }`；`chunk = min(64 KiB, 自己的 sctp.maxMessageSize)` |
+| 收看者 → 房主 | `hello` | `{ version, chunk, caps: { mse, h264, platform } }`；`version` = `PASSTHROUGH_VERSION`（目前 3：BUG-016 第三次加入 `config.tier = 'pending'`，舊版收看端解析不了，所以升版；版本不符照舊以 `caps` 改第三層）；`chunk = min(64 KiB, 自己的 sctp.maxMessageSize)` |
 | | `probeResult` | `{ config, video, audio }`；有音軌但 `audio = false` 時房主改第三層 |
 | | `ready` | `{ config, epoch }`；`epoch` 由收看端配發、遞增；開新 epoch 時**先**送再清緩衝 |
 | | `req`／`cancel` | `index = null` 表示 INIT；`pieces = [a, b)`；`reqId` 在同一條連線內遞增 |
@@ -46,7 +46,7 @@
 | | `fail` | `reason`：`mse`、`append`、`quota`、`position`（T-144 前第二層不可用，全部改第三層） |
 | | `quota`、`streaming`、`ping` | 同附錄 |
 | 房主 → 收看者 | `probe` | `{ config, video: MIME, audio?: MIME }` |
-| | `config` | `tier: 'transcode'` 時帶 `chunk`、`video`／`audio`（`mime`、`init: { size, pieces }`）、`offset`（整數秒 O）、`start`、`end`、`audioStart`／`audioEnd`、`bitrate`、`frame`、`lastFrame`、`segments`，以及送出影像的 `height`（像素）與 `videoBitrate`（bit/s，第二層是預估值，見 passthrough-transcode.md「預估位元率」；T-148，附錄 H 的收看端提示用）；`tier: 'live'` 時只有 `reason` |
+| | `config` | `tier: 'transcode'` 時帶 `chunk`、`video`／`audio`（`mime`、`init: { size, pieces }`）、`offset`（整數秒 O）、`start`、`end`、`audioStart`／`audioEnd`、`bitrate`、`frame`、`lastFrame`、`segments`，以及送出影像的 `height`（像素）與 `videoBitrate`（bit/s，第二層是預估值，見 passthrough-transcode.md「預估位元率」；T-148，附錄 H 的收看端提示用）；`tier: 'live'` 時只有 `reason`；`tier: 'pending'`（BUG-016 第三次，`hello.version` 3 起）時只有 `reason`（目前只有 `transcode-preprocess`）：房主正在預處理片源，收看端停用舊的第二層資料、不改接 WebRTC，顯示等待畫面「房主正在處理影片」，等下一則 `config` |
 | | `segtable` | `{ config, page, first, segs: [[start, end, flags], …], last }`，每頁最多 300 列 |
 | | `seg` | `{ config, index, tracks: [{ track, size, pieces: [sha256…] }] }`；T-142 沒有 `sources`（來源只有房主） |
 | | `position` | `{ config, epoch, entry, until, rateHint }`；`entry` 是入口段的**時段序號** |
