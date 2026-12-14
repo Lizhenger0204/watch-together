@@ -155,12 +155,14 @@ describe("preprocessSource 一致性、無進展逾時與取消競態（§2–§
     expect(pipe.stats.unclosedFrames).toBe(0);
   });
 
-  it("取消競態：取消後遲到的探測回不支援，仍固定回報 transcode-preprocess-cancel", async () => {
+  it("取消競態：進入探測後取消、遲到的探測回不支援，仍固定回報 transcode-preprocess-cancel", async () => {
     const original = buildSynthetic8kModel();
+    const entered = deferred<void>();
     const gate = deferred<void>();
     const { storage, files } = createMemoryStorage();
     const controller = new AbortController();
     const pipe = createFakePipeline({
+      onDecoderProbeEntered: () => entered.resolve(),
       decoderProbeGate: gate.promise,
       decoderProbeResult: false,
     });
@@ -173,20 +175,22 @@ describe("preprocessSource 一致性、無進展逾時與取消競態（§2–§
         now: () => 0,
       },
     });
-    await Promise.resolve();
+    await entered.promise;
     controller.abort("cancel");
-    gate.resolve();
     const result = await run;
+    gate.resolve();
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.issue.reason).toBe("transcode-preprocess-cancel");
     expect(files.size).toBe(0);
   });
 
-  it("取消競態：取消後遲到的開檔拋錯，仍固定回報 transcode-preprocess-cancel", async () => {
+  it("取消競態：進入開檔後取消、遲到的開檔拋錯，仍固定回報 transcode-preprocess-cancel", async () => {
     const original = buildSynthetic8kModel();
+    const entered = deferred<void>();
     const gate = deferred<void>();
     const { storage, files } = createMemoryStorage({
+      onOpenEntered: () => entered.resolve(),
       openGate: gate.promise,
       openError: new DOMException("quota", "QuotaExceededError"),
     });
@@ -201,17 +205,147 @@ describe("preprocessSource 一致性、無進展逾時與取消競態（§2–§
         now: () => 0,
       },
     });
-    // 等待探測完成、進入 openFile 等待閘門。
-    await vi.waitFor(() => expect(files.size).toBe(0));
-    await Promise.resolve();
-    await Promise.resolve();
-    await Promise.resolve();
+    await entered.promise;
     controller.abort("cancel");
-    gate.resolve();
     const result = await run;
+    gate.resolve();
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.issue.reason).toBe("transcode-preprocess-cancel");
     expect(files.size).toBe(0);
+  });
+
+  it("必修 B：readSlice 卡住時於 10 秒無進展逾時結束並刪除暫存檔", async () => {
+    vi.useFakeTimers();
+    const original = buildSynthetic8kModel();
+    const readEntered = deferred<void>();
+    const readNever = deferred<Uint8Array[]>();
+    original.video.readSlice = () => {
+      readEntered.resolve();
+      return readNever.promise;
+    };
+    const { storage, files, removed } = createMemoryStorage();
+    const pipe = createFakePipeline();
+    const run = preprocessSource(original, {
+      env: {
+        VideoDecoder: pipe.VideoDecoder,
+        VideoEncoder: pipe.VideoEncoder,
+        storage,
+        now: () => Date.now(),
+      },
+    });
+    await readEntered.promise;
+    await vi.advanceTimersByTimeAsync(PREPROCESS_LIMITS.stallTimeoutMs);
+    const result = await run;
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.issue.reason).toBe("transcode-preprocess");
+    expect(result.issue.detail).toContain("err=preprocess-timeout");
+    expect(files.size).toBe(0);
+    expect(removed).toHaveLength(1);
+  });
+
+  it("必修 B：write 卡住時於 10 秒逾時或使用者取消都立刻結束並刪檔，不會永久卡住", async () => {
+    vi.useFakeTimers();
+    // 情境 1：10 秒逾時
+    {
+      const original = buildSynthetic8kModel();
+      const writeEntered = deferred<void>();
+      const writeGate = deferred<void>();
+      const { storage, files, removed } = createMemoryStorage({
+        writeGateAt: 1,
+        writeGate: writeGate.promise,
+        onWriteEntered: () => writeEntered.resolve(),
+      });
+      const pipe = createFakePipeline();
+      const run = preprocessSource(original, {
+        env: {
+          VideoDecoder: pipe.VideoDecoder,
+          VideoEncoder: pipe.VideoEncoder,
+          storage,
+          now: () => Date.now(),
+        },
+      });
+      await writeEntered.promise;
+      await vi.advanceTimersByTimeAsync(PREPROCESS_LIMITS.stallTimeoutMs);
+      const result = await run;
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.issue.reason).toBe("transcode-preprocess");
+        expect(result.issue.detail).toContain("err=preprocess-timeout");
+      }
+      expect(files.size).toBe(0);
+      expect(removed).toHaveLength(1);
+    }
+
+    // 情境 2：使用者取消
+    {
+      const original = buildSynthetic8kModel();
+      const writeEntered = deferred<void>();
+      const writeGate = deferred<void>();
+      const controller = new AbortController();
+      const { storage, files, removed } = createMemoryStorage({
+        writeGateAt: 1,
+        writeGate: writeGate.promise,
+        onWriteEntered: () => writeEntered.resolve(),
+      });
+      const pipe = createFakePipeline();
+      const run = preprocessSource(original, {
+        signal: controller.signal,
+        env: {
+          VideoDecoder: pipe.VideoDecoder,
+          VideoEncoder: pipe.VideoEncoder,
+          storage,
+          now: () => Date.now(),
+        },
+      });
+      await writeEntered.promise;
+      controller.abort("cancel");
+      const result = await run;
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.issue.reason).toBe("transcode-preprocess-cancel");
+      }
+      expect(files.size).toBe(0);
+      expect(removed).toHaveLength(1);
+    }
+  });
+
+  it("必修 B：close 或 getBlob 卡住逾時後絕不回報 ok=true，並刪除暫存檔", async () => {
+    vi.useFakeTimers();
+    for (const stage of ["close", "getBlob"] as const) {
+      const original = buildSynthetic8kModel();
+      const entered = deferred<void>();
+      const gate = deferred<void>();
+      const { storage, files, removed } = createMemoryStorage(
+        stage === "close"
+          ? { closeGate: gate.promise, onCloseEntered: () => entered.resolve() }
+          : {
+              getBlobGate: gate.promise,
+              onGetBlobEntered: () => entered.resolve(),
+            },
+      );
+      const pipe = createFakePipeline();
+      const run = preprocessSource(original, {
+        env: {
+          VideoDecoder: pipe.VideoDecoder,
+          VideoEncoder: pipe.VideoEncoder,
+          storage,
+          now: () => Date.now(),
+        },
+      });
+      await entered.promise;
+      await vi.advanceTimersByTimeAsync(PREPROCESS_LIMITS.stallTimeoutMs);
+      // 模擬逾時後遲到完成：仍必須是失敗而非 ok=true。
+      gate.resolve();
+      const result = await run;
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.issue.reason).toBe("transcode-preprocess");
+        expect(result.issue.detail).toContain("err=preprocess-timeout");
+      }
+      expect(files.size).toBe(0);
+      expect(removed).toHaveLength(1);
+    }
   });
 });

@@ -109,7 +109,8 @@ export function usePassthroughHost(
         onCancel: () => engine.cancelPreprocess(),
       }
     : null;
-  const playBlocked = p2p && (view.analyzing || view.preprocessing !== null);
+  const playBlocked =
+    p2p && (view.pageHidden || view.analyzing || view.preprocessing !== null);
   return {
     streamSettings,
     preprocess,

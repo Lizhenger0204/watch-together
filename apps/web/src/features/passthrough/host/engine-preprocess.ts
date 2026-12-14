@@ -15,7 +15,7 @@ import type { SourceModel } from "./source-model";
 
 export interface PreprocessHostHooks {
   onPageHide(): void;
-  onPageShowRestore(file: Blob): void;
+  onPageShowRestore(file: Blob | null): void;
 }
 
 export class HostPreprocessGlue {
@@ -40,7 +40,7 @@ export class HostPreprocessGlue {
       const persisted = (event as { persisted?: boolean } | null)?.persisted;
       if (!persisted || !this.hiddenByPagehide) return;
       this.hiddenByPagehide = false;
-      if (this.currentFile) this.hooks.onPageShowRestore(this.currentFile);
+      this.hooks.onPageShowRestore(this.currentFile);
     };
     if (typeof globalThis.addEventListener === "function") {
       globalThis.addEventListener("pagehide", this.pagehideHandler);

@@ -43,7 +43,7 @@ export class PassthroughViewer {
   /** 自己到房主的路徑是 relay 且在第二、三層時的提示資料；否則 null。 */
   getRelay = () => this.relay;
 
-  private setTier(tier: ViewerTier, reason?: string) {
+  private setTier(tier: ViewerTier, reason?: string): boolean {
     const nextReason = tier === "live" ? (reason ?? null) : null;
     const nextPending = tier === "pending" ? (reason ?? null) : null;
     if (
@@ -52,12 +52,13 @@ export class PassthroughViewer {
       this.liveReason === nextReason &&
       this.pendingReason === nextPending
     )
-      return;
+      return false;
     this.tier = tier;
     this.liveReason = nextReason;
     this.pendingReason = nextPending;
     this.refreshRelay();
     this.notify();
+    return true;
   }
 
   private notify() {
@@ -95,11 +96,13 @@ export class PassthroughViewer {
   private addLink(link: ViewerPeerLink) {
     ptLog("viewer link");
     this.session?.destroy();
+    const linkChanged = this.link !== link;
     this.link = link;
     link.onPathChange(() => {
       if (this.link === link && this.refreshRelay()) this.notify();
     });
-    this.setTier("pending");
+    const notified = this.setTier("pending");
+    if (!notified && (linkChanged || this.refreshRelay())) this.notify();
     const session = new ViewerLinkSession(link, {
       video: () => this.video,
       armed: () => this.armed,
@@ -120,7 +123,11 @@ export class PassthroughViewer {
         if (this.session !== session) return;
         this.session = null;
         this.link = null;
-        this.setTier("pending");
+        const didNotify = this.setTier("pending");
+        if (!didNotify) {
+          this.refreshRelay();
+          this.notify();
+        }
       },
       { once: true },
     );
@@ -190,6 +197,7 @@ export class PassthroughViewer {
   destroy() {
     this.session?.destroy();
     this.session = null;
+    this.link = null;
     this.listeners.clear();
   }
 }

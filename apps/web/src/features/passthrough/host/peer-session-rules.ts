@@ -3,7 +3,13 @@
  * （檔案大小上限）。
  */
 import { RELAY_VIDEO_BPS } from "../budget/allocate";
-import { LEAD_BYTES_MIN } from "../protocol/constants";
+import {
+  LEAD_BYTES_MIN,
+  localChunkLimit,
+  negotiatedChunk,
+  PASSTHROUGH_VERSION,
+} from "../protocol/constants";
+import type { HostMessage, ViewerMessage } from "../protocol/messages";
 import type { PeerSource } from "./peer-session-types";
 export const HOST_TIMEOUTS = {
   hello: 5_000,
@@ -62,4 +68,69 @@ export function shouldExtendPositionTimeout(input: {
     (input.entryStart !== undefined &&
       (input.hostMediaTime ?? Infinity) < input.entryStart)
   );
+}
+
+/** 檢查 `hello` 的版本、能力與協商 chunk（附錄 B §4、F §3）。 */
+export function evaluateHello(
+  m: Extract<ViewerMessage, { type: "hello" }>,
+  sctpMaxMessageSize: number | null,
+): { ok: true; chunk: number } | { ok: false; reason: string } {
+  if (m.version !== PASSTHROUGH_VERSION || m.caps.mse === "none")
+    return { ok: false, reason: "caps" };
+  const chunk = negotiatedChunk(localChunkLimit(sctpMaxMessageSize), m.chunk);
+  if (chunk <= 64) return { ok: false, reason: "chunk" };
+  if (!m.caps.h264) return { ok: false, reason: "codec" };
+  return { ok: true, chunk };
+}
+
+export function buildProbeMessage(source: PeerSource): HostMessage {
+  return {
+    type: "probe",
+    config: source.config,
+    video: source.videoMime,
+    ...(source.model.audio ? { audio: source.model.audio.mime } : {}),
+  };
+}
+
+/** 房主單連線的階段逾時與靜默逾時計時器。 */
+export class PeerTimers {
+  private main: unknown = null;
+  private silence: unknown = null;
+
+  constructor(
+    private readonly env: {
+      setTimeout(fn: () => void, ms: number): unknown;
+      clearTimeout(id: unknown): void;
+    },
+    private readonly onTimeout: (reason: string) => void,
+  ) {}
+
+  arm(ms: number, reason: string) {
+    this.disarm();
+    this.main = this.env.setTimeout(
+      () => this.onTimeout(`timeout-${reason}`),
+      ms,
+    );
+  }
+
+  disarm() {
+    this.env.clearTimeout(this.main);
+    this.main = null;
+  }
+
+  armSilence(active: boolean) {
+    this.env.clearTimeout(this.silence);
+    this.silence = active
+      ? this.env.setTimeout(
+          () => this.onTimeout("silent"),
+          HOST_TIMEOUTS.silence,
+        )
+      : null;
+  }
+
+  clearAll() {
+    this.disarm();
+    this.env.clearTimeout(this.silence);
+    this.silence = null;
+  }
 }

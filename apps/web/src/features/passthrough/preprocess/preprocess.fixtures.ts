@@ -106,7 +106,15 @@ export function createMemoryStorage(opts?: {
   failWriteAt?: number;
   writeError?: Error;
   openGate?: Promise<void>;
+  onOpenEntered?: () => void;
   openError?: Error;
+  writeGateAt?: number;
+  writeGate?: Promise<void>;
+  onWriteEntered?: () => void;
+  closeGate?: Promise<void>;
+  onCloseEntered?: () => void;
+  getBlobGate?: Promise<void>;
+  onGetBlobEntered?: () => void;
 }) {
   const files = new Map<string, Uint8Array[]>();
   const removed: string[] = [];
@@ -120,6 +128,7 @@ export function createMemoryStorage(opts?: {
       };
     },
     async openFile(name: string): Promise<PreprocessFileHandle> {
+      opts?.onOpenEntered?.();
       if (opts?.openGate) await opts.openGate;
       if (opts?.openError) throw opts.openError;
       const chunks: Uint8Array[] = [];
@@ -129,6 +138,10 @@ export function createMemoryStorage(opts?: {
         name,
         async write(chunk: Uint8Array) {
           writeCount++;
+          if (opts?.writeGate && (opts.writeGateAt ?? 1) === writeCount) {
+            opts.onWriteEntered?.();
+            await opts.writeGate;
+          }
           if (opts?.failWriteAt && writeCount === opts.failWriteAt) {
             throw (
               opts.writeError ??
@@ -138,12 +151,16 @@ export function createMemoryStorage(opts?: {
           chunks.push(chunk.slice());
         },
         async close() {
+          opts?.onCloseEntered?.();
+          if (opts?.closeGate) await opts.closeGate;
           closed = true;
         },
         async abort() {
           closed = true;
         },
         async getBlob() {
+          opts?.onGetBlobEntered?.();
+          if (opts?.getBlobGate) await opts.getBlobGate;
           if (!closed) throw new Error("not closed");
           return new Blob(chunks as BlobPart[]);
         },
@@ -163,6 +180,7 @@ export function createMemoryStorage(opts?: {
 export function createFakePipeline(opts?: {
   encoderSupported?: boolean;
   decoderProbeGate?: Promise<void>;
+  onDecoderProbeEntered?: () => void;
   decoderProbeResult?: boolean;
   swallowDecodedFrames?: boolean;
   dropOutputIndex?: number;
@@ -197,6 +215,7 @@ export function createFakePipeline(opts?: {
       },
     ) {}
     static async isConfigSupported(config: VideoDecoderConfig) {
+      opts?.onDecoderProbeEntered?.();
       if (opts?.decoderProbeGate) await opts.decoderProbeGate;
       if (opts?.decoderProbeResult !== undefined)
         return { supported: opts.decoderProbeResult };

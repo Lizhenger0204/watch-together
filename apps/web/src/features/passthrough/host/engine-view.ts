@@ -16,6 +16,8 @@ export interface PreprocessedInfo {
 }
 
 export interface PassthroughHostView {
+  /** 頁面已因 `pagehide` 隱藏，待 `pageshow` 恢復並重新判斷前不可開播（§4、§5）。 */
+  pageHidden: boolean;
   /** 片源分析中。 */
   analyzing: boolean;
   /** 開播前預處理進度（docs/specs/passthrough-preprocess.md）；未預處理時 null。 */
@@ -60,6 +62,7 @@ export type PassthroughHostEnv = HostStateEnv & {
 
 export function initialHostView(): PassthroughHostView {
   return {
+    pageHidden: false,
     analyzing: false,
     preprocessing: null,
     preprocessed: null,

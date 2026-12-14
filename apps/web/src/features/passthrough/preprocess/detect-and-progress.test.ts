@@ -358,4 +358,41 @@ describe("預處理尺寸、設定、進度估算與 OPFS／Web Locks 保護（�
     expect(dirFiles.size).toBe(0);
     expect(heldLocks.size).toBe(0);
   });
+
+  it("Web Locks request 被拒絕時不開檔並安全失敗，preprocessSource 回報 transcode-preprocess", async () => {
+    const { storage, dirFiles } = fakeOpfsAndLocks();
+    const deniedLocks: LockManagerLike = {
+      request() {
+        return Promise.reject(new DOMException("denied", "SecurityError"));
+      },
+    };
+    const store = browserPreprocessStorage({ storage, locks: deniedLocks });
+    await expect(store.openFile("denied.avc")).rejects.toMatchObject({
+      name: "SecurityError",
+    });
+    expect(dirFiles.size).toBe(0);
+    const { preprocessSource } = await import("./runner");
+    const { buildSynthetic8kModel, createFakePipeline } =
+      await import("./preprocess.fixtures");
+    const pipe = createFakePipeline();
+    const res = await preprocessSource(buildSynthetic8kModel(), {
+      env: {
+        VideoDecoder: pipe.VideoDecoder,
+        VideoEncoder: pipe.VideoEncoder,
+        storage: store,
+        now: () => 0,
+      },
+    });
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.issue.reason).toBe("transcode-preprocess");
+    expect(dirFiles.size).toBe(0);
+  });
+
+  it("缺少 Web Locks API 時啟動清理不刪任何檔案", async () => {
+    const { storage, dirFiles } = fakeOpfsAndLocks();
+    dirFiles.set("keep.avc", [Uint8Array.of(9, 8, 7)]);
+    const store = browserPreprocessStorage({ storage, locks: undefined });
+    await cleanupPreprocessStorage(store);
+    expect(dirFiles.has("keep.avc")).toBe(true);
+  });
 });

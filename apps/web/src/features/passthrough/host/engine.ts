@@ -162,7 +162,11 @@ export class PassthroughHost {
   }
 
   private isBusySource(): boolean {
-    return this.view.analyzing || this.view.preprocessing !== null;
+    return (
+      this.view.pageHidden ||
+      this.view.analyzing ||
+      this.view.preprocessing !== null
+    );
   }
 
   private liveReason(): string {
@@ -173,13 +177,15 @@ export class PassthroughHost {
       : "no-source";
   }
 
-  /** `pagehide` 比照清除片源：停止處理、停掉依賴 4K 版本的試轉與供片、盡力刪檔（§5）。 */
+  /** `pagehide` 比照清除片源：停止處理、停掉依賴 4K 版本的試轉與供片、盡力刪檔，並標記隱藏阻止開播（§4、§5）。 */
   private handlePageHide() {
     this.fileToken++;
     this.preprocessGlue.clear("pagehide");
     this.model = null;
     this.transcode.setSource(null);
+    for (const session of this.sessions.values()) session.beginSourceSwitch();
     this.update({
+      pageHidden: true,
       analyzing: false,
       preprocessing: null,
       preprocessed: null,
@@ -222,7 +228,12 @@ export class PassthroughHost {
     this.preprocessGlue.clear("replace");
     this.model = null;
     // 分析中不要把收看者推到第三層（applySource 在分析中遇到 null 會略過）。
+    // 換片當下立即停用舊握手與計時器，避免長探測期間舊 ready／position 逾時誤降層（§4）。
+    if (file) {
+      for (const session of this.sessions.values()) session.beginSourceSwitch();
+    }
     this.update({
+      pageHidden: false,
       analyzing: !!file,
       preprocessing: null,
       preprocessed: null,

@@ -413,52 +413,95 @@ describe("PassthroughHost／Viewer／HostSession 預處理整合（§3–§7）"
     }
   });
 
-  it("收看端 PassthroughViewer 收到 pending/transcode-preprocess 時退出轉碼並回報等待原因", () => {
-    const viewer = new PassthroughViewer();
-    let onDataChannel!: (ch: unknown) => void;
-    const closed = new AbortController();
-    viewer.hook.onPeerLink({
-      hostId: "host",
-      sctpMaxMessageSize: 65536,
-      closed: closed.signal,
-      path: () => "direct",
-      getStats: async () => new Map() as unknown as RTCStatsReport,
-      onPathChange: () => () => {},
-      onDataChannel: (cb) => {
-        onDataChannel = cb as (ch: unknown) => void;
-        return () => {};
+  it("收看端 PassthroughViewer 在轉碼中收到換片 pending/transcode-preprocess 時退出轉碼並回報等待原因", () => {
+    vi.stubGlobal(
+      "MediaSource",
+      class extends EventTarget {
+        readyState = "closed";
+        static isTypeSupported = () => true;
       },
-    });
-    expect(viewer.hasLink()).toBe(true);
-    const channel: {
-      label: string;
-      readyState: string;
-      bufferedAmount: number;
-      bufferedAmountLowThreshold: number;
-      onmessage: ((ev: { data: string }) => void) | null;
-      send: () => void;
-      close: () => void;
-    } = {
-      label: "pt-ctl",
-      readyState: "open",
-      bufferedAmount: 0,
-      bufferedAmountLowThreshold: 0,
-      onmessage: null,
-      send() {},
-      close() {},
-    };
-    onDataChannel(channel);
-    channel.onmessage?.({
-      data: JSON.stringify({
-        type: "config",
-        config: 0,
-        tier: "pending",
-        reason: "transcode-preprocess",
-      }),
-    });
-    expect(viewer.getTier()).toBe("pending");
-    expect(viewer.getPendingReason()).toBe("transcode-preprocess");
-    viewer.destroy();
+    );
+    const createUrl = vi
+      .spyOn(URL, "createObjectURL")
+      .mockReturnValue("blob:fake-mse");
+    const revokeUrl = vi
+      .spyOn(URL, "revokeObjectURL")
+      .mockImplementation(() => {});
+    const viewer = new PassthroughViewer();
+    try {
+      let onDataChannel!: (ch: unknown) => void;
+      const closed = new AbortController();
+      viewer.hook.onPeerLink({
+        hostId: "host",
+        sctpMaxMessageSize: 65536,
+        closed: closed.signal,
+        path: () => "direct",
+        getStats: async () => new Map() as unknown as RTCStatsReport,
+        onPathChange: () => () => {},
+        onDataChannel: (cb) => {
+          onDataChannel = cb as (ch: unknown) => void;
+          return () => {};
+        },
+      });
+      expect(viewer.hasLink()).toBe(true);
+      const channel: {
+        label: string;
+        readyState: string;
+        bufferedAmount: number;
+        bufferedAmountLowThreshold: number;
+        onmessage: ((ev: { data: string }) => void) | null;
+        send: () => void;
+        close: () => void;
+      } = {
+        label: "pt-ctl",
+        readyState: "open",
+        bufferedAmount: 0,
+        bufferedAmountLowThreshold: 0,
+        onmessage: null,
+        send() {},
+        close() {},
+      };
+      onDataChannel(channel);
+      // 先進入第二層轉碼播放，再模擬房主換片進預處理送出 pending。
+      channel.onmessage?.({
+        data: JSON.stringify({
+          type: "config",
+          config: 1,
+          tier: "transcode",
+          chunk: 65536,
+          video: {
+            mime: 'video/mp4; codecs="avc1.640028"',
+            init: { size: 512, pieces: ["0".repeat(64)] },
+          },
+          offset: 0,
+          start: 0,
+          end: 10,
+          bitrate: 5_000_000,
+          frame: 1 / 24,
+          lastFrame: 1 / 24,
+          segments: 5,
+        }),
+      });
+      expect(viewer.getTier()).toBe("transcode");
+      expect(viewer.getPendingReason()).toBeNull();
+
+      channel.onmessage?.({
+        data: JSON.stringify({
+          type: "config",
+          config: 0,
+          tier: "pending",
+          reason: "transcode-preprocess",
+        }),
+      });
+      expect(viewer.getTier()).toBe("pending");
+      expect(viewer.getPendingReason()).toBe("transcode-preprocess");
+      expect(revokeUrl).toHaveBeenCalledWith("blob:fake-mse");
+    } finally {
+      viewer.destroy();
+      createUrl.mockRestore();
+      revokeUrl.mockRestore();
+      vi.unstubAllGlobals();
+    }
   });
 
   it("HostSession 在探測中與預處理中延後既有開播意圖，結束後才執行 startLive", async () => {

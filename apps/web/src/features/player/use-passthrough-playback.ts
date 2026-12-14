@@ -9,6 +9,21 @@ import type {
   PassthroughViewer,
   RelayInfo,
 } from "../passthrough/viewer/engine";
+import type { ViewerTier } from "../passthrough/viewer/link-session";
+
+/** 依收看端層級與等待原因決定是否交由 MSE／擋住 WebRTC（passthrough-preprocess.md §4）。 */
+export function derivePlaybackGate(
+  tier: ViewerTier,
+  pendingReason: string | null,
+): { passthrough: boolean; waitingPreprocess: boolean; holdWebRTC: boolean } {
+  const passthrough = tier === "transcode";
+  const waitingPreprocess =
+    tier === "pending" && pendingReason === "transcode-preprocess";
+  // 只在第二層或明確收到預處理等待（config.tier='pending', reason='transcode-preprocess'）時擋 WebRTC；
+  // 一般片源尚未開啟 pt-ctl 或一般握手期間仍照常掛載 WebRTC（passthrough-preprocess.md §4）。
+  const holdWebRTC = passthrough || waitingPreprocess;
+  return { passthrough, waitingPreprocess, holdWebRTC };
+}
 
 /**
  * 第二層時將播放器交給 MSE，第三層則接上即時轉播的 MediaStream。
@@ -39,11 +54,10 @@ export function usePassthroughPlayback(
     engine.subscribe,
     engine.getPendingReason,
   );
-  const hasLink = useSyncExternalStore(engine.subscribe, engine.hasLink);
-  const passthrough = tier === "transcode";
-  const waitingPreprocess =
-    tier === "pending" && pendingReason === "transcode-preprocess";
-  const holdWebRTC = passthrough || (hasLink && tier === "pending");
+  const { passthrough, waitingPreprocess, holdWebRTC } = derivePlaybackGate(
+    tier,
+    pendingReason,
+  );
   useEffect(() => {
     engine.attachVideo(videoRef.current);
     return () => engine.attachVideo(null);

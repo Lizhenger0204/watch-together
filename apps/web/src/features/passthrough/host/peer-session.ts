@@ -8,11 +8,6 @@
 import { ptLog } from "../protocol/debug";
 import type { HostPeerLink } from "../../transport";
 import {
-  localChunkLimit,
-  negotiatedChunk,
-  PASSTHROUGH_VERSION,
-} from "../protocol/constants";
-import {
   type HostMessage,
   type StateMessage,
   type StatusMessage,
@@ -33,8 +28,11 @@ import type { RoomTarget } from "./source-quality";
 import type { PeerEnv, PeerSource } from "./peer-session-types";
 export type { PeerEnv, PeerSource } from "./peer-session-types";
 import {
+  buildProbeMessage,
+  evaluateHello,
   gateOpenFor,
   HOST_TIMEOUTS,
+  PeerTimers,
   PERMANENT_LIVE,
   type Phase,
   relayTranscodeOk,
@@ -46,8 +44,7 @@ export class HostPeerSession {
   private phase: Phase = "hello";
   private source: PeerSource | null | undefined;
   private chunk = 0;
-  private timer: unknown = null;
-  private silenceTimer: unknown = null;
+  private readonly timers: PeerTimers;
   private readonly data: HostPeerData;
   private epoch = -1;
   private position: Extract<HostMessage, { type: "position" }> | null = null;
@@ -60,6 +57,8 @@ export class HostPeerSession {
   private liveReason = "no-source";
   /** 進入分析／預處理等待時通知收看端的原因（例如 `transcode-preprocess`）。 */
   private waitingReason: string | null = null;
+  /** 每次進入或離開 `serving` 都遞增，隔離前一個世代遲到的 `setMediaPaused(true)` 失敗。 */
+  private servingGen = 0;
   private readonly control: HostControlChannel;
   private readonly unsubscribePath: () => void;
 
@@ -67,6 +66,7 @@ export class HostPeerSession {
     readonly link: HostPeerLink,
     private readonly env: PeerEnv,
   ) {
+    this.timers = new PeerTimers(env, (reason) => this.fallback(reason));
     this.data = new HostPeerData(
       link,
       env,
@@ -150,6 +150,20 @@ export class HostPeerSession {
     this.probe();
   }
 
+  /** 換片當下立即停用舊握手與計時器，保留資料頻道供合規收尾與畫質檢查（passthrough-preprocess.md §4）。 */
+  beginSourceSwitch() {
+    if (this.phase === "closed" || this.phase === "live") return;
+    this.servingGen++;
+    if (this.phase === "hello") {
+      this.source = undefined;
+      return;
+    }
+    this.clearTimers();
+    this.source = undefined;
+    this.resetForProbe(false);
+    this.phase = "probe";
+  }
+
   /** 換片進入分析或預處理：立刻停止舊握手、資料頻道與所有逾時計時器，進入等待（passthrough-preprocess.md §4）。 */
   enterWaiting(reason?: string) {
     if (this.phase === "closed") return;
@@ -200,6 +214,7 @@ export class HostPeerSession {
   }
 
   private resetForProbe(closeData = false) {
+    this.servingGen++;
     if (closeData) this.data.close();
     else this.drainData();
     this.epoch = -1;
@@ -210,9 +225,7 @@ export class HostPeerSession {
   }
 
   private clearTimers() {
-    this.disarm();
-    this.env.clearTimeout(this.silenceTimer);
-    this.silenceTimer = null;
+    this.timers.clearAll();
   }
 
   private sendPending(reason: string) {
@@ -231,6 +244,7 @@ export class HostPeerSession {
   close() {
     if (this.phase === "closed") return;
     this.phase = "closed";
+    this.servingGen++;
     this.clearTimers();
     this.unsubscribePath();
     this.data.close();
@@ -243,25 +257,17 @@ export class HostPeerSession {
   }
 
   private arm(ms: number, reason: string) {
-    this.env.clearTimeout(this.timer);
-    this.timer = this.env.setTimeout(
-      () => this.fallback(`timeout-${reason}`),
-      ms,
-    );
+    this.timers.arm(ms, reason);
   }
 
   private disarm() {
-    this.env.clearTimeout(this.timer);
-    this.timer = null;
+    this.timers.disarm();
   }
 
   private heard() {
-    this.env.clearTimeout(this.silenceTimer);
-    if (this.link.mediaPaused)
-      this.silenceTimer = this.env.setTimeout(
-        () => this.fallback("silent"),
-        HOST_TIMEOUTS.silence,
-      );
+    this.timers.armSilence(
+      this.phase === "serving" && this.source != null && this.link.mediaPaused,
+    );
   }
 
   private onControlMessage(message: ViewerMessage) {
@@ -281,16 +287,11 @@ export class HostPeerSession {
   private handle(m: ViewerMessage) {
     if (m.type !== "status") ptLog("host recv", m.type, this.phase);
     switch (m.type) {
-      case "hello":
+      case "hello": {
         if (this.phase !== "hello") return this.fallback("protocol");
-        if (m.version !== PASSTHROUGH_VERSION || m.caps.mse === "none")
-          return this.fallback("caps");
-        this.chunk = negotiatedChunk(
-          localChunkLimit(this.link.sctpMaxMessageSize),
-          m.chunk,
-        );
-        if (this.chunk <= 64) return this.fallback("chunk");
-        if (!m.caps.h264) return this.fallback("codec");
+        const checked = evaluateHello(m, this.link.sctpMaxMessageSize);
+        if (!checked.ok) return this.fallback(checked.reason);
+        this.chunk = checked.chunk;
         if (this.source === null) return this.fallback(this.liveReason);
         if (this.source === undefined) {
           this.disarm();
@@ -299,6 +300,7 @@ export class HostPeerSession {
           return;
         }
         return this.probe();
+      }
       case "probeResult":
         if (this.phase !== "probe" || m.config !== this.source?.config) return;
         if (!m.video || (this.source.model.audio && !m.audio))
@@ -375,12 +377,7 @@ export class HostPeerSession {
   private probe() {
     const source = this.source!;
     this.phase = "probe";
-    this.send({
-      type: "probe",
-      config: source.config,
-      video: source.videoMime,
-      ...(source.model.audio ? { audio: source.model.audio.mime } : {}),
-    });
+    this.send(buildProbeMessage(source));
     this.arm(HOST_TIMEOUTS.probe, "probe");
   }
 
@@ -555,7 +552,11 @@ export class HostPeerSession {
     if (refill) this.env.onChange?.();
     if (this.phase === "ready") {
       this.phase = "serving";
-      void this.link.setMediaPaused(true).catch(() => this.fallback("pause"));
+      const gen = ++this.servingGen;
+      void this.link.setMediaPaused(true).catch(() => {
+        if (this.servingGen === gen && this.phase === "serving")
+          this.fallback("pause");
+      });
       this.env.onTier(this.link.memberId, "transcode");
     }
     this.heard();
@@ -586,6 +587,7 @@ export class HostPeerSession {
     if (this.phase === "live" || this.phase === "closed") return;
     ptLog("host fallback", reason, this.phase);
     this.phase = "live";
+    this.servingGen++;
     this.liveReason = reason;
     if (PERMANENT_LIVE.has(reason) || reason.startsWith("protocol"))
       this.permanentLive = true;

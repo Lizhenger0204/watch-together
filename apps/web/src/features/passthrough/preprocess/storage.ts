@@ -66,16 +66,35 @@ async function acquireFileLock(
   const held = new Promise<void>((resolve) => {
     release = resolve;
   });
-  let acquired!: () => void;
-  const ready = new Promise<void>((resolve) => {
-    acquired = resolve;
+  let settle!: (ok: boolean, error?: unknown) => void;
+  const ready = new Promise<void>((resolve, reject) => {
+    let done = false;
+    settle = (ok, error) => {
+      if (done) return;
+      done = true;
+      if (ok) resolve();
+      else reject(error);
+    };
   });
-  void locks
-    .request(`${PREPROCESS_LOCK_PREFIX}${name}`, () => {
-      acquired();
+  let request: Promise<unknown>;
+  try {
+    request = locks.request(`${PREPROCESS_LOCK_PREFIX}${name}`, (lock) => {
+      if (!lock) {
+        settle(false, new TranscodeError("error", "preprocess-storage"));
+        return;
+      }
+      settle(true);
       return held;
-    })
-    .catch(() => acquired());
+    });
+  } catch (error) {
+    throw error instanceof Error
+      ? error
+      : new TranscodeError("error", "preprocess-storage");
+  }
+  void request.then(
+    () => settle(false, new TranscodeError("error", "preprocess-storage")),
+    (error) => settle(false, error),
+  );
   await ready;
   let released = false;
   return () => {
@@ -185,36 +204,31 @@ export function browserPreprocessStorage(opts?: {
       };
     },
     async cleanupAll() {
-      if (!storage || typeof storage.getDirectory !== "function") return;
+      if (
+        !storage ||
+        typeof storage.getDirectory !== "function" ||
+        !locks ||
+        typeof locks.request !== "function"
+      )
+        return;
       try {
         const root = (await storage.getDirectory()) as OpfsDirectory;
         const dir = (await root.getDirectoryHandle(PREPROCESS_DIR, {
           create: false,
         })) as OpfsDirectory;
         const names = await listEntryNames(dir);
-        if (!names) {
-          if (!locks || typeof locks.request !== "function") {
-            await root
-              .removeEntry(PREPROCESS_DIR, { recursive: true })
-              .catch(() => {});
-          }
-          return;
-        }
+        if (!names) return;
         for (const name of names) {
-          if (locks && typeof locks.request === "function") {
-            await locks
-              .request(
-                `${PREPROCESS_LOCK_PREFIX}${name}`,
-                { ifAvailable: true },
-                async (lock) => {
-                  if (!lock) return;
-                  await dir.removeEntry(name).catch(() => {});
-                },
-              )
-              .catch(() => {});
-          } else {
-            await dir.removeEntry(name).catch(() => {});
-          }
+          await locks
+            .request(
+              `${PREPROCESS_LOCK_PREFIX}${name}`,
+              { ifAvailable: true },
+              async (lock) => {
+                if (!lock) return;
+                await dir.removeEntry(name).catch(() => {});
+              },
+            )
+            .catch(() => {});
         }
       } catch {
         // 目錄不存在或不支援 OPFS 時略過。

@@ -415,7 +415,7 @@ export class HostSession extends HostSessionFlows {
   private passthroughBlocking(): boolean {
     if (this.mode !== "p2p") return false;
     const v = this.passthrough.getView();
-    return v.analyzing || v.preprocessing !== null;
+    return v.pageHidden || v.analyzing || v.preprocessing !== null;
   }
 
   protected sourceReady() {

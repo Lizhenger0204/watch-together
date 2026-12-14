@@ -11,7 +11,6 @@ import {
 import type { SourceModel } from "../host/source-model";
 import { ptLog } from "../protocol/debug";
 import { errorCode, TranscodeError } from "../transcode/codec-setup";
-import type { TranscodeIssue } from "../transcode/manager";
 import { copyDescription } from "../transcode/slot-encoder-config";
 import {
   buildPreprocessEncoderConfig,
@@ -19,16 +18,30 @@ import {
   preprocessOutputSize,
   probePreprocessDecoder,
   probePreprocessEncoder,
-  sourceCodecString,
   sourceVideoBytes,
 } from "./detect";
 import { ProgressEstimator, type PreprocessProgress } from "./progress";
 import {
-  browserPreprocessStorage,
+  ABORTED,
+  failPreprocessIssue as failIssue,
+  formatPreprocessDetail as formatDetail,
+  mib,
+  PREPROCESS_LIMITS,
+  raceAbort,
+  resolvePreprocessEnv,
+  STOPPED,
+  type PreprocessEnv,
+  type PreprocessResult,
+} from "./runner-support";
+export {
+  PREPROCESS_LIMITS,
+  type PreprocessEnv,
+  type PreprocessResult,
+} from "./runner-support";
+import {
   checkPreprocessQuota,
   createPreprocessFileName,
   type PreprocessFileHandle,
-  type PreprocessStorage,
 } from "./storage";
 import {
   buildPreprocessedModel,
@@ -40,84 +53,6 @@ import {
   type PreprocessChunkRecord,
   type PreprocessOutputMeta,
 } from "./track";
-
-export const PREPROCESS_LIMITS = {
-  decodeQueue: 8,
-  encodeQueue: 8,
-  pendingFrames: 32,
-  writeBacklog: 16,
-  readBatch: 64,
-  stallTimeoutMs: 10_000,
-  progressIntervalMs: 250,
-} as const;
-
-export interface PreprocessEnv {
-  VideoDecoder: typeof VideoDecoder;
-  VideoEncoder: typeof VideoEncoder;
-  storage: PreprocessStorage;
-  now(): number;
-  setTimeout(fn: () => void, ms: number): unknown;
-  clearTimeout(id: unknown): void;
-}
-
-export type PreprocessResult =
-  | {
-      ok: true;
-      model: SourceModel;
-      width: number;
-      height: number;
-      dispose: () => Promise<void>;
-    }
-  | {
-      ok: false;
-      issue: TranscodeIssue;
-    };
-
-function browserPreprocessEnv(): PreprocessEnv {
-  const g = globalThis as Partial<{
-    VideoDecoder: typeof VideoDecoder;
-    VideoEncoder: typeof VideoEncoder;
-  }>;
-  if (!g.VideoDecoder) throw new TranscodeError("decoder", "missing-api");
-  if (!g.VideoEncoder) throw new TranscodeError("encoder", "missing-api");
-  return {
-    VideoDecoder: g.VideoDecoder,
-    VideoEncoder: g.VideoEncoder,
-    storage: browserPreprocessStorage(),
-    now: () => performance.now(),
-    setTimeout: (fn, ms) => setTimeout(fn, ms),
-    clearTimeout: (id) => clearTimeout(id as ReturnType<typeof setTimeout>),
-  };
-}
-
-function formatDetail(
-  model: SourceModel,
-  width: number,
-  height: number,
-  extra?: string,
-): string {
-  const codec = sourceCodecString(model) ?? "?";
-  const entry = model.video.entry;
-  const from = entry.kind === "video" ? `${entry.width}x${entry.height}` : "?";
-  const parts = [`${codec} ${from}→${width}x${height}`];
-  if (extra) parts.push(extra);
-  return parts.join(" ").slice(0, 200);
-}
-
-function failIssue(
-  reason:
-    | "transcode-preprocess"
-    | "transcode-preprocess-quota"
-    | "transcode-preprocess-cancel",
-  detail: string,
-): PreprocessResult {
-  ptLog("preprocess fail", reason, detail);
-  return { ok: false, issue: { reason, detail } };
-}
-
-function mib(bytes: number): number {
-  return Math.ceil(bytes / (1024 * 1024));
-}
 
 export async function preprocessSource(
   original: SourceModel,
@@ -151,19 +86,7 @@ export async function preprocessSource(
 
   let env: PreprocessEnv;
   try {
-    env =
-      opts.env?.VideoDecoder && opts.env?.VideoEncoder
-        ? {
-            VideoDecoder: opts.env.VideoDecoder,
-            VideoEncoder: opts.env.VideoEncoder,
-            storage: opts.env.storage ?? browserPreprocessStorage(),
-            now: opts.env.now ?? (() => performance.now()),
-            setTimeout: opts.env.setTimeout ?? ((fn, ms) => setTimeout(fn, ms)),
-            clearTimeout:
-              opts.env.clearTimeout ??
-              ((id) => clearTimeout(id as ReturnType<typeof setTimeout>)),
-          }
-        : { ...browserPreprocessEnv(), ...opts.env };
+    env = resolvePreprocessEnv(opts.env);
   } catch (error) {
     if (signal?.aborted) return abortedResult();
     return failIssue(
@@ -173,8 +96,11 @@ export async function preprocessSource(
   }
 
   const videoBytes = sourceVideoBytes(original);
-  const quota = await checkPreprocessQuota(env.storage, videoBytes);
-  if (signal?.aborted) return abortedResult();
+  const quota = await raceAbort(
+    checkPreprocessQuota(env.storage, videoBytes),
+    signal,
+  );
+  if (quota === ABORTED || signal?.aborted) return abortedResult();
   if (!quota.ok) {
     return failIssue(
       "transcode-preprocess-quota",
@@ -187,11 +113,11 @@ export async function preprocessSource(
     );
   }
 
-  const decoderConfig = await probePreprocessDecoder(
-    env.VideoDecoder,
-    original,
+  const decoderConfig = await raceAbort(
+    probePreprocessDecoder(env.VideoDecoder, original),
+    signal,
   );
-  if (signal?.aborted) return abortedResult();
+  if (decoderConfig === ABORTED || signal?.aborted) return abortedResult();
   if (!decoderConfig) {
     return failIssue(
       "transcode-preprocess",
@@ -199,11 +125,11 @@ export async function preprocessSource(
     );
   }
   const encoderConfig = buildPreprocessEncoderConfig(original);
-  const encoderOk = await probePreprocessEncoder(
-    env.VideoEncoder,
-    encoderConfig,
+  const encoderOk = await raceAbort(
+    probePreprocessEncoder(env.VideoEncoder, encoderConfig),
+    signal,
   );
-  if (signal?.aborted) return abortedResult();
+  if (encoderOk === ABORTED || signal?.aborted) return abortedResult();
   if (!encoderOk) {
     return failIssue(
       "transcode-preprocess",
@@ -212,8 +138,17 @@ export async function preprocessSource(
   }
 
   let file: PreprocessFileHandle;
+  const openPromise = env.storage.openFile(createPreprocessFileName());
   try {
-    file = await env.storage.openFile(createPreprocessFileName());
+    const opened = await raceAbort(openPromise, signal);
+    if (opened === ABORTED || signal?.aborted) {
+      void openPromise.then(
+        (late) => late.remove().catch(() => {}),
+        () => {},
+      );
+      return abortedResult();
+    }
+    file = opened;
   } catch (error) {
     if (signal?.aborted) return abortedResult();
     return failIssue(
@@ -274,6 +209,18 @@ export async function preprocessSource(
   let fault: unknown = null;
   let finished = false;
   let stallTimer: unknown = null;
+  let triggerStop!: () => void;
+  const stopPromise = new Promise<typeof STOPPED>((resolve) => {
+    triggerStop = () => resolve(STOPPED);
+  });
+  const raceStop = <T>(promise: Promise<T>): Promise<T | typeof STOPPED> => {
+    if (fault || signal?.aborted || finished) {
+      void promise.catch(() => {});
+      return Promise.resolve(STOPPED);
+    }
+    void promise.catch(() => {});
+    return Promise.race([promise, stopPromise]);
+  };
   const clearStallTimer = () => {
     if (stallTimer !== null) {
       env.clearTimeout(stallTimer);
@@ -303,8 +250,10 @@ export async function preprocessSource(
   };
 
   const setFault = (error: unknown) => {
+    if (finished) return;
     fault ??= error;
     clearStallTimer();
+    triggerStop();
     wake();
   };
 
@@ -334,6 +283,7 @@ export async function preprocessSource(
   const onAbort = () => {
     clearStallTimer();
     closeCodecsAndPending();
+    triggerStop();
     wake();
   };
   signal?.addEventListener("abort", onAbort, { once: true });
@@ -424,9 +374,10 @@ export async function preprocessSource(
 
         writeBacklog++;
         writeChain = writeChain
-          .then(() => {
-            if (fault || signal?.aborted) return;
-            return file.write(buf);
+          .then(async () => {
+            if (fault || signal?.aborted || finished) return;
+            await file.write(buf);
+            if (!fault && !signal?.aborted && !finished) touchProgress();
           })
           .catch(setFault)
           .finally(() => {
@@ -507,8 +458,8 @@ export async function preprocessSource(
         PREPROCESS_LIMITS.readBatch,
         totalSamples - fed,
       );
-      const batch = await original.video.readSlice(fed, batchCount);
-      if (fault || signal?.aborted) break;
+      const batch = await raceStop(original.video.readSlice(fed, batchCount));
+      if (batch === STOPPED || fault || signal?.aborted) break;
       for (let i = 0; i < batch.length; i++) {
         while (
           !fault &&
@@ -534,20 +485,29 @@ export async function preprocessSource(
       }
     }
 
-    if (!fault && !signal?.aborted) await decoder.flush();
+    if (!fault && !signal?.aborted) await raceStop(decoder.flush());
     allDecoded = true;
     wake();
-    await consumer;
-    if (!fault && !signal?.aborted) await encoder.flush();
-    await writeChain;
+    await raceStop(consumer);
+    if (!fault && !signal?.aborted) await raceStop(encoder.flush());
+    if (!fault && !signal?.aborted) await raceStop(writeChain);
 
     if (signal?.aborted) return abortedResult();
     if (fault) throw fault;
 
-    await file.close();
+    touchProgress();
+    const closed = await raceStop(file.close());
     if (signal?.aborted) return abortedResult();
-    const blob = await file.getBlob();
+    if (fault) throw fault;
+    if (closed === STOPPED)
+      throw new TranscodeError("error", "preprocess-timeout");
+
+    touchProgress();
+    const blob = await raceStop(file.getBlob());
     if (signal?.aborted) return abortedResult();
+    if (fault) throw fault;
+    if (blob === STOPPED)
+      throw new TranscodeError("error", "preprocess-timeout");
 
     const model = buildPreprocessedModel(original, {
       records,
@@ -558,6 +518,8 @@ export async function preprocessSource(
       height,
       sourceFrameColor,
     });
+    if (signal?.aborted) return abortedResult();
+    if (fault) throw fault;
     if (!model) {
       return failIssue(
         "transcode-preprocess",
@@ -599,7 +561,7 @@ export async function preprocessSource(
     signal?.removeEventListener("abort", onAbort);
     closeCodecsAndPending();
     if (!succeeded) {
-      await writeChain.catch(() => {});
+      // 不等待可能卡死的 writeChain，直接獨立移除暫存檔讓逾時／取消立即完成並回收空間。
       await file.remove().catch(() => {});
     }
   }
