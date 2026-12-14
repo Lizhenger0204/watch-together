@@ -81,16 +81,23 @@ async function supported<C>(api: Probe<C>, configs: C[]): Promise<C[]> {
   return out;
 }
 
+/** 允許軟體解碼退路的最大片源像素數（4K DCI；超過只探測硬體解碼，docs/specs/passthrough-transcode-decode.md BUG-016 第二次）。 */
+export const SOFTWARE_DECODE_MAX_PIXELS = 4096 * 2160;
+
 export async function pickDecoders(
   api: Probe<VideoDecoderConfig> | undefined,
   base: VideoDecoderConfig,
+  hardwareOnly = false,
 ): Promise<VideoDecoderConfig[]> {
   if (!api) throw new TranscodeError("decoder", "missing-api");
-  const choices = await supported(api, [
-    { ...base, hardwareAcceleration: "prefer-hardware" },
-    { ...base, hardwareAcceleration: "prefer-software" },
-    { ...base, hardwareAcceleration: "no-preference" },
-  ]);
+  const candidates: VideoDecoderConfig[] = hardwareOnly
+    ? [{ ...base, hardwareAcceleration: "prefer-hardware" }]
+    : [
+        { ...base, hardwareAcceleration: "prefer-hardware" },
+        { ...base, hardwareAcceleration: "prefer-software" },
+        { ...base, hardwareAcceleration: "no-preference" },
+      ];
+  const choices = await supported(api, candidates);
   if (!choices[0]) throw new TranscodeError("decoder", "unsupported-config");
   return choices;
 }

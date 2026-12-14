@@ -49,15 +49,15 @@ describe("SlotEncoder 解碼器退回與探測尺寸（BUG-016）", () => {
     }
   });
 
-  it("瀏覽器依尺寸在探測時排除硬體設定後，直接用軟體設定且診斷只記 software", async () => {
+  it("4K 以下片源在探測時依尺寸排除硬體設定後，直接用軟體設定且診斷只記 software", async () => {
     const model = await testSourceModel();
     if (model.video.entry.kind !== "video") throw new Error("no video");
-    model.video.entry.width = 7680;
-    model.video.entry.height = 4320;
+    model.video.entry.width = 3840;
+    model.video.entry.height = 2160;
     const { codecs, decoderStarted, decoderConfigured } = fakeCodecs({
       decoderSupported: (config) =>
         config.hardwareAcceleration !== "prefer-hardware" ||
-        (config.codedWidth ?? 0) <= 4096,
+        (config.codedWidth ?? 0) <= 1920,
     });
     const encoder = new SlotEncoder(model, target, codecs);
     try {
@@ -65,8 +65,8 @@ describe("SlotEncoder 解碼器退回與探測尺寸（BUG-016）", () => {
       expect(slot.frames.length).toBeGreaterThan(0);
       expect(decoderStarted).toEqual(["prefer-software"]);
       expect(decoderConfigured[0]).toMatchObject({
-        codedWidth: 7680,
-        codedHeight: 4320,
+        codedWidth: 3840,
+        codedHeight: 2160,
       });
       expect(encoder.acceleration).toMatchObject({
         decoder: "software",

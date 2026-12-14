@@ -24,6 +24,7 @@ import {
   accelName,
   errorCode,
   pickEncoders,
+  SOFTWARE_DECODE_MAX_PIXELS,
   TranscodeError,
   type Acceleration,
   type BitrateControl,
@@ -230,6 +231,7 @@ export class SlotEncoder {
           codedHeight: entry.height,
         },
         decoderColorSpace(entry),
+        entry.width * entry.height > SOFTWARE_DECODE_MAX_PIXELS,
       );
       this.ensureOpen();
       const encoderCandidates = await pickEncoders(

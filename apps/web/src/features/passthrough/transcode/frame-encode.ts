@@ -28,12 +28,13 @@ export async function pickDecodersWithColor(
   api: Parameters<typeof pickDecoders>[0],
   base: VideoDecoderConfig,
   colorSpace: VideoColorSpaceInit | undefined,
+  hardwareOnly = false,
 ): Promise<VideoDecoderConfig[]> {
-  if (!colorSpace) return pickDecoders(api, base);
+  if (!colorSpace) return pickDecoders(api, base, hardwareOnly);
   try {
-    return await pickDecoders(api, { ...base, colorSpace });
+    return await pickDecoders(api, { ...base, colorSpace }, hardwareOnly);
   } catch {
-    return pickDecoders(api, base);
+    return pickDecoders(api, base, hardwareOnly);
   }
 }
 
