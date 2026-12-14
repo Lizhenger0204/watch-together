@@ -294,7 +294,7 @@ export async function preprocessSource(
 
     encoder = new env.VideoEncoder({
       output: (chunk, meta) => {
-        if (fault || signal?.aborted) return;
+        if (fault || signal?.aborted || finished) return;
         touchProgress();
         // 一致性規則 1：PTS 嚴格遞增。
         if (!(chunk.timestamp > lastEncodedPtsUs)) {
@@ -389,7 +389,7 @@ export async function preprocessSource(
     });
     decoder = new env.VideoDecoder({
       output: (frame) => {
-        if (fault || signal?.aborted) {
+        if (fault || signal?.aborted || finished) {
           frame.close();
           return;
         }
@@ -561,8 +561,9 @@ export async function preprocessSource(
     signal?.removeEventListener("abort", onAbort);
     closeCodecsAndPending();
     if (!succeeded) {
-      // 不等待可能卡死的 writeChain，直接獨立移除暫存檔讓逾時／取消立即完成並回收空間。
-      await file.remove().catch(() => {});
+      // 回報失敗／取消不等待底層清理（避免卡住的 write／close 永久擋住房主），
+      // 背景清理持獨佔鎖等未完成寫入／關閉結束後再刪檔與解鎖。
+      void file.remove().catch(() => {});
     }
   }
 }

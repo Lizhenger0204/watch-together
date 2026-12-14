@@ -13,6 +13,7 @@ import { TranscodeError } from "../transcode/codec-setup";
 export const PREPROCESS_DIR = "preprocess";
 export const PREPROCESS_LOCK_PREFIX = "preprocess:";
 export const PREPROCESS_QUOTA_FACTOR = 1.2;
+export const PREPROCESS_REMOVE_RETRY_DELAYS_MS = [50, 150, 450] as const;
 
 export interface PreprocessFileHandle {
   readonly name: string;
@@ -61,7 +62,9 @@ async function acquireFileLock(
   locks: LockManagerLike | undefined,
   name: string,
 ): Promise<() => void> {
-  if (!locks || typeof locks.request !== "function") return () => {};
+  if (!locks || typeof locks.request !== "function") {
+    throw new TranscodeError("error", "preprocess-storage");
+  }
   let release!: () => void;
   const held = new Promise<void>((resolve) => {
     release = resolve;
@@ -118,9 +121,43 @@ async function listEntryNames(dir: OpfsDirectory): Promise<string[] | null> {
   return null;
 }
 
+async function removeEntryWithRetry(
+  dir: FileSystemDirectoryHandle,
+  name: string,
+  sleep: (ms: number) => Promise<void>,
+): Promise<void> {
+  let lastError: unknown = null;
+  for (
+    let attempt = 0;
+    attempt <= PREPROCESS_REMOVE_RETRY_DELAYS_MS.length;
+    attempt++
+  ) {
+    try {
+      await dir.removeEntry(name);
+      return;
+    } catch (error) {
+      if (error instanceof DOMException && error.name === "NotFoundError")
+        return;
+      lastError = error;
+      if (attempt < PREPROCESS_REMOVE_RETRY_DELAYS_MS.length) {
+        await sleep(PREPROCESS_REMOVE_RETRY_DELAYS_MS[attempt]!);
+      }
+    }
+  }
+  const code =
+    lastError instanceof DOMException || lastError instanceof Error
+      ? lastError.name
+      : "unknown";
+  console.warn("[preprocess] 刪除暫存檔失敗，留待下次啟動清理", {
+    file: name,
+    code,
+  });
+}
+
 export function browserPreprocessStorage(opts?: {
   storage?: StorageManagerLike;
   locks?: LockManagerLike;
+  sleep?: (ms: number) => Promise<void>;
 }): PreprocessStorage {
   const storage: StorageManagerLike | undefined =
     opts && "storage" in opts
@@ -134,6 +171,8 @@ export function browserPreprocessStorage(opts?: {
       : typeof navigator !== "undefined"
         ? (navigator as { locks?: LockManagerLike }).locks
         : undefined;
+  const sleep: (ms: number) => Promise<void> =
+    opts?.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
 
   return {
     async estimate() {
@@ -163,43 +202,92 @@ export function browserPreprocessStorage(opts?: {
       }
       const parentDir = dir;
       let closed = false;
-      let removed = false;
+      let closing: Promise<void> | null = null;
+      let removePromise: Promise<void> | null = null;
+      const inFlight = new Set<Promise<void>>();
+      const track = <T>(promise: Promise<T>): Promise<T> => {
+        const settled = promise.then(
+          () => {},
+          () => {},
+        );
+        inFlight.add(settled);
+        void settled.finally(() => inFlight.delete(settled));
+        return promise;
+      };
       return {
         name,
-        async write(chunk: Uint8Array) {
+        write(chunk: Uint8Array) {
+          if (removePromise)
+            return Promise.reject(
+              new TranscodeError("error", "preprocess-storage"),
+            );
           const view =
             chunk.buffer instanceof ArrayBuffer &&
             chunk.byteOffset === 0 &&
             chunk.byteLength === chunk.buffer.byteLength
               ? chunk
               : chunk.slice();
-          await writable.write(view as BufferSource);
+          return track(writable.write(view as BufferSource));
         },
-        async close() {
-          if (closed) return;
-          closed = true;
-          await writable.close();
+        close() {
+          if (closed) return Promise.resolve();
+          if (removePromise)
+            return Promise.reject(
+              new TranscodeError("error", "preprocess-storage"),
+            );
+          if (closing) return closing;
+          const p = (async () => {
+            try {
+              await writable.close();
+              closed = true;
+            } finally {
+              closing = null;
+            }
+          })();
+          closing = p;
+          return track(p);
         },
         async abort() {
           if (closed) return;
-          closed = true;
-          await writable.abort().catch(() => {});
+          try {
+            await writable.abort();
+            closed = true;
+          } catch {
+            // 由 remove 流程收尾。
+          }
         },
         async getBlob() {
           return handle.getFile();
         },
-        async remove() {
-          if (removed) return;
-          removed = true;
-          try {
-            if (!closed) {
-              closed = true;
-              await writable.abort().catch(() => {});
+        remove() {
+          if (removePromise) return removePromise;
+          removePromise = (async () => {
+            try {
+              if (!closed && !closing) {
+                try {
+                  await writable.abort();
+                  closed = true;
+                } catch {
+                  // writable 可能正在寫入／關閉或已錯誤，下方等待所有 inFlight 結束再收尾。
+                }
+              }
+              while (inFlight.size > 0) {
+                await Promise.all([...inFlight]);
+              }
+              if (!closed) {
+                try {
+                  await writable.abort();
+                  closed = true;
+                } catch {
+                  // 交由 removeEntryWithRetry 處理。
+                }
+              }
+              await removeEntryWithRetry(parentDir, name, sleep);
+            } finally {
+              releaseLock();
             }
-            await parentDir.removeEntry(name).catch(() => {});
-          } finally {
-            releaseLock();
-          }
+          })();
+          return removePromise;
         },
       };
     },

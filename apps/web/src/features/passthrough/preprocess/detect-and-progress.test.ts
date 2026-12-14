@@ -388,10 +388,33 @@ describe("預處理尺寸、設定、進度估算與 OPFS／Web Locks 保護（�
     expect(dirFiles.size).toBe(0);
   });
 
-  it("缺少 Web Locks API 時啟動清理不刪任何檔案", async () => {
+  it("缺少 Web Locks API 時寫入端安全失敗不開檔，啟動清理也不刪任何檔案", async () => {
     const { storage, dirFiles } = fakeOpfsAndLocks();
     dirFiles.set("keep.avc", [Uint8Array.of(9, 8, 7)]);
     const store = browserPreprocessStorage({ storage, locks: undefined });
+
+    await expect(store.openFile("no-lock.avc")).rejects.toThrow();
+    expect(dirFiles.has("no-lock.avc")).toBe(false);
+
+    const { preprocessSource } = await import("./runner");
+    const { buildSynthetic8kModel, createFakePipeline } =
+      await import("./preprocess.fixtures");
+    const pipe = createFakePipeline();
+    const res = await preprocessSource(buildSynthetic8kModel(), {
+      env: {
+        VideoDecoder: pipe.VideoDecoder,
+        VideoEncoder: pipe.VideoEncoder,
+        storage: store,
+        now: () => 0,
+      },
+    });
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.issue.reason).toBe("transcode-preprocess");
+      expect(res.issue.detail).toContain("err=preprocess-storage");
+    }
+    expect(dirFiles.size).toBe(1);
+
     await cleanupPreprocessStorage(store);
     expect(dirFiles.has("keep.avc")).toBe(true);
   });

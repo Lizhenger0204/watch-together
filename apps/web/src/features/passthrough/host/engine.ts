@@ -182,7 +182,7 @@ export class PassthroughHost {
     this.fileToken++;
     this.preprocessGlue.clear("pagehide");
     this.model = null;
-    this.transcode.setSource(null);
+    // 先標記頁面隱藏並停用舊會話，再清掉轉碼來源，避免 transcode.setSource(null) 同步觸發 applySource 誤送 live/no-source。
     for (const session of this.sessions.values()) session.beginSourceSwitch();
     this.update({
       pageHidden: true,
@@ -193,6 +193,7 @@ export class PassthroughHost {
       audioNotice: null,
       transcodeIssue: null,
     });
+    this.transcode.setSource(null);
     this.applySource();
   }
 

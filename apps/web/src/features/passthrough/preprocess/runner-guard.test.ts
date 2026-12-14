@@ -348,4 +348,89 @@ describe("preprocessSource 一致性、無進展逾時與取消競態（§2–§
       expect(removed).toHaveLength(1);
     }
   });
+
+  it("防禦性：正常結束或 close 失敗後才到的解碼影格與編碼輸出立刻關閉並忽略", async () => {
+    let decOutput!: (frame: { timestamp: number; close(): void }) => void;
+    let encOutput!: (
+      chunk: {
+        type: "key" | "delta";
+        timestamp: number;
+        byteLength: number;
+        copyTo(dest: Uint8Array): void;
+      },
+      meta?: unknown,
+    ) => void;
+    const basePipe = createFakePipeline();
+    const CaptureDecoder = class extends (basePipe.VideoDecoder as unknown as {
+      new (init: {
+        output: (frame: { timestamp: number; close(): void }) => void;
+        error: (e: unknown) => void;
+      }): VideoDecoder;
+    }) {
+      constructor(init: {
+        output: (frame: { timestamp: number; close(): void }) => void;
+        error: (e: unknown) => void;
+      }) {
+        super(init);
+        decOutput = init.output;
+      }
+    } as unknown as typeof VideoDecoder;
+    (
+      CaptureDecoder as unknown as {
+        isConfigSupported: typeof VideoDecoder.isConfigSupported;
+      }
+    ).isConfigSupported = basePipe.VideoDecoder.isConfigSupported;
+
+    const CaptureEncoder = class extends (basePipe.VideoEncoder as unknown as {
+      new (init: {
+        output: (chunk: unknown, meta?: unknown) => void;
+        error: (e: unknown) => void;
+      }): VideoEncoder;
+    }) {
+      constructor(init: {
+        output: (chunk: unknown, meta?: unknown) => void;
+        error: (e: unknown) => void;
+      }) {
+        super(init);
+        encOutput = init.output as typeof encOutput;
+      }
+    } as unknown as typeof VideoEncoder;
+    (
+      CaptureEncoder as unknown as {
+        isConfigSupported: typeof VideoEncoder.isConfigSupported;
+      }
+    ).isConfigSupported = basePipe.VideoEncoder.isConfigSupported;
+
+    const { storage } = createMemoryStorage();
+    let progressAfterDone = false;
+    let done = false;
+    const result = await preprocessSource(buildSynthetic8kModel(), {
+      onProgress: () => {
+        if (done) progressAfterDone = true;
+      },
+      env: {
+        VideoDecoder: CaptureDecoder,
+        VideoEncoder: CaptureEncoder,
+        storage,
+        now: () => 0,
+      },
+    });
+    expect(result.ok).toBe(true);
+    done = true;
+
+    // 正常完成後才遲到的 VideoFrame 必須立刻被 close()，不可殘留。
+    const lateClose = vi.fn();
+    decOutput({ timestamp: 9_999_999, close: lateClose });
+    expect(lateClose).toHaveBeenCalledTimes(1);
+
+    // 正常完成後才遲到的編碼輸出必須直接忽略，不可觸發額外進度回呼。
+    encOutput({
+      type: "delta",
+      timestamp: 9_999_999,
+      byteLength: 4,
+      copyTo: () => {},
+    });
+    expect(progressAfterDone).toBe(false);
+    if (result.ok) await result.dispose();
+  });
 });

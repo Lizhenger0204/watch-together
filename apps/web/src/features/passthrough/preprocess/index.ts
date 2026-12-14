@@ -33,6 +33,7 @@ export {
   PREPROCESS_DIR,
   PREPROCESS_LOCK_PREFIX,
   PREPROCESS_QUOTA_FACTOR,
+  PREPROCESS_REMOVE_RETRY_DELAYS_MS,
   type LockManagerLike,
   type PreprocessFileHandle,
   type PreprocessStorage,

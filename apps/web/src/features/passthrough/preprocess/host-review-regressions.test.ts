@@ -372,4 +372,90 @@ describe("BUG-016 第三次複審回歸（必修 A、C、D）", () => {
       globalThis.removeEventListener = origRemove;
     }
   });
+
+  it("建議 C：一般片源在轉碼中遇到 pagehide → pageshow，收看者端不出現 live/no-source", async () => {
+    const events = new EventTarget();
+    const origAdd = globalThis.addEventListener;
+    const origRemove = globalThis.removeEventListener;
+    globalThis.addEventListener = events.addEventListener.bind(
+      events,
+    ) as typeof globalThis.addEventListener;
+    globalThis.removeEventListener = events.removeEventListener.bind(
+      events,
+    ) as typeof globalThis.removeEventListener;
+
+    try {
+      const host = new PassthroughHost(
+        {
+          ...realEnv(),
+          shouldPreprocess: async () => false,
+        },
+        () => fakeStore({ trialSpeed: 2.5 }).store,
+      );
+      try {
+        host.setUploadBps(500e6);
+        host.setRoomTarget(BELOW);
+        await host.setFile(fixture("h264-gop2-30s-aac.mp4"));
+        const h = harness("direct");
+        host.hook.onPeerLink(h.link);
+        h.send(hello);
+        const probe1 = await waitFor(h.received, "probe");
+        h.send({
+          type: "probeResult",
+          config: probe1.config,
+          video: true,
+          audio: true,
+        });
+        const cfg1 = await waitFor(h.received, "config");
+        expect(cfg1.tier).toBe("transcode");
+        h.send({ type: "ready", config: cfg1.config, epoch: 1 });
+        await waitFor(h.received, "position");
+        expect(host.getView().tiers[h.link.memberId]).toBe("transcode");
+
+        const from = h.received.length;
+        events.dispatchEvent(new Event("pagehide"));
+        expect(host.getView().pageHidden).toBe(true);
+        // pagehide 當下不可送出 live/no-source（或任何 live 降層）。
+        expect(
+          h.received
+            .slice(from)
+            .some(
+              (m) =>
+                m.type === "config" &&
+                m.tier === "live" &&
+                m.reason === "no-source",
+            ),
+        ).toBe(false);
+
+        // pageshow persisted 恢復後重新握手回到 transcode，全程無 live/no-source。
+        events.dispatchEvent(
+          Object.assign(new Event("pageshow"), { persisted: true }),
+        );
+        const probe2 = await waitFor(h.received, "probe", from);
+        h.send({
+          type: "probeResult",
+          config: probe2.config,
+          video: true,
+          audio: true,
+        });
+        const cfg2 = await waitFor(h.received, "config", from);
+        expect(cfg2.tier).toBe("transcode");
+        expect(
+          h.received
+            .slice(from)
+            .some(
+              (m) =>
+                m.type === "config" &&
+                m.tier === "live" &&
+                m.reason === "no-source",
+            ),
+        ).toBe(false);
+      } finally {
+        host.destroy();
+      }
+    } finally {
+      globalThis.addEventListener = origAdd;
+      globalThis.removeEventListener = origRemove;
+    }
+  });
 });
