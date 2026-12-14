@@ -1,4 +1,5 @@
 import { useEffect, useSyncExternalStore, type RefObject } from "react";
+import type { PreprocessProgress } from "../passthrough/preprocess";
 import {
   fallbackReasonLabel,
   sourceIssueDetail,
@@ -21,6 +22,10 @@ export function usePassthroughHost(
   members: readonly { memberId: string; nickname: string }[],
 ): {
   streamSettings: P2PStreamSettingsProps;
+  preprocess: {
+    progress: PreprocessProgress;
+    onCancel: () => void;
+  } | null;
   tierLabels: Record<string, string>;
   /** 第二層最近 3 秒實際交給 pt-data 的總位元率（bps，全部收看者）；沒有連線時 null。 */
   sentBps: number | null;
@@ -78,6 +83,7 @@ export function usePassthroughHost(
   }
   const streamSettings: P2PStreamSettingsProps = {
     analyzing: view.analyzing,
+    preprocessing: view.preprocessing,
     sourceIssue: view.sourceIssue,
     audioNotice: view.audioNotice,
     fallbackNotices,
@@ -94,5 +100,11 @@ export function usePassthroughHost(
     swarmOn,
     onSwarmChange: (on) => host.setSwarm(on),
   };
-  return { streamSettings, tierLabels, sentBps: view.sentBps };
+  const preprocess = view.preprocessing
+    ? {
+        progress: view.preprocessing,
+        onCancel: () => engine.cancelPreprocess(),
+      }
+    : null;
+  return { streamSettings, preprocess, tierLabels, sentBps: view.sentBps };
 }

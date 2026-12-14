@@ -25,6 +25,13 @@ describe("fallbackReasonLabel", () => {
       "房主電腦的 H.264 編碼器無法使用",
     );
     expect(fallbackReasonLabel("transcode-error")).toBe("轉碼過程出錯");
+    expect(fallbackReasonLabel("transcode-preprocess")).toBe("影片預處理失敗");
+    expect(fallbackReasonLabel("transcode-preprocess-quota")).toBe(
+      "瀏覽器儲存空間不足",
+    );
+    expect(fallbackReasonLabel("transcode-preprocess-cancel")).toBe(
+      "房主取消影片預處理",
+    );
     expect(fallbackReasonLabel("transcode-pending")).toBe("轉碼準備中");
     expect(fallbackReasonLabel("transcode-other")).toBe("無法使用轉碼");
     expect(fallbackReasonLabel("timeout-position")).toBe("定位對齊逾時");

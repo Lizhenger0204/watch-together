@@ -6,6 +6,10 @@ import {
   usePlayerVolume,
   type PlayerControlsProps,
 } from "../../components/player";
+import {
+  formatPreprocessStatus,
+  type PreprocessProgress,
+} from "../passthrough/preprocess";
 import { SOURCE_ACCEPT, type SourceCheckCode } from "./source-check";
 import type { useLocalSource } from "./use-local-source";
 import { SourceDiagnostics } from "./SourceDiagnostics";
@@ -32,6 +36,7 @@ export function HostSourcePlayer({
   danmaku,
   danmakuOverlay,
   theater,
+  preprocess = null,
 }: {
   source: ReturnType<typeof useLocalSource>;
   /** 影片正下方的標題節點（未提供時使用片名，供獨立 demo 頁面使用）。 */
@@ -46,6 +51,11 @@ export function HostSourcePlayer({
   danmakuOverlay?: ReactNode;
   /** 控制列的劇院模式按鈕（房間頁提供）。 */
   theater?: PlayerControlsProps["theater"];
+  /** 開播前預處理進度與取消操作（處理完成前擋下播放，passthrough-preprocess.md §4）。 */
+  preprocess?: {
+    progress: PreprocessProgress;
+    onCancel: () => void;
+  } | null;
 }) {
   const { videoRef, videoKey, check, selectFile, continueWithoutAudio, title } =
     source;
@@ -57,7 +67,23 @@ export function HostSourcePlayer({
   const volume = usePlayerVolume();
   const fullscreen = useFullscreen(playerRef);
   const [controlError, setControlError] = useState("");
+  const [playBlockNotice, setPlayBlockNotice] = useState(false);
   const ready = check.status === "ready";
+  const playBlocked = Boolean(preprocess) && check.status !== "checking";
+
+  // 預處理完成前禁止房主開播：若已開始播放立即暫停，解除後清除提示（passthrough-preprocess.md §4）。
+  useEffect(() => {
+    if (!playBlocked) {
+      setPlayBlockNotice(false);
+      return;
+    }
+    const video = videoRef.current;
+    if (video && !video.paused) {
+      video.pause();
+      setPlaying(false);
+      setPlayBlockNotice(true);
+    }
+  }, [playBlocked, videoRef, videoKey]);
 
   // 房主本地音量直接調 video.volume，不影響擷取出去的音訊（streaming.md §1）。
   // 不用 video.muted：選檔檢查（probePlayback）會自己切換 muted。
@@ -89,6 +115,10 @@ export function HostSourcePlayer({
     if (!video) return;
     setControlError("");
     if (video.paused) {
+      if (playBlocked) {
+        setPlayBlockNotice(true);
+        return;
+      }
       void video
         .play()
         .catch(() => setControlError("無法播放影片，請再試一次。"));
@@ -109,7 +139,15 @@ export function HostSourcePlayer({
           className="aspect-video max-h-[calc(100dvh-3rem)] w-full bg-black object-contain group-fullscreen:h-full group-fullscreen:max-h-none group-fullscreen:aspect-auto"
           playsInline
           preload="metadata"
-          onPlay={() => setPlaying(true)}
+          onPlay={(event) => {
+            if (playBlocked) {
+              event.currentTarget.pause();
+              setPlaying(false);
+              setPlayBlockNotice(true);
+              return;
+            }
+            setPlaying(true);
+          }}
           onPause={() => setPlaying(false)}
           onEnded={() => setPlaying(false)}
           onTimeUpdate={(event) => setTime(event.currentTarget.currentTime)}
@@ -244,6 +282,42 @@ export function HostSourcePlayer({
         </div>
         {check.status === "error" && check.diagnostic && (
           <SourceDiagnostics diagnostic={check.diagnostic} code={check.code} />
+        )}
+        {preprocess && (
+          <div
+            role="status"
+            data-testid="preprocess-status"
+            className="mt-2 grid gap-2 rounded border border-sky-200 bg-sky-50 px-3 py-2 text-xs text-sky-950"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-medium">
+                {formatPreprocessStatus(preprocess.progress)}
+              </span>
+              <button
+                type="button"
+                data-testid="preprocess-cancel"
+                className="rounded border border-sky-300 bg-white px-2 py-1 text-xs font-medium text-sky-900 hover:bg-sky-100"
+                onClick={preprocess.onCancel}
+              >
+                取消，改用即時轉播
+              </button>
+            </div>
+            <div className="h-1.5 overflow-hidden rounded-full bg-sky-200">
+              <div
+                className="h-full bg-[#0072b2] transition-[width] duration-200"
+                style={{ width: `${preprocess.progress.percent}%` }}
+              />
+            </div>
+          </div>
+        )}
+        {playBlockNotice && (
+          <p
+            role="alert"
+            data-testid="preprocess-play-blocked"
+            className="mt-1.5 text-xs font-medium text-amber-700"
+          >
+            影片處理完成後才能播放
+          </p>
         )}
         {controlError && (
           <p role="alert" className="mt-1.5 text-xs text-red-600">

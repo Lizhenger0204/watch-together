@@ -159,6 +159,8 @@ const DIAGNOSTIC_CODES = new Set([
   "decoder-incomplete",
   "slot-frame-budget",
   "segment-too-large",
+  "preprocess-storage",
+  "preprocess-consistency",
   "AbortError",
   "DataError",
   "EncodingError",

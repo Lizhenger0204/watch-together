@@ -40,6 +40,8 @@ export class TranscodeManager {
   private store: TranscodeStore | null = null;
   private target: RoomTarget | null = null;
   private model: SourceModel | null = null;
+  /** 第二層改讀預處理 4K 版本時保留原片模型（診斷用，passthrough-preprocess.md §3、§6）。 */
+  private originalModel: SourceModel | null = null;
   private audio: TrackSegmentStore | null = null;
   private token = 0;
   private trialTimer: ReturnType<typeof setTimeout> | null = null;
@@ -129,8 +131,9 @@ export class TranscodeManager {
     this.restart();
   }
 
-  setSource(model: SourceModel | null) {
+  setSource(model: SourceModel | null, original?: SourceModel | null) {
     this.model = model;
+    this.originalModel = model ? (original ?? null) : null;
     this.audio = model && audioSegments(model);
     this.restart();
   }
@@ -219,13 +222,17 @@ export class TranscodeManager {
    * 只放固定格式的欄位，不放錯誤訊息原文、檔名或使用者資料。
    */
   private describe(store: TranscodeStore | null, error?: unknown) {
-    const m = this.model;
+    const m = this.originalModel ?? this.model;
     const codec = m ? (/codecs="([^"]+)"/.exec(m.video.mime)?.[1] ?? "?") : "?";
     const entry = m?.video.entry;
     const from =
       entry?.kind === "video" ? `${entry.width}x${entry.height}` : "?";
     const d = store?.diagnostics;
     const parts = [`${codec} ${from}→${d ? `${d.width}x${d.height}` : "?"}`];
+    if (this.originalModel && this.model?.video.entry.kind === "video") {
+      const pre = this.model.video.entry;
+      parts.push(`pre=${pre.width}x${pre.height}`);
+    }
     if (d) {
       const dec = d.decoders?.length
         ? d.decoders.join(">")

@@ -1,14 +1,18 @@
 /**
  * 房主端P2P 轉碼引擎的視圖型別與執行環境預設值：從 `engine.ts` 拆出，維持單檔精簡。
  */
+import type { PreprocessProgress, PreprocessResult } from "../preprocess";
 import type { TranscodeIssue } from "../transcode/manager";
 import type { HostStateEnv } from "./host-state";
+import type { SourceModel } from "./source-model";
 
 export type MemberTier = "pending" | "transcode" | "live";
 
 export interface PassthroughHostView {
   /** 片源分析中。 */
   analyzing: boolean;
+  /** 開播前預處理進度（docs/specs/passthrough-preprocess.md）；未預處理時 null。 */
+  preprocessing: PreprocessProgress | null;
   /** 片源不能P2P 轉碼的原因（全房走第三層）；null = 可以或沒有片源。 */
   sourceIssue: string | null;
   /** 有音軌但不支援，只送影像（ADR D5）。 */
@@ -33,11 +37,22 @@ export type PassthroughHostEnv = HostStateEnv & {
   setTimeout(fn: () => void, ms: number): unknown;
   clearTimeout(id: unknown): void;
   sleep(ms: number): Promise<void>;
+  /** 測試可注入的預處理觸發判斷（預設呼叫 `shouldPreprocess`）。 */
+  shouldPreprocess?: (model: SourceModel) => Promise<boolean>;
+  /** 測試可注入的預處理執行器（預設呼叫 `preprocessSource`）。 */
+  preprocess?: (
+    model: SourceModel,
+    opts: {
+      signal?: AbortSignal;
+      onProgress?: (progress: PreprocessProgress) => void;
+    },
+  ) => Promise<PreprocessResult>;
 };
 
 export function initialHostView(): PassthroughHostView {
   return {
     analyzing: false,
+    preprocessing: null,
     sourceIssue: null,
     audioNotice: null,
     tiers: {},

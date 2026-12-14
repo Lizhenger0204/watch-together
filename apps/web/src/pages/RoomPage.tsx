@@ -137,6 +137,7 @@ function HostView({
       >
         <HostSourcePlayer
           source={source}
+          preprocess={passthrough.preprocess}
           quality={
             view.room
               ? {

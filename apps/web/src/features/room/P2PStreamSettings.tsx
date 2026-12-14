@@ -1,6 +1,10 @@
 import { Notice } from "../../components/ui";
 import { PASSTHROUGH_UPLOAD_OPTIONS } from "../../lib/storage";
 import {
+  formatPreprocessStatus,
+  type PreprocessProgress,
+} from "../passthrough/preprocess";
+import {
   fallbackReasonLabel,
   sourceIssueLabel,
 } from "../passthrough/protocol/reason-label";
@@ -20,6 +24,7 @@ export interface P2PStreamSettingsProps {
   uploadBps: number;
   onUploadChange: (bps: number) => void;
   analyzing: boolean;
+  preprocessing?: PreprocessProgress | null;
   sourceIssue: string | null;
   audioNotice: string | null;
   /** 落到第三層的成員與可讀原因（passthrough.md §7）。 */
@@ -38,6 +43,7 @@ const SWARM_NOTICE =
 /** P2P 的頻寬、散布與狀態。 */
 export function P2PStreamSettings({
   analyzing,
+  preprocessing = null,
   sourceIssue,
   audioNotice,
   fallbackNotices = [],
@@ -77,6 +83,9 @@ export function P2PStreamSettings({
         </div>
       )}
       {analyzing && <Notice>正在分析片源…</Notice>}
+      {preprocessing && (
+        <Notice>{formatPreprocessStatus(preprocessing)}</Notice>
+      )}
       {sourceIssue && (
         <Notice tone="warning">
           <span data-testid="passthrough-source-issue">
