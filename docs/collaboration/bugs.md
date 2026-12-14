@@ -23,6 +23,7 @@
 | BUG-013 | Windows（RTX 3080）房主播 4K HEVC（`hev1`）片源、房間畫質 4K 非「原片」等級時，第二層判定「解碼器只輸出部分畫面」，收看者退到即時轉播 | 人工實測（使用者回報，2026-12-09，T-151 上線後） | 第一～三次 GPT 實作、Claude Opus 審查；第四次 Claude Opus 在 Windows 3080 實作、GPT 審查實測 | FIXED（2026-12-13 第四次修正合併 `9937041`：解碼停滯時往後多餵樣本；Windows 3080 原片實測通過，待使用者確認） |
 | BUG-014 | 收看端畫面比房主略顯慘白（轉碼與即時轉播兩層都一樣） | 人工實測（使用者回報，2026-12-11；房主 Windows 3080、收看端 Mac） | Gemini 實作（分支 `gemini/BUG-014-color-space`）、Claude Opus 審查（直接互傳） | CLOSED（2026-12-14 使用者實測確認已不偏白；第二層修正 `12f71ec`） |
 | BUG-015 | OBS 錄的 MP4（60 fps、B 幀、停止錄影時最後一組 B 幀不完整）無法轉碼，全部收看者退到即時轉播（`edit-video-trims-frame`） | 人工實測（使用者回報，2026-12-13） | Claude Opus 診斷並實作（`claude/BUG-015-edit-tail-tolerance`），使用者決定放寬規格、免審查直接合併 | FIXED（2026-12-13 合併 `cec2cee`：影像 edit 允許片尾裁切 ≤ 1 秒、段長捨入誤差 < 1 個 movie tick；真實片源分析通過，待瀏覽器實測） |
+| BUG-016 | 8K H.264 片源（`avc1.4d4028`，等級標錯成 4.0）轉碼時解碼器途中出錯（`transcode-decoder … err=EncodingError`），收看者退到即時轉播 | 人工實測（使用者回報，2026-12-14；房主 Windows 3080） | Claude Opus 寫 spec、Gemini 4 Neon 實作（`Lizhenger0204/gemini-BUG-016-decoder-fallback`）、GPT 6.3 Astra 唯讀審查、GPT 瀏覽器實測 | FIXED（2026-12-14 合併 `5bd08d2`：探測帶片源尺寸，4K 以下解碼途中出錯依序改用下一組設定，超過 4K 只用硬體解碼；此 8K H.264 片源仍走第三層，待上線與使用者實測） |
 
 ---
 
@@ -89,3 +90,12 @@ BUG-001～BUG-004 的詳細記錄（含當時的「修正前待確認」）已�
 - **若確認是程式問題，可能方向（未驗證）**：色彩範圍（limited／full）或色彩矩陣（BT.601／709）標示不一致。第二層 `slot-encoder.ts` 把解碼影格 `drawImage` 到 2D canvas 再 `new VideoFrame(canvas)` 送編碼，整條路沒有指定 `colorSpace`；兩層都偏白則要看 Windows 房主 `<video>` 擷取或解碼端的範圍處理。
 - **2026-12-12 修正（`d72a82a`，合併 `12f71ec`）**：第二層不經 2D canvas，解碼 `VideoFrame` 直送 `VideoEncoder`，拆檔讀容器色彩標示傳給解碼器，fMP4 附 `colr nclx`。根因（Mac 驗證）：舊版經 canvas 後 VUI 被標成 `transfer=13`（sRGB），合成器中灰 139→128；修正後 11 個案例差 0，試轉倍速反而變快。**未驗證**：Windows 上的偏白（Mac 上 `main` 是中間調變暗、第三層幾乎無偏差）；第三層 Windows 偏白無根因；編碼佇列在 Mac 最多持有 25～28 格解碼影格，可能耗盡 3080 D3D11 影格池（約 10 格），使用者選擇直接上線實測。
 
+## BUG-016：8K H.264 片源轉碼時解碼器出錯
+
+- **狀態**：FIXED（2026-12-14 fast-forward 合併 `5bd08d2`，協調者重跑 `pnpm typecheck && pnpm lint && pnpm test` 全綠）。
+- **現象**：使用者 2026-12-14 回報，房主 Windows RTX 3080 播 8K H.264 MP4，診斷 `transcode-decoder avc1.4d4028 7680x4320→1920x1080 dec=hardware enc=hardware quantizer(qp=26) err=EncodingError`。
+- **根因**：片源 avcC 把等級標成 4.0，但內容是 7680×4320；探測只帶 codec 字串，Chrome 誤判硬體可解。3080 在 Chrome 的 H.264 硬體解碼上限是 4096×4096（`chrome://gpu`），HEVC／AV1／VP9 才到 8192。
+- **修正**：(1) 探測帶 `codedWidth／codedHeight`，此片在探測階段就被拒（診斷變成 `dec=? enc=? err=unsupported-config`）；(2) 4K（4096×2160 像素數）以下的片源，解碼途中出錯依序改用硬體 → 軟體 → 不指定，每組一次、失敗即淘汰；(3) 超過 4K 只用硬體解碼。spec：`passthrough-transcode-decode.md` BUG-016 兩條、`passthrough-transcode.md` §81。
+- **使用者決定**：不接受軟體解碼造成的卡頓，選擇「超過 4K 只用硬體」，接受 8K H.264 走第三層。要走轉碼請先轉成 HEVC（`hevc_nvenc`）。
+- **實測**（GPT，Chrome 158，`5bd08d2`）：探測即拒、退第三層，房主播放 0.9999 倍速、0／1559 掉格，主控台 0 錯誤。軟體解碼量測（7800X3D）：純解碼 9.43 倍、解碼＋硬體編碼 6.50 倍，但房主 `<video>` 同時播放時只剩 0.874 倍（每 30 秒落後 3～4 秒），不可行。完整結果留在 `C:\Users\User\orca\workspaces\watch-together\bug016-test-results\`（本機，不進版控）。
+- **待決／後續**：(a) 使用者考慮拿掉軟體**編碼**退路（尚未選定範圍）；(b) 探測被拒時診斷可顯示 `dec=hardware` 而非 `dec=?`；(c) 雙錯時 `enc=` 標示、更多邊界測試、雙方都用盡時的優先順序寫進 spec（Astra 非阻塞建議）。
