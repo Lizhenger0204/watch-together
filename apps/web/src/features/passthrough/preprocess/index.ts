@@ -31,15 +31,21 @@ export {
   checkPreprocessQuota,
   cleanupPreprocessStorage,
   PREPROCESS_DIR,
+  PREPROCESS_LOCK_PREFIX,
   PREPROCESS_QUOTA_FACTOR,
+  type LockManagerLike,
   type PreprocessFileHandle,
   type PreprocessStorage,
   type QuotaCheckResult,
+  type StorageManagerLike,
 } from "./storage";
 export {
   buildPreprocessedModel,
+  buildSlotBoundsUs,
+  expectedSlotCounts,
+  samePreprocessDecoderConfig,
   sampleTimestampUs,
-  verifyPreprocessConsistency,
+  slotIndexForTimestampUs,
   type PreprocessChunkRecord,
   type PreprocessOutputMeta,
 } from "./track";

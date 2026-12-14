@@ -4,19 +4,12 @@ import type { SignalAck } from "../../../lib/signal";
 import { resolvePassthroughSource } from "../../source/passthrough-source";
 import type { HostPassthroughHook, HostPeerLink } from "../../transport";
 import { SHARED_CHANNEL_RATE_BPS } from "../budget/pace";
-import {
-  preprocessOutputSize,
-  preprocessSource,
-  shouldPreprocess,
-  type PreprocessProgress,
-} from "../preprocess";
 import { ptLog } from "../protocol/debug";
 import type { StateMessage } from "../protocol/messages";
 import { SwarmHost } from "../swarm/host";
 import type { SwarmHostRequest } from "../swarm/host-pairs";
 import {
   TranscodeManager,
-  type TranscodeIssue,
   type TranscodeStoreFactory,
 } from "../transcode/manager";
 import {
@@ -24,6 +17,7 @@ import {
   computeRelayedLabels,
   relayLabelsEqual,
 } from "./engine-allocation";
+import { HostPreprocessGlue } from "./engine-preprocess";
 import {
   initialHostView,
   realEnv,
@@ -66,10 +60,7 @@ export class PassthroughHost {
   private rebalancing = false;
   /** 第二層（ADR 0007 D6）：一種畫質只轉一份。 */
   private transcode: TranscodeManager;
-  private preprocessAbort: AbortController | null = null;
-  private preprocessDispose: (() => Promise<void>) | null = null;
-  private preprocessIssue: TranscodeIssue | null = null;
-  private pagehideHandler: (() => void) | null = null;
+  private readonly preprocessGlue: HostPreprocessGlue;
   private readonly meter = new SendMeter();
   private meterTimer: unknown = null;
   private listeners = new Set<() => void>();
@@ -107,6 +98,10 @@ export class PassthroughHost {
       state: () => this.state(),
       isWaiting: () => this.view.waiting !== null,
       onWaitingChange: (waiting) => this.update({ waiting }),
+    });
+    this.preprocessGlue = new HostPreprocessGlue(this.env, {
+      onPageHide: () => this.handlePageHide(),
+      onPageShowRestore: (file) => void this.setFile(file),
     });
     this.transcode = new TranscodeManager(
       () => ++this.config,
@@ -172,48 +167,32 @@ export class PassthroughHost {
 
   private liveReason(): string {
     return this.model
-      ? (this.preprocessIssue?.reason ??
+      ? (this.preprocessGlue.issue?.reason ??
           this.transcode.issue?.reason ??
           "transcode-unavailable")
       : "no-source";
   }
 
-  private clearPagehide() {
-    if (
-      this.pagehideHandler &&
-      typeof globalThis.removeEventListener === "function"
-    ) {
-      globalThis.removeEventListener("pagehide", this.pagehideHandler);
-    }
-    this.pagehideHandler = null;
-  }
-
-  private registerPagehide() {
-    if (
-      this.pagehideHandler ||
-      typeof globalThis.addEventListener !== "function"
-    )
-      return;
-    this.pagehideHandler = () => this.clearPreprocess("pagehide");
-    globalThis.addEventListener("pagehide", this.pagehideHandler);
-  }
-
-  private clearPreprocess(reason = "replace") {
-    this.clearPagehide();
-    const abort = this.preprocessAbort;
-    this.preprocessAbort = null;
-    if (abort && !abort.signal.aborted) abort.abort(reason);
-    const dispose = this.preprocessDispose;
-    this.preprocessDispose = null;
-    if (dispose) void dispose().catch(() => {});
+  /** `pagehide` 比照清除片源：停止處理、停掉依賴 4K 版本的試轉與供片、盡力刪檔（§5）。 */
+  private handlePageHide() {
+    this.fileToken++;
+    this.preprocessGlue.clear("pagehide");
+    this.model = null;
+    this.transcode.setSource(null);
+    this.update({
+      analyzing: false,
+      preprocessing: null,
+      preprocessed: null,
+      sourceIssue: null,
+      audioNotice: null,
+      transcodeIssue: null,
+    });
+    this.applySource();
   }
 
   /** 房主按「取消，改用即時轉播」：停止預處理、刪檔，這支片改第三層（passthrough-preprocess.md §4）。 */
   cancelPreprocess() {
-    const abort = this.preprocessAbort;
-    if (!abort || abort.signal.aborted) return;
-    this.preprocessAbort = null;
-    abort.abort("cancel");
+    this.preprocessGlue.cancel();
   }
 
   subscribe = (listener: () => void) => {
@@ -239,13 +218,14 @@ export class PassthroughHost {
   /** 換片（或清除）。分析失敗時全房第三層，原因顯示給房主。 */
   async setFile(file: Blob | null) {
     const token = ++this.fileToken;
-    this.clearPreprocess("replace");
-    this.preprocessIssue = null;
+    this.preprocessGlue.noteFile(file);
+    this.preprocessGlue.clear("replace");
     this.model = null;
     // 分析中不要把收看者推到第三層（applySource 在分析中遇到 null 會略過）。
     this.update({
       analyzing: !!file,
       preprocessing: null,
+      preprocessed: null,
       sourceIssue: null,
       audioNotice: null,
       transcodeIssue: null,
@@ -267,9 +247,7 @@ export class PassthroughHost {
       }
       this.model = opened.model;
       this.pendingRetryLive = true;
-      const needPreprocess = await (
-        this.env.shouldPreprocess ?? shouldPreprocess
-      )(opened.model);
+      const needPreprocess = await this.preprocessGlue.shouldRun(opened.model);
       if (token !== this.fileToken) return;
       if (!needPreprocess) {
         this.transcode.setSource(opened.model);
@@ -280,55 +258,30 @@ export class PassthroughHost {
         this.applySource();
         return;
       }
-      const entry = opened.model.video.entry;
-      const size =
-        entry.kind === "video"
-          ? preprocessOutputSize(entry.width, entry.height)
-          : { width: 0, height: 0 };
-      const controller = new AbortController();
-      this.preprocessAbort = controller;
-      this.registerPagehide();
-      const initial: PreprocessProgress = {
-        percent: 0,
-        remainingSeconds: null,
-        width: size.width,
-        height: size.height,
-      };
+      for (const session of this.sessions.values())
+        session.enterWaiting("transcode-preprocess");
       this.update({
         analyzing: false,
-        preprocessing: initial,
+        preprocessing: this.preprocessGlue.initialProgress(opened.model),
         audioNotice: opened.model.audioNotice,
       });
-      const result = await (this.env.preprocess ?? preprocessSource)(
+      const result = await this.preprocessGlue.run(
         opened.model,
-        {
-          signal: controller.signal,
-          onProgress: (progress) => {
-            if (token === this.fileToken)
-              this.update({ preprocessing: progress });
-          },
-        },
+        (progress) => this.update({ preprocessing: progress }),
+        () => token === this.fileToken,
       );
-      if (this.preprocessAbort === controller) this.preprocessAbort = null;
-      if (token !== this.fileToken) {
-        if (result.ok) void result.dispose().catch(() => {});
-        return;
-      }
+      if (!result || token !== this.fileToken) return;
       if (result.ok) {
-        this.preprocessDispose = result.dispose;
-        this.registerPagehide();
         this.transcode.setSource(result.model, opened.model);
         this.update({ preprocessing: null });
         this.applySource();
       } else {
-        this.clearPagehide();
-        this.preprocessIssue = result.issue;
         this.update({ preprocessing: null, transcodeIssue: result.issue });
         this.applySource();
       }
     } catch {
       if (token !== this.fileToken) return;
-      this.clearPreprocess("error");
+      this.preprocessGlue.clear("error");
       const reason = "source-error";
       ptLog("host source error", reason);
       this.model = null;
@@ -336,6 +289,7 @@ export class PassthroughHost {
       this.update({
         analyzing: false,
         preprocessing: null,
+        preprocessed: null,
         sourceIssue: reason,
       });
       this.applySource();
@@ -345,9 +299,13 @@ export class PassthroughHost {
   private applySource() {
     if (this.applyingRoomTarget) return;
     const preferred = this.transcode.source;
-    const issue = this.preprocessIssue ?? this.transcode.issue;
-    if (this.view.transcodeIssue !== issue)
-      this.update({ transcodeIssue: issue });
+    const issue = this.preprocessGlue.issue ?? this.transcode.issue;
+    const preprocessed = preferred && !issue ? this.preprocessGlue.info : null;
+    if (
+      this.view.transcodeIssue !== issue ||
+      this.view.preprocessed !== preprocessed
+    )
+      this.update({ transcodeIssue: issue, preprocessed });
     if (!preferred && (this.isBusySource() || this.transcode.pending)) {
       if (this.transcode.pending) {
         for (const session of this.sessions.values()) {
@@ -529,7 +487,9 @@ export class PassthroughHost {
     this.syncMeter();
     this.setTier(link.memberId, "pending");
     const preferred = this.transcode.source;
-    if (preferred || (!this.isBusySource() && !this.transcode.pending))
+    if (this.view.preprocessing !== null)
+      session.enterWaiting("transcode-preprocess");
+    else if (preferred || (!this.isBusySource() && !this.transcode.pending))
       session.setSource(preferred, this.liveReason());
     link.closed.addEventListener(
       "abort",
@@ -566,7 +526,7 @@ export class PassthroughHost {
 
   destroy() {
     this.fileToken++;
-    this.clearPreprocess("destroy");
+    this.preprocessGlue.destroy();
     this.swarm.disconnected();
     this.swarmRequest = null;
     this.transcode.close();

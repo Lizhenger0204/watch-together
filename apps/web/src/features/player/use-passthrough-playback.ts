@@ -20,6 +20,10 @@ export function usePassthroughPlayback(
   onBlocked: () => void,
 ): {
   passthrough: boolean;
+  /** P2P 選層／預處理等待期間不綁 WebRTC MediaStream，避免露出空白畫面（passthrough-preprocess.md §4）。 */
+  holdWebRTC: boolean;
+  /** 房主正在預處理影片，收看端顯示「房主正在處理影片」。 */
+  waitingPreprocess: boolean;
   waitNotice: "self" | "others" | null;
   /** 角落顯示的層級與降層原因，選層前為 null。 */
   tierLabel: string | null;
@@ -31,7 +35,15 @@ export function usePassthroughPlayback(
     engine.subscribe,
     engine.getLiveReason,
   );
+  const pendingReason = useSyncExternalStore(
+    engine.subscribe,
+    engine.getPendingReason,
+  );
+  const hasLink = useSyncExternalStore(engine.subscribe, engine.hasLink);
   const passthrough = tier === "transcode";
+  const waitingPreprocess =
+    tier === "pending" && pendingReason === "transcode-preprocess";
+  const holdWebRTC = passthrough || (hasLink && tier === "pending");
   useEffect(() => {
     engine.attachVideo(videoRef.current);
     return () => engine.attachVideo(null);
@@ -64,5 +76,12 @@ export function usePassthroughPlayback(
           ? `即時轉播（${fallbackReasonLabel(liveReason)}）`
           : "即時轉播"
         : null;
-  return { passthrough, waitNotice, tierLabel, relay };
+  return {
+    passthrough,
+    holdWebRTC,
+    waitingPreprocess,
+    waitNotice,
+    tierLabel,
+    relay,
+  };
 }

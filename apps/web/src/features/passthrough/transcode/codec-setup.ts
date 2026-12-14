@@ -161,6 +161,7 @@ const DIAGNOSTIC_CODES = new Set([
   "segment-too-large",
   "preprocess-storage",
   "preprocess-consistency",
+  "preprocess-timeout",
   "AbortError",
   "DataError",
   "EncodingError",

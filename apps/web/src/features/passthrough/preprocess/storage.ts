@@ -1,14 +1,17 @@
 /**
- * 開播前預處理的 OPFS 暫存管理與空間檢查（docs/specs/passthrough-preprocess.md §2、§5）。
+ * 開播前預處理的 OPFS 暫存管理、空間檢查與跨分頁 Web Locks 保護
+ *（docs/specs/passthrough-preprocess.md §2、§5）。
  *
  * - 檔案寫在 `navigator.storage.getDirectory()` 下的 `preprocess/` 目錄，隨機檔名。
  * - 開始前檢查可用空間 ≥ 原片影像位元組 × 1.2。
- * - 不保留：取消、失敗、換片、離房、`pagehide` 刪檔；網頁啟動時清掉 `preprocess/` 殘留檔。
+ * - 開檔後若 `createWritable()` 失敗，立即刪掉半成品並釋放鎖。
+ * - 每個檔案使用期間以 Web Locks（`preprocess:<檔名>`）持有獨佔鎖；啟動清理只刪
+ *   `ifAvailable: true` 拿得到鎖的殘留檔，不刪其他分頁正在用的檔。
  */
-
 import { TranscodeError } from "../transcode/codec-setup";
 
 export const PREPROCESS_DIR = "preprocess";
+export const PREPROCESS_LOCK_PREFIX = "preprocess:";
 export const PREPROCESS_QUOTA_FACTOR = 1.2;
 
 export interface PreprocessFileHandle {
@@ -26,12 +29,27 @@ export interface PreprocessStorage {
   cleanupAll(): Promise<void>;
 }
 
+export interface LockManagerLike {
+  request<T>(
+    name: string,
+    optionsOrCallback:
+      | { ifAvailable?: boolean; mode?: "exclusive" | "shared" }
+      | ((lock: unknown) => Promise<T> | T),
+    callback?: (lock: unknown) => Promise<T> | T,
+  ): Promise<T>;
+}
+
+export interface StorageManagerLike {
+  estimate?: () => Promise<{ quota?: number; usage?: number }>;
+  getDirectory?: () => Promise<FileSystemDirectoryHandle>;
+}
+
 type OpfsDirectory = FileSystemDirectoryHandle & {
   entries?: () => AsyncIterableIterator<[string, FileSystemHandle]>;
   keys?: () => AsyncIterableIterator<string>;
 };
 
-function randomFileName(): string {
+export function createPreprocessFileName(): string {
   const id =
     typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
       ? crypto.randomUUID()
@@ -39,13 +57,65 @@ function randomFileName(): string {
   return `${id}.avc`;
 }
 
-export function createPreprocessFileName(): string {
-  return randomFileName();
+async function acquireFileLock(
+  locks: LockManagerLike | undefined,
+  name: string,
+): Promise<() => void> {
+  if (!locks || typeof locks.request !== "function") return () => {};
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let acquired!: () => void;
+  const ready = new Promise<void>((resolve) => {
+    acquired = resolve;
+  });
+  void locks
+    .request(`${PREPROCESS_LOCK_PREFIX}${name}`, () => {
+      acquired();
+      return held;
+    })
+    .catch(() => acquired());
+  await ready;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    release();
+  };
 }
 
-export function browserPreprocessStorage(): PreprocessStorage {
-  const storage =
-    typeof navigator !== "undefined" ? navigator.storage : undefined;
+async function listEntryNames(dir: OpfsDirectory): Promise<string[] | null> {
+  if (typeof dir.keys === "function") {
+    const names: string[] = [];
+    for await (const name of dir.keys()) names.push(name);
+    return names;
+  }
+  if (typeof dir.entries === "function") {
+    const names: string[] = [];
+    for await (const [name] of dir.entries()) names.push(name);
+    return names;
+  }
+  return null;
+}
+
+export function browserPreprocessStorage(opts?: {
+  storage?: StorageManagerLike;
+  locks?: LockManagerLike;
+}): PreprocessStorage {
+  const storage: StorageManagerLike | undefined =
+    opts && "storage" in opts
+      ? opts.storage
+      : typeof navigator !== "undefined"
+        ? navigator.storage
+        : undefined;
+  const locks: LockManagerLike | undefined =
+    opts && "locks" in opts
+      ? opts.locks
+      : typeof navigator !== "undefined"
+        ? (navigator as { locks?: LockManagerLike }).locks
+        : undefined;
+
   return {
     async estimate() {
       if (!storage || typeof storage.estimate !== "function") return {};
@@ -54,18 +124,30 @@ export function browserPreprocessStorage(): PreprocessStorage {
     async openFile(name: string): Promise<PreprocessFileHandle> {
       if (!storage || typeof storage.getDirectory !== "function")
         throw new TranscodeError("error", "preprocess-storage");
-      const root = await storage.getDirectory();
-      const dir = await root.getDirectoryHandle(PREPROCESS_DIR, {
-        create: true,
-      });
-      const handle = await dir.getFileHandle(name, { create: true });
-      const writable = await handle.createWritable();
+      const releaseLock = await acquireFileLock(locks, name);
+      let dir: FileSystemDirectoryHandle | null = null;
+      let created = false;
+      let writable: FileSystemWritableFileStream;
+      let handle: FileSystemFileHandle;
+      try {
+        const root = await storage.getDirectory();
+        dir = await root.getDirectoryHandle(PREPROCESS_DIR, { create: true });
+        handle = await dir.getFileHandle(name, { create: true });
+        created = true;
+        writable = await handle.createWritable();
+      } catch (error) {
+        if (created && dir) {
+          await dir.removeEntry(name).catch(() => {});
+        }
+        releaseLock();
+        throw error;
+      }
+      const parentDir = dir;
       let closed = false;
       let removed = false;
       return {
         name,
         async write(chunk: Uint8Array) {
-          // 複製成獨立 ArrayBuffer（避免 SharedArrayBuffer 型別問題）。
           const view =
             chunk.buffer instanceof ArrayBuffer &&
             chunk.byteOffset === 0 &&
@@ -90,11 +172,15 @@ export function browserPreprocessStorage(): PreprocessStorage {
         async remove() {
           if (removed) return;
           removed = true;
-          if (!closed) {
-            closed = true;
-            await writable.abort().catch(() => {});
+          try {
+            if (!closed) {
+              closed = true;
+              await writable.abort().catch(() => {});
+            }
+            await parentDir.removeEntry(name).catch(() => {});
+          } finally {
+            releaseLock();
           }
-          await dir.removeEntry(name).catch(() => {});
         },
       };
     },
@@ -105,25 +191,31 @@ export function browserPreprocessStorage(): PreprocessStorage {
         const dir = (await root.getDirectoryHandle(PREPROCESS_DIR, {
           create: false,
         })) as OpfsDirectory;
-        if (typeof dir.keys === "function") {
-          const names: string[] = [];
-          for await (const name of dir.keys()) names.push(name);
-          for (const name of names) {
-            await dir.removeEntry(name).catch(() => {});
+        const names = await listEntryNames(dir);
+        if (!names) {
+          if (!locks || typeof locks.request !== "function") {
+            await root
+              .removeEntry(PREPROCESS_DIR, { recursive: true })
+              .catch(() => {});
           }
           return;
         }
-        if (typeof dir.entries === "function") {
-          const names: string[] = [];
-          for await (const [name] of dir.entries()) names.push(name);
-          for (const name of names) {
+        for (const name of names) {
+          if (locks && typeof locks.request === "function") {
+            await locks
+              .request(
+                `${PREPROCESS_LOCK_PREFIX}${name}`,
+                { ifAvailable: true },
+                async (lock) => {
+                  if (!lock) return;
+                  await dir.removeEntry(name).catch(() => {});
+                },
+              )
+              .catch(() => {});
+          } else {
             await dir.removeEntry(name).catch(() => {});
           }
-          return;
         }
-        await root
-          .removeEntry(PREPROCESS_DIR, { recursive: true })
-          .catch(() => {});
       } catch {
         // 目錄不存在或不支援 OPFS 時略過。
       }
@@ -156,7 +248,7 @@ export async function checkPreprocessQuota(
   return { ok: true, requiredBytes, availableBytes };
 }
 
-/** 網頁啟動時刪掉 OPFS `preprocess/` 目錄裡上次殘留的暫存檔（§5）。 */
+/** 網頁啟動時刪掉 OPFS `preprocess/` 目錄裡未被任何分頁鎖住的殘留檔（§5）。 */
 export async function cleanupPreprocessStorage(
   storage: PreprocessStorage = browserPreprocessStorage(),
 ): Promise<void> {

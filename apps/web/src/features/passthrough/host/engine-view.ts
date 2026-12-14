@@ -8,11 +8,20 @@ import type { SourceModel } from "./source-model";
 
 export type MemberTier = "pending" | "transcode" | "live";
 
+export interface PreprocessedInfo {
+  width: number;
+  height: number;
+  sourceWidth: number;
+  sourceHeight: number;
+}
+
 export interface PassthroughHostView {
   /** 片源分析中。 */
   analyzing: boolean;
   /** 開播前預處理進度（docs/specs/passthrough-preprocess.md）；未預處理時 null。 */
   preprocessing: PreprocessProgress | null;
+  /** 第二層正在使用預處理 4K 版本時的尺寸資訊（播放設定常駐顯示，§6）；其餘 null。 */
+  preprocessed: PreprocessedInfo | null;
   /** 片源不能P2P 轉碼的原因（全房走第三層）；null = 可以或沒有片源。 */
   sourceIssue: string | null;
   /** 有音軌但不支援，只送影像（ADR D5）。 */
@@ -53,6 +62,7 @@ export function initialHostView(): PassthroughHostView {
   return {
     analyzing: false,
     preprocessing: null,
+    preprocessed: null,
     sourceIssue: null,
     audioNotice: null,
     tiers: {},

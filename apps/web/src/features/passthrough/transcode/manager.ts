@@ -17,6 +17,7 @@ import {
 import { ptLog } from "../protocol/debug";
 import { SegFlag } from "../segment/segtable";
 import { DecoderSlotError, errorCode, failureReason } from "./codec-setup";
+import { sourceSlotByteLimits } from "./rate-guard";
 import type { TranscodeTarget } from "./slot-encoder";
 import { TRANSCODE, TranscodeStore } from "./transcode-store";
 
@@ -176,6 +177,9 @@ export class TranscodeManager {
       height,
       this.audioBitrate(),
     );
+    const slotByteLimits = this.originalModel
+      ? sourceSlotByteLimits(this.originalModel, levelVideoCap)
+      : undefined;
     return {
       height,
       level,
@@ -184,6 +188,7 @@ export class TranscodeManager {
       maxVideoBitrate: safe,
       sourceVideoCap,
       levelVideoCap,
+      ...(slotByteLimits ? { slotByteLimits } : {}),
       maxFramerate: frameRateLimit(model, target),
     };
   }

@@ -37,6 +37,7 @@ export function HostSourcePlayer({
   danmakuOverlay,
   theater,
   preprocess = null,
+  playBlocked = false,
 }: {
   source: ReturnType<typeof useLocalSource>;
   /** 影片正下方的標題節點（未提供時使用片名，供獨立 demo 頁面使用）。 */
@@ -56,6 +57,8 @@ export function HostSourcePlayer({
     progress: PreprocessProgress;
     onCancel: () => void;
   } | null;
+  /** 含探測中與預處理中：處理完成前禁止房主播放（不干擾 checking 階段靜音探測）。 */
+  playBlocked?: boolean;
 }) {
   const { videoRef, videoKey, check, selectFile, continueWithoutAudio, title } =
     source;
@@ -69,11 +72,12 @@ export function HostSourcePlayer({
   const [controlError, setControlError] = useState("");
   const [playBlockNotice, setPlayBlockNotice] = useState(false);
   const ready = check.status === "ready";
-  const playBlocked = Boolean(preprocess) && check.status !== "checking";
+  const blockPlay =
+    Boolean(playBlocked || preprocess) && check.status !== "checking";
 
-  // 預處理完成前禁止房主開播：若已開始播放立即暫停，解除後清除提示（passthrough-preprocess.md §4）。
+  // 預處理（含探測中）完成前禁止房主開播：若已開始播放立即暫停，解除後清除提示（passthrough-preprocess.md §4）。
   useEffect(() => {
-    if (!playBlocked) {
+    if (!blockPlay) {
       setPlayBlockNotice(false);
       return;
     }
@@ -83,7 +87,7 @@ export function HostSourcePlayer({
       setPlaying(false);
       setPlayBlockNotice(true);
     }
-  }, [playBlocked, videoRef, videoKey]);
+  }, [blockPlay, videoRef, videoKey]);
 
   // 房主本地音量直接調 video.volume，不影響擷取出去的音訊（streaming.md §1）。
   // 不用 video.muted：選檔檢查（probePlayback）會自己切換 muted。
@@ -115,7 +119,7 @@ export function HostSourcePlayer({
     if (!video) return;
     setControlError("");
     if (video.paused) {
-      if (playBlocked) {
+      if (blockPlay) {
         setPlayBlockNotice(true);
         return;
       }
@@ -140,7 +144,7 @@ export function HostSourcePlayer({
           playsInline
           preload="metadata"
           onPlay={(event) => {
-            if (playBlocked) {
+            if (blockPlay) {
               event.currentTarget.pause();
               setPlaying(false);
               setPlayBlockNotice(true);

@@ -1,16 +1,19 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import type { SourceModel } from "../host/source-model";
 import {
+  browserPreprocessStorage,
   buildPreprocessEncoderConfig,
   cleanupPreprocessStorage,
   formatPreprocessStatus,
+  PREPROCESS_DIR,
   PREPROCESS_ENCODER_CODEC,
   preprocessBitrate,
   preprocessOutputSize,
   probePreprocessDecoder,
   ProgressEstimator,
   shouldPreprocess,
-  type PreprocessStorage,
+  type LockManagerLike,
+  type StorageManagerLike,
 } from "./index";
 
 function makeModel(overrides?: {
@@ -81,6 +84,88 @@ function makeModel(overrides?: {
   };
 }
 
+/** 模擬 OPFS 目錄與 Web Locks，用來驗證真實 `browserPreprocessStorage` 邏輯。 */
+function fakeOpfsAndLocks(opts?: { failCreateWritable?: boolean }) {
+  const dirFiles = new Map<string, Uint8Array[]>();
+  const heldLocks = new Set<string>();
+
+  const locks: LockManagerLike = {
+    async request<T>(
+      name: string,
+      optionsOrCallback:
+        | { ifAvailable?: boolean; mode?: "exclusive" | "shared" }
+        | ((lock: unknown) => Promise<T> | T),
+      maybeCallback?: (lock: unknown) => Promise<T> | T,
+    ): Promise<T> {
+      const options =
+        typeof optionsOrCallback === "function" ? {} : optionsOrCallback;
+      const cb =
+        typeof optionsOrCallback === "function"
+          ? optionsOrCallback
+          : maybeCallback!;
+      if (heldLocks.has(name)) {
+        if (options.ifAvailable) return await cb(null);
+        throw new Error(`lock contention on ${name}`);
+      }
+      heldLocks.add(name);
+      try {
+        return await cb({ name });
+      } finally {
+        heldLocks.delete(name);
+      }
+    },
+  };
+
+  const preprocessDir = {
+    async getFileHandle(name: string) {
+      if (!dirFiles.has(name)) dirFiles.set(name, []);
+      return {
+        async createWritable() {
+          if (opts?.failCreateWritable) {
+            throw new DOMException("quota exceeded", "QuotaExceededError");
+          }
+          const chunks = dirFiles.get(name)!;
+          return {
+            async write(data: BufferSource) {
+              const view = ArrayBuffer.isView(data)
+                ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+                : new Uint8Array(data);
+              chunks.push(view.slice());
+            },
+            async close() {},
+            async abort() {},
+          };
+        },
+        async getFile() {
+          return new Blob((dirFiles.get(name) ?? []) as BlobPart[]);
+        },
+      };
+    },
+    async removeEntry(name: string) {
+      dirFiles.delete(name);
+    },
+    async *keys() {
+      for (const key of [...dirFiles.keys()]) yield key;
+    },
+  };
+
+  const storage: StorageManagerLike = {
+    async estimate() {
+      return { quota: 1e9, usage: 0 };
+    },
+    async getDirectory() {
+      return {
+        async getDirectoryHandle(name: string) {
+          if (name !== PREPROCESS_DIR) throw new Error("unexpected dir");
+          return preprocessDir;
+        },
+      } as unknown as FileSystemDirectoryHandle;
+    },
+  };
+
+  return { storage, locks, dirFiles, heldLocks };
+}
+
 describe("shouldPreprocess 觸發條件（passthrough-preprocess.md §1）", () => {
   const probeApi = (hw: boolean, sw: boolean) => {
     const probed: VideoDecoderConfig[] = [];
@@ -101,6 +186,8 @@ describe("shouldPreprocess 觸發條件（passthrough-preprocess.md §1）", () 
 
   it("四項條件全部成立時回傳 true，並以片源 codec／description／codedWidth／codedHeight 探測", async () => {
     const model = makeModel();
+    const expectedDesc =
+      model.video.entry.kind === "video" ? model.video.entry.config : undefined;
     const { VideoDecoder, probed } = probeApi(false, true);
     await expect(
       shouldPreprocess(model, { p2p: true, VideoDecoder }),
@@ -108,12 +195,14 @@ describe("shouldPreprocess 觸發條件（passthrough-preprocess.md §1）", () 
     expect(probed).toHaveLength(2);
     expect(probed[0]).toMatchObject({
       codec: "avc1.4d4028",
+      description: expectedDesc,
       codedWidth: 7680,
       codedHeight: 4320,
       hardwareAcceleration: "prefer-hardware",
     });
     expect(probed[1]).toMatchObject({
       codec: "avc1.4d4028",
+      description: expectedDesc,
       codedWidth: 7680,
       codedHeight: 4320,
       hardwareAcceleration: "prefer-software",
@@ -155,7 +244,7 @@ describe("shouldPreprocess 觸發條件（passthrough-preprocess.md §1）", () 
   });
 });
 
-describe("預處理尺寸、設定、進度估算與啟動清理", () => {
+describe("預處理尺寸、設定、進度估算與 OPFS／Web Locks 保護（§2、§5）", () => {
   it("等比例縮進 3840×2160 且寬高為偶數", () => {
     expect(preprocessOutputSize(7680, 4320)).toEqual({
       width: 3840,
@@ -221,7 +310,6 @@ describe("預處理尺寸、設定、進度估算與啟動清理", () => {
     expect(formatPreprocessStatus(early.progress)).toBe("影片處理中 20%");
     expect(early.milestone).toBe(20);
 
-    // 5s→15s 之間多轉 220 格（22 fps），剩 580 格 ≈ 27 秒。
     const mid = est.update(420, 15_000);
     expect(mid.progress.percent).toBe(42);
     expect(mid.progress.remainingSeconds).toBe(27);
@@ -229,7 +317,6 @@ describe("預處理尺寸、設定、進度估算與啟動清理", () => {
       "影片處理中 42%（約剩 27 秒）",
     );
 
-    // 若處理很慢（剩 720 秒 = 12 分鐘），顯示分鐘。
     expect(
       formatPreprocessStatus({
         percent: 42,
@@ -240,10 +327,35 @@ describe("預處理尺寸、設定、進度估算與啟動清理", () => {
     ).toBe("影片處理中 42%（約剩 12 分鐘）");
   });
 
-  it("cleanupPreprocessStorage 會清理殘留暫存檔並吞掉錯誤", async () => {
-    const cleanupAll = vi.fn().mockResolvedValue(undefined);
-    const storage = { cleanupAll } as unknown as PreprocessStorage;
-    await cleanupPreprocessStorage(storage);
-    expect(cleanupAll).toHaveBeenCalledTimes(1);
+  it("開檔後 createWritable 拋 QuotaExceededError 會立即刪掉半成品並釋放鎖", async () => {
+    const { storage, locks, dirFiles, heldLocks } = fakeOpfsAndLocks({
+      failCreateWritable: true,
+    });
+    const store = browserPreprocessStorage({ storage, locks });
+    await expect(store.openFile("half.avc")).rejects.toMatchObject({
+      name: "QuotaExceededError",
+    });
+    expect(dirFiles.size).toBe(0);
+    expect(heldLocks.size).toBe(0);
+  });
+
+  it("啟動清理只刪未被鎖住的殘留檔，不刪別的分頁正在用的檔", async () => {
+    const { storage, locks, dirFiles, heldLocks } = fakeOpfsAndLocks();
+    // 放入一個上次分頁當掉遺留的孤兒檔。
+    dirFiles.set("orphan.avc", [Uint8Array.of(1, 2, 3)]);
+    const tabA = browserPreprocessStorage({ storage, locks });
+    const active = await tabA.openFile("active.avc");
+    expect(heldLocks.has("preprocess:active.avc")).toBe(true);
+
+    // 另一分頁啟動時執行清理：orphan.avc 應被刪，active.avc 必須保留。
+    const tabB = browserPreprocessStorage({ storage, locks });
+    await cleanupPreprocessStorage(tabB);
+    expect(dirFiles.has("orphan.avc")).toBe(false);
+    expect(dirFiles.has("active.avc")).toBe(true);
+
+    // Tab A 關閉移除後，鎖被釋放且檔案清空。
+    await active.remove();
+    expect(dirFiles.size).toBe(0);
+    expect(heldLocks.size).toBe(0);
   });
 });

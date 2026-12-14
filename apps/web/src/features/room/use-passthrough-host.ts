@@ -26,6 +26,8 @@ export function usePassthroughHost(
     progress: PreprocessProgress;
     onCancel: () => void;
   } | null;
+  /** 片源分析／預處理觸發探測或預處理進行中：禁止房主開播與播放（passthrough-preprocess.md §4）。 */
+  playBlocked: boolean;
   tierLabels: Record<string, string>;
   /** 第二層最近 3 秒實際交給 pt-data 的總位元率（bps，全部收看者）；沒有連線時 null。 */
   sentBps: number | null;
@@ -84,6 +86,7 @@ export function usePassthroughHost(
   const streamSettings: P2PStreamSettingsProps = {
     analyzing: view.analyzing,
     preprocessing: view.preprocessing,
+    preprocessed: view.preprocessed,
     sourceIssue: view.sourceIssue,
     audioNotice: view.audioNotice,
     fallbackNotices,
@@ -106,5 +109,12 @@ export function usePassthroughHost(
         onCancel: () => engine.cancelPreprocess(),
       }
     : null;
-  return { streamSettings, preprocess, tierLabels, sentBps: view.sentBps };
+  const playBlocked = p2p && (view.analyzing || view.preprocessing !== null);
+  return {
+    streamSettings,
+    preprocess,
+    playBlocked,
+    tierLabels,
+    sentBps: view.sentBps,
+  };
 }

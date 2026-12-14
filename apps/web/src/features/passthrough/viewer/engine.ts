@@ -18,6 +18,7 @@ export class PassthroughViewer {
   private armed = false;
   private tier: ViewerTier = "pending";
   private liveReason: string | null = null;
+  private pendingReason: string | null = null;
   private link: ViewerPeerLink | null = null;
   private relay: RelayInfo | null = null;
   private listeners = new Set<() => void>();
@@ -31,23 +32,30 @@ export class PassthroughViewer {
     return () => this.listeners.delete(listener);
   };
 
-  /** 第二層以 MSE 播放，其餘由播放器接 WebRTC track。 */
+  /** 第二層以 MSE 播放，其餘由播放器接 WebRTC track（P2P 等待預處理期間除外）。 */
   getTier = () => this.tier;
   /** 落到第三層的原因。 */
   getLiveReason = () => this.liveReason;
+  /** 等待中的原因（例如 `transcode-preprocess`）。 */
+  getPendingReason = () => this.pendingReason;
+  /** 目前是否掛著 P2P 資料通道連線（與轉發模式區分）。 */
+  hasLink = () => this.link !== null;
   /** 自己到房主的路徑是 relay 且在第二、三層時的提示資料；否則 null。 */
   getRelay = () => this.relay;
 
   private setTier(tier: ViewerTier, reason?: string) {
     const nextReason = tier === "live" ? (reason ?? null) : null;
+    const nextPending = tier === "pending" ? (reason ?? null) : null;
     if (
       tier === this.tier &&
       tier !== "transcode" &&
-      this.liveReason === nextReason
+      this.liveReason === nextReason &&
+      this.pendingReason === nextPending
     )
       return;
     this.tier = tier;
     this.liveReason = nextReason;
+    this.pendingReason = nextPending;
     this.refreshRelay();
     this.notify();
   }

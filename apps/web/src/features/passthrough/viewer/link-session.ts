@@ -213,6 +213,14 @@ export class ViewerLinkSession {
   }
 
   private onConfig(m: ConfigMessage) {
+    if (m.tier === "pending") {
+      this.teardownMedia();
+      this.config = null;
+      this.tier = "pending";
+      this.liveReason = null;
+      this.env.onTier("pending", m.reason);
+      return;
+    }
     if (m.tier === "live") return this.goLive(m.reason ?? "host");
     if (!m.video) return this.goLive("config");
     this.teardownMedia();

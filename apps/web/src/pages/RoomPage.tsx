@@ -138,6 +138,7 @@ function HostView({
         <HostSourcePlayer
           source={source}
           preprocess={passthrough.preprocess}
+          playBlocked={passthrough.playBlocked}
           quality={
             view.room
               ? {
@@ -185,7 +186,7 @@ function HostView({
               </Button>
             ) : (
               <Button
-                disabled={!ready || !online || busy}
+                disabled={!ready || !online || busy || passthrough.playBlocked}
                 onClick={() => host.setIntent(true)}
               >
                 {phase === "stopping" ? "停止中…" : "開始直播"}
@@ -202,11 +203,13 @@ function HostView({
                   ? view.connection.status === "connecting"
                     ? "正在連線並同步房間狀態，完成後會自動恢復直播。"
                     : "連線中斷，重新連上後會自動恢復直播。"
-                  : ready
-                    ? "正在與伺服器同步狀態，完成後會自動恢復直播。"
-                    : sourceStatus === "idle"
-                      ? "重新整理後要重新選擇影片。選好並通過檢查後，會自動恢復直播。"
-                      : "影片還不能播放（檢查中或需要確認）。可以播放後會自動恢復直播。"}
+                  : passthrough.playBlocked
+                    ? "影片處理完成後會自動恢復直播。"
+                    : ready
+                      ? "正在與伺服器同步狀態，完成後會自動恢復直播。"
+                      : sourceStatus === "idle"
+                        ? "重新整理後要重新選擇影片。選好並通過檢查後，會自動恢復直播。"
+                        : "影片還不能播放（檢查中或需要確認）。可以播放後會自動恢復直播。"}
               </Notice>
             )}
             {phase === "switching" && (

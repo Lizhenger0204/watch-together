@@ -1,5 +1,6 @@
 import { Notice } from "../../components/ui";
 import { PASSTHROUGH_UPLOAD_OPTIONS } from "../../lib/storage";
+import type { PreprocessedInfo } from "../passthrough/host/engine-view";
 import {
   formatPreprocessStatus,
   type PreprocessProgress,
@@ -25,6 +26,7 @@ export interface P2PStreamSettingsProps {
   onUploadChange: (bps: number) => void;
   analyzing: boolean;
   preprocessing?: PreprocessProgress | null;
+  preprocessed?: PreprocessedInfo | null;
   sourceIssue: string | null;
   audioNotice: string | null;
   /** 落到第三層的成員與可讀原因（passthrough.md §7）。 */
@@ -44,6 +46,7 @@ const SWARM_NOTICE =
 export function P2PStreamSettings({
   analyzing,
   preprocessing = null,
+  preprocessed = null,
   sourceIssue,
   audioNotice,
   fallbackNotices = [],
@@ -85,6 +88,14 @@ export function P2PStreamSettings({
       {analyzing && <Notice>正在分析片源…</Notice>}
       {preprocessing && (
         <Notice>{formatPreprocessStatus(preprocessing)}</Notice>
+      )}
+      {preprocessed && (
+        <Notice>
+          <span data-testid="passthrough-preprocessed">
+            已預處理成 {preprocessed.width}×{preprocessed.height}（原片{" "}
+            {preprocessed.sourceWidth}×{preprocessed.sourceHeight}）
+          </span>
+        </Notice>
       )}
       {sourceIssue && (
         <Notice tone="warning">

@@ -58,6 +58,8 @@ export class HostPeerSession {
   private permanentLive = false;
   /** 沒有來源（`source === null`）或目前第三層的原因。 */
   private liveReason = "no-source";
+  /** 進入分析／預處理等待時通知收看端的原因（例如 `transcode-preprocess`）。 */
+  private waitingReason: string | null = null;
   private readonly control: HostControlChannel;
   private readonly unsubscribePath: () => void;
 
@@ -131,6 +133,7 @@ export class HostPeerSession {
 
   /** 換片時從 `probe` 開始新 config。null 表示無轉碼片源，切到第三層並附上原因。 */
   setSource(source: PeerSource | null, reason = "no-source") {
+    this.waitingReason = null;
     this.source = source;
     if (!source) this.liveReason = reason;
     if (
@@ -147,11 +150,30 @@ export class HostPeerSession {
     this.probe();
   }
 
+  /** 換片進入分析或預處理：立刻停止舊握手、資料頻道與所有逾時計時器，進入等待（passthrough-preprocess.md §4）。 */
+  enterWaiting(reason?: string) {
+    if (this.phase === "closed") return;
+    this.waitingReason = reason ?? null;
+    if (this.phase === "hello") {
+      this.source = undefined;
+      return;
+    }
+    if (this.phase === "live" && (this.permanentLive || !this.control.open))
+      return;
+    this.clearTimers();
+    this.source = undefined;
+    this.resetForProbe(true);
+    this.phase = "probe";
+    if (reason) this.sendPending(reason);
+    this.env.onTier(this.link.memberId, "pending");
+  }
+
   /**
    * 房主改畫質、改上傳頻寬或換片後，讓先前落到第三層的可恢復連線重新選層（passthrough.md §7）。
    * 協定錯誤、資料頻道關閉、瀏覽器無 MSE 等不可恢復原因維持第三層。
    */
   retry(source: PeerSource | null, reason = "no-source") {
+    this.waitingReason = null;
     if (this.phase === "closed" || this.phase === "hello") {
       this.source = source;
       if (!source) this.liveReason = reason;
@@ -177,13 +199,24 @@ export class HostPeerSession {
     this.data.drain();
   }
 
-  private resetForProbe() {
-    this.drainData();
+  private resetForProbe(closeData = false) {
+    if (closeData) this.data.close();
+    else this.drainData();
     this.epoch = -1;
     this.position = null;
     this.announcer.clear();
     this.aligned = false;
     this.capable = false;
+  }
+
+  private clearTimers() {
+    this.disarm();
+    this.env.clearTimeout(this.silenceTimer);
+    this.silenceTimer = null;
+  }
+
+  private sendPending(reason: string) {
+    this.send({ type: "config", config: 0, tier: "pending", reason });
   }
 
   sendState(state: StateMessage) {
@@ -198,8 +231,7 @@ export class HostPeerSession {
   close() {
     if (this.phase === "closed") return;
     this.phase = "closed";
-    this.env.clearTimeout(this.timer);
-    this.env.clearTimeout(this.silenceTimer);
+    this.clearTimers();
     this.unsubscribePath();
     this.data.close();
   }
@@ -263,6 +295,7 @@ export class HostPeerSession {
         if (this.source === undefined) {
           this.disarm();
           this.phase = "probe";
+          if (this.waitingReason) this.sendPending(this.waitingReason);
           return;
         }
         return this.probe();
@@ -327,6 +360,7 @@ export class HostPeerSession {
           return this.fallback("quota");
         return;
       case "fail":
+        if (!this.source || m.config !== this.source.config) return;
         return this.fallback(`fail-${m.reason}`);
       case "dataReady":
       case "streaming":
@@ -555,8 +589,7 @@ export class HostPeerSession {
     this.liveReason = reason;
     if (PERMANENT_LIVE.has(reason) || reason.startsWith("protocol"))
       this.permanentLive = true;
-    this.disarm();
-    this.env.clearTimeout(this.silenceTimer);
+    this.clearTimers();
     this.data.close();
     void this.link.setMediaPaused(false).catch(() => {});
     this.send({

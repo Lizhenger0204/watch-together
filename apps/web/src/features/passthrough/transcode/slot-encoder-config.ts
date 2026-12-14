@@ -28,6 +28,8 @@ export interface TranscodeTarget {
    * 每段封裝後不超過自己的預算。「原片」等於 `sourceVideoCap`。未設定時不設片段預算（只有 4 MiB 單段上限）。
    */
   levelVideoCap?: number;
+  /** 預處理改讀 4K 版本時，依原片模型與片段表算出的各段影像預算（passthrough-preprocess.md §3）。 */
+  slotByteLimits?: number[];
   maxFramerate?: number | null;
 }
 

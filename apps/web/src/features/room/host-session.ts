@@ -152,10 +152,17 @@ export class HostSession extends HostSessionFlows {
       this.handleState(state),
     );
     const offSwarm = this.connectSwarm();
+    const offPassthrough = this.passthrough.subscribe(() => {
+      if (this.destroyed) return;
+      this.applyTracks();
+      this.reconcile();
+      this.publish();
+    });
     return () => {
       offMessage();
       offState();
       offSwarm();
+      offPassthrough();
       this.destroy();
     };
   }
@@ -405,16 +412,27 @@ export class HostSession extends HostSessionFlows {
     );
   }
 
-  protected sourceReady() {
-    return this.source.status === "ready" && this.source.stream !== null;
+  private passthroughBlocking(): boolean {
+    if (this.mode !== "p2p") return false;
+    const v = this.passthrough.getView();
+    return v.analyzing || v.preprocessing !== null;
   }
 
-  /** 直播中換檔檢查期間（checking）與等房主確認的 warning 保留傳輸，tracks 暫時為 null（§9）。 */
+  protected sourceReady() {
+    return (
+      this.source.status === "ready" &&
+      this.source.stream !== null &&
+      !this.passthroughBlocking()
+    );
+  }
+
+  /** 直播中換檔檢查期間（checking）、等確認（warning）與預處理期間保留傳輸，tracks 暫時為 null（§9）。 */
   private sourceHolding() {
     return (
       this.sourceReady() ||
       this.source.status === "checking" ||
-      this.source.status === "warning"
+      this.source.status === "warning" ||
+      (this.source.status === "ready" && this.passthroughBlocking())
     );
   }
 
@@ -490,7 +508,9 @@ export class HostSession extends HostSessionFlows {
 
   private applyTracks() {
     if (!this.transport) return;
-    const next = tracksOf(this.source.stream);
+    const next = this.passthroughBlocking()
+      ? NO_TRACKS
+      : tracksOf(this.source.stream);
     for (const kind of KINDS) {
       if (next[kind] === this.applied[kind]) continue;
       this.applied = { ...this.applied, [kind]: next[kind] };

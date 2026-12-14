@@ -104,9 +104,10 @@ export class SlotEncoder {
       target.maxVideoBitrate,
     );
     this.slotLimits =
-      target.levelVideoCap === undefined
+      target.slotByteLimits ??
+      (target.levelVideoCap === undefined
         ? null
-        : sourceSlotByteLimits(model, target.levelVideoCap);
+        : sourceSlotByteLimits(model, target.levelVideoCap));
     this.budgets = target.maxFramerate
       ? frameBudgets(model.plan.rows, target.maxFramerate)
       : null;

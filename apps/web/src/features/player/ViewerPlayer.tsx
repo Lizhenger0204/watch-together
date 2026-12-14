@@ -80,13 +80,14 @@ export function ViewerPlayer({
   const fullscreen = useFullscreen(frameRef, videoRef);
   const [fullscreenError, setFullscreenError] = useState("");
   const { remoteStream, state } = view;
-  // P2P 轉碼時 <video> 交給 MSE（ADR 0007），不綁 srcObject。
-  const { passthrough, waitNotice, tierLabel, relay } = usePassthroughPlayback(
-    viewer.passthrough,
-    videoRef,
-    armed,
-    useCallback(() => setArmed(false), []),
-  );
+  // P2P 轉碼與預處理等待期間不綁 WebRTC srcObject（ADR 0007、passthrough-preprocess.md §4）。
+  const { holdWebRTC, waitingPreprocess, waitNotice, tierLabel, relay } =
+    usePassthroughPlayback(
+      viewer.passthrough,
+      videoRef,
+      armed,
+      useCallback(() => setArmed(false), []),
+    );
   // 經 TURN 觀看時的提示（附錄 H）：第三層的解析度取畫面高度（onResize 更新）。
   const [videoHeight, setVideoHeight] = useState(0);
   const relayHint = relayHintText(relay, { quality, videoHeight });
@@ -101,7 +102,7 @@ export function ViewerPlayer({
   // 空的 MediaStream 先綁進 Chrome，後來只加音軌時，播放器可能會一直等 metadata。
   const connected = state === "playing" || state === "buffering";
   const playableStream =
-    !passthrough &&
+    !holdWebRTC &&
     remoteStream &&
     (connected || remoteStream.getTracks().length > 0)
       ? remoteStream
@@ -116,7 +117,7 @@ export function ViewerPlayer({
     };
   }, [playableStream]);
 
-  const watching = armed && connected && !passthrough;
+  const watching = armed && connected && !holdWebRTC;
   const playingAudioOnly =
     connected && !!remoteStream && audioFallbackStream === remoteStream;
   useEffect(() => {
@@ -168,6 +169,9 @@ export function ViewerPlayer({
       errorMessage: view.retry.error?.message ?? null,
     },
   });
+  const overlayStatus = waitingPreprocess
+    ? { text: "房主正在處理影片", tone: "info" as const, reconnect: false }
+    : status;
 
   return (
     <div className="grid min-w-0">
@@ -216,7 +220,7 @@ export function ViewerPlayer({
           </p>
         )}
         {/* 連線失敗時直接給「重新連線」，即使還沒按過開始觀看（按鈕本身就是使用者手勢）。 */}
-        {!armed && !status.reconnect ? (
+        {!armed && !overlayStatus.reconnect ? (
           <button
             type="button"
             className="absolute inset-0 z-10 grid place-items-center bg-black/50 text-white transition-colors hover:bg-black/40 focus-visible:ring-2 focus-visible:ring-[#0072b2] focus-visible:outline-none focus-visible:ring-inset"
@@ -234,30 +238,37 @@ export function ViewerPlayer({
                 />
               </span>
               <span className="text-sm font-medium">點擊開始觀看</span>
-              {status.text && (
+              {overlayStatus.text && (
                 <span className="text-xs wrap-anywhere whitespace-pre-line text-zinc-200">
-                  {status.text}
+                  {overlayStatus.text}
                 </span>
               )}
             </span>
           </button>
         ) : (
-          status.text && (
+          overlayStatus.text && (
             <div
-              role={status.tone === "error" ? "alert" : "status"}
+              role={overlayStatus.tone === "error" ? "alert" : "status"}
+              data-testid={
+                waitingPreprocess ? "viewer-preprocess-wait" : undefined
+              }
               className={`absolute inset-0 z-10 grid place-items-center px-4 text-center ${
-                state === "buffering" ? "pointer-events-none" : "bg-black/65"
+                !waitingPreprocess && state === "buffering"
+                  ? "pointer-events-none"
+                  : "bg-black/65"
               }`}
             >
               <div className="grid justify-items-center gap-3">
                 <p
                   className={`text-sm wrap-anywhere whitespace-pre-line ${
-                    status.tone === "error" ? "text-red-200" : "text-zinc-200"
-                  } ${state === "buffering" ? "rounded-sm bg-black/70 px-3 py-1.5" : ""}`}
+                    overlayStatus.tone === "error"
+                      ? "text-red-200"
+                      : "text-zinc-200"
+                  } ${!waitingPreprocess && state === "buffering" ? "rounded-sm bg-black/70 px-3 py-1.5" : ""}`}
                 >
-                  {status.text}
+                  {overlayStatus.text}
                 </p>
-                {status.reconnect && (
+                {overlayStatus.reconnect && (
                   <button
                     type="button"
                     className="inline-flex min-h-9 items-center rounded bg-[#0072b2] px-4 text-sm font-medium text-white hover:bg-[#005a8d] focus-visible:ring-2 focus-visible:ring-[#0072b2] focus-visible:outline-none"
