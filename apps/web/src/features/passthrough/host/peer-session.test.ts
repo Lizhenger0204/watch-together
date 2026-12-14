@@ -401,4 +401,17 @@ describe("HostPeerSession (appendix B §4, F §2, H)", () => {
     });
     expect(h.tiers.at(-1)).toBe("live:protocol");
   });
+
+  it("falls back to live with caps when viewer sends hello with older version 2", async () => {
+    const h = harness();
+    h.session.setSource(await source());
+    h.send({ ...hello, version: 2 });
+    expect(h.received.some((m) => m.type === "probe")).toBe(false);
+    expect(h.received.at(-1)).toMatchObject({
+      type: "config",
+      tier: "live",
+      reason: "caps",
+    });
+    expect(h.tiers).toEqual(["live:caps"]);
+  });
 });

@@ -1,5 +1,5 @@
-/** P2P 轉碼的協定常數（ADR 0007 附錄 B、C §6、F）。 */
-export const PASSTHROUGH_VERSION = 2;
+/** P2P 轉碼的協定常數（ADR 0007 附錄 B、C §6、F；passthrough.md §5）。 */
+export const PASSTHROUGH_VERSION = 3;
 
 export const KiB = 1024;
 export const MiB = 1024 * KiB;
